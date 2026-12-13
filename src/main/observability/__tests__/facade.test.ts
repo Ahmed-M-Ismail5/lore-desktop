@@ -245,9 +245,88 @@ describe("local-only kinds", () => {
     ],
   };
 
+  const freezeContext = {
+    commandsInFlight: {
+      total: 1,
+      commands: [
+        {
+          command: "revisionSync",
+          lane: "dedicated-worker",
+          phase: "waiting",
+          ageMs: 1500,
+          lockWaitWarned: false,
+        },
+      ],
+    },
+    openOperations: {
+      total: 1,
+      operations: [{ operationKind: "sync", trigger: "user", ageMs: 1600 }],
+    },
+  } as const;
+  const stall: ObservabilityRecord = {
+    kind: "mainStall",
+    schemaVersion: 1,
+    timestamp: new Date(0).toISOString(),
+    lateMs: 1300,
+    thresholdMs: 1000,
+    loopDelayMaxMs: 1310,
+    loopDelayP99Ms: 1300,
+    suppressed: 0,
+    ...freezeContext,
+  };
+  const unresponsive: ObservabilityRecord = {
+    kind: "windowUnresponsive",
+    schemaVersion: 1,
+    timestamp: new Date(0).toISOString(),
+    windowKind: "main",
+    event: "unresponsive",
+    ...freezeContext,
+  };
+  const responsive: ObservabilityRecord = {
+    kind: "windowUnresponsive",
+    schemaVersion: 1,
+    timestamp: new Date(0).toISOString(),
+    windowKind: "main",
+    event: "responsive",
+    durationMs: 4200,
+  };
+
+  const waitContext = {
+    schemaVersion: 1,
+    timestamp: new Date(0).toISOString(),
+    command: "revisionSync",
+    lane: "dedicated-worker",
+    thresholdMs: 300_000,
+    ageMs: 310_000,
+    wallMs: 310_000,
+    phase: "waiting",
+    lockWaitWarned: { atMs: 5000, lockKind: "repository" },
+    lockHolderCandidates: [
+      { kind: "command", command: "branchList", lane: "in-process", ageMs: 9 },
+    ],
+    files: "<1k",
+    revisions: "<1k",
+    branches: "<10",
+  } as const;
+  const stuckCommand: ObservabilityRecord = {
+    ...waitContext,
+    kind: "stuckCommand",
+    level: 1,
+  };
+  const unfinishedCommand: ObservabilityRecord = {
+    ...waitContext,
+    kind: "unfinishedCommand",
+    highestLevel: 1,
+  };
+
   it.each([
     ["dod2: worker lifecycle", lifecycle],
     ["dod3: process sample", sample],
+    ["dod1: main stall", stall],
+    ["dod2: window unresponsive", unresponsive],
+    ["dod2: window responsive", responsive],
+    ["stuck: stuck command", stuckCommand],
+    ["stuck: unfinished command", unfinishedCommand],
   ])(
     "%s records reach the journal but never the provider, even with consent and a remote provider",
     (_name, r) => {

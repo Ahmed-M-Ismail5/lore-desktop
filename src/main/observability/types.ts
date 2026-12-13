@@ -257,6 +257,131 @@ export interface ProcessSampleRecord {
   processes: ProcessSampleEntry[];
 }
 
+// Oldest first and capped; total still counts every entry.
+export interface InFlightCommandSnapshot {
+  command: string;
+  lane: Lane;
+  // waiting: dispatched with no event yet, so in the SDK, on a lock or on the server.
+  phase: "queued" | "waiting" | "streaming";
+  ageMs: number;
+  lockWaitWarned: boolean;
+}
+
+export interface CommandsInFlightSnapshot {
+  total: number;
+  commands: InFlightCommandSnapshot[];
+}
+
+export interface OpenOperationSnapshot {
+  operationKind: OperationKind;
+  trigger: OperationTrigger;
+  ageMs: number;
+}
+
+export interface OpenOperationsSnapshot {
+  total: number;
+  operations: OpenOperationSnapshot[];
+}
+
+export interface FreezeContext {
+  commandsInFlight: CommandsInFlightSnapshot;
+  openOperations: OpenOperationsSnapshot;
+}
+
+// Local only, until remote reporting of freezes is designed.
+export interface MainStallRecord extends FreezeContext {
+  kind: "mainStall";
+  schemaVersion: 1;
+  timestamp: string;
+  lateMs: number;
+  thresholdMs: number;
+  // Event-loop delay since the previous mainStall record.
+  loopDelayMaxMs: number;
+  loopDelayP99Ms: number;
+  // Stalls not recorded since the previous record, because of the rate cap.
+  suppressed: number;
+}
+
+export type WindowKind = "main" | "about" | "other";
+
+// Local only, until remote reporting of freezes is designed.
+export type WindowUnresponsiveRecord = {
+  kind: "windowUnresponsive";
+  schemaVersion: 1;
+  timestamp: string;
+  windowKind: WindowKind;
+} & (
+  | ({ event: "unresponsive" } & FreezeContext)
+  | {
+      event:
+        | "responsive"
+        | "stillUnresponsiveAtQuit"
+        | "closedWhileUnresponsive";
+      durationMs: number;
+    }
+);
+
+export interface WatchedCommandDetails {
+  lockHolderCandidates: LockHolderCandidate[];
+  files: FilesBucket;
+  revisions: RevisionsBucket;
+  branches: BranchesBucket;
+}
+
+export interface WatchedCommand {
+  token: object;
+  command: string;
+  lane: Lane;
+  longRunning: boolean;
+  dialogOpen: boolean;
+  // Excludes time a renderer dialog was open; wallMs does not.
+  ageMs: number;
+  wallMs: number;
+  phase: InFlightCommandSnapshot["phase"];
+  eventCount: number;
+  // Absent until the first event.
+  sinceLastEventMs?: number;
+  // The closed dialog that ageMs leaves out, on the timeline's clock.
+  closedDialog?: { start: number; end: number };
+  lockWaitWarned?: { atMs: number; lockKind: LockKind };
+  details(): WatchedCommandDetails;
+}
+
+export type StuckLevel = 1 | 2 | 4;
+
+interface CommandWaitContext extends WatchedCommandDetails {
+  schemaVersion: 1;
+  timestamp: string;
+  command: string;
+  lane: Lane;
+  thresholdMs: number;
+  // Excludes time a renderer dialog was open and time the machine slept;
+  // wallMs excludes neither.
+  ageMs: number;
+  wallMs: number;
+  // Time the machine slept while this command was in flight.
+  sleptMs: number;
+  phase: InFlightCommandSnapshot["phase"];
+  // Tells a read still streaming from one that went quiet after its first event.
+  eventCount: number;
+  // Absent until the first event.
+  sinceLastEventMs?: number;
+  lockWaitWarned?: { atMs: number; lockKind: LockKind };
+}
+
+// Local only, until remote reporting of stuck commands is designed.
+export interface StuckCommandRecord extends CommandWaitContext {
+  kind: "stuckCommand";
+  level: StuckLevel;
+}
+
+// Local only, like stuckCommand. A command still in flight at quit.
+export interface UnfinishedCommandRecord extends CommandWaitContext {
+  kind: "unfinishedCommand";
+  // The highest stuck level recorded before quit, if any.
+  highestLevel?: StuckLevel;
+}
+
 export type ObservabilityRecord =
   | CommandRecord
   | RevisionHistoryBurstRecord
@@ -266,7 +391,11 @@ export type ObservabilityRecord =
   | StateSaveSummaryRecord
   | MetaChangeCountsRecord
   | WorkerLifecycleRecord
-  | ProcessSampleRecord;
+  | ProcessSampleRecord
+  | MainStallRecord
+  | WindowUnresponsiveRecord
+  | StuckCommandRecord
+  | UnfinishedCommandRecord;
 
 export interface JournalSink {
   append(entry: object): void;

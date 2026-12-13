@@ -7,6 +7,7 @@ import path from "path";
 import config from "@shared/config";
 import { app, BrowserWindow, nativeTheme } from "electron";
 
+import { setWindowKind } from "./observability/windowKinds";
 import { openHttpUrlExternally } from "./utils/openExternalLinks";
 
 let aboutWindow: BrowserWindow | null = null;
@@ -98,6 +99,7 @@ export function showAboutWindow(): void {
       contextIsolation: true,
     },
   });
+  setWindowKind(aboutWindow, "about");
 
   aboutWindow.center();
 

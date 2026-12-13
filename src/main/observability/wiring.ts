@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 
 import { lore } from "@lore-vcs/sdk";
 import { ipcEvent } from "@shared/ipcEvents";
-import { app } from "electron";
+import { app, powerMonitor } from "electron";
 
 import { createCommandTimeline } from "./commandTimeline";
 import { createGrantConfirmer, defaultShowMessageBox } from "./confirmGrant";
@@ -22,8 +22,12 @@ import {
 } from "./recordIPC";
 import { createRepositoryContextStore } from "./repositoryContext";
 import { createSharedStoreLookup } from "./sharedStore";
+import { createStallDetector, parseStallThresholdMs } from "./stallDetector";
 import { createStartupRecorder } from "./startupRecord";
 import { createStateSaveSummary } from "./stateSaveSummary";
+import { createStuckCommands } from "./stuckCommands";
+import { windowKindOf } from "./windowKinds";
+import { createWindowResponsiveness } from "./windowResponsiveness";
 import {
   loadConsentState,
   parseConsentChoice,
@@ -34,7 +38,7 @@ import { readActiveViewRules } from "../fs/readActiveViewRules";
 import { setWorkerLifecycleObserver } from "../lore/loreWorkerManager";
 
 import type { HandleRegistry } from "./handleRegistry";
-import type { ViewScope, WorkerLifecycleRecord } from "./types";
+import type { FreezeContext, ViewScope, WorkerLifecycleRecord } from "./types";
 import type { WorkerLifecycleEvent } from "../lore/loreWorkerManager";
 import type {
   ObservabilityConsentChoice,
@@ -209,11 +213,55 @@ export function createObservabilityRuntime(opts: {
     log,
   });
 
+  const freezeContext = (): FreezeContext => ({
+    commandsInFlight: timeline.inFlightSnapshot(),
+    openOperations: operations.openSnapshot(),
+  });
+  const stallDetector = createStallDetector({
+    emit: (record) => observability.record(record),
+    now,
+    nowIso,
+    context: freezeContext,
+    thresholdMs: parseStallThresholdMs(
+      process.env.LORE_DESKTOP_STALL_THRESHOLD_MS
+    ),
+  });
+  const stuckCommands = createStuckCommands({
+    emit: (record) => observability.record(record),
+    now,
+    nowIso,
+    inFlight: () => timeline.watchInFlight(),
+  });
+  const onSuspendForWatchdog = () => stuckCommands.suspend();
+  const onResumeForWatchdog = () => stuckCommands.resume();
+  const windows = createWindowResponsiveness({
+    emit: (record) => observability.record(record),
+    now,
+    nowIso,
+    context: freezeContext,
+    kindOf: windowKindOf,
+  });
+  const onWindowCreated = (_event: unknown, window: Electron.BrowserWindow) =>
+    windows.watch(window);
+
   setStateSaveObserver((timing) => stateSaves.addWrite(timing));
   setWorkerLifecycleObserver((event) =>
     observability.record(workerLifecycleRecord(event, nowIso()))
   );
   processSampler.start();
+  stallDetector.start();
+  stuckCommands.start();
+  try {
+    app.on("browser-window-created", onWindowCreated);
+  } catch (err) {
+    log.warn("[observability] could not watch windows", err);
+  }
+  try {
+    powerMonitor.on("suspend", onSuspendForWatchdog);
+    powerMonitor.on("resume", onResumeForWatchdog);
+  } catch (err) {
+    log.warn("[observability] could not watch sleep and wake", err);
+  }
 
   // Tracked here rather than read from ctx, which keeps no getter for it.
   let loadedRoot: string | undefined;
@@ -469,14 +517,37 @@ export function createObservabilityRuntime(opts: {
       setStateSaveObserver(undefined);
       setWorkerLifecycleObserver(undefined);
       processSampler.stop();
+      stallDetector.stop();
+      stuckCommands.stop();
+      try {
+        app.removeListener("browser-window-created", onWindowCreated);
+      } catch (err) {
+        log.warn("[observability] could not unwatch windows", err);
+      }
+      try {
+        powerMonitor.removeListener("suspend", onSuspendForWatchdog);
+        powerMonitor.removeListener("resume", onResumeForWatchdog);
+      } catch (err) {
+        log.warn("[observability] could not unwatch sleep and wake", err);
+      }
       // Emitted before the provider shuts down and the journal closes, so the
       // session's last records reach both.
       for (const [what, flush] of [
+        // Workers are stopped by now, so a cancelled command has usually ended
+        // and only those still running are recorded.
+        ["unfinished commands", () => stuckCommands.recordUnfinished()],
         ["command timeline", () => timeline.flush()],
         ["operations", () => operations.flushAll()],
         ["startup", () => startup.flush()],
         ["state-save summary", () => stateSaves.flush("quit")],
         [".lore-change counts", () => metaChanges.flush()],
+        [
+          "window responsiveness",
+          () => {
+            windows.flush();
+            windows.stop();
+          },
+        ],
       ] as const) {
         try {
           flush();

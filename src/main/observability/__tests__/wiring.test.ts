@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdtempSync,
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ipcEvent } from "@shared/ipcEvents";
-import { app } from "electron";
+import { app, powerMonitor } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -22,9 +23,11 @@ import {
 } from "../../database/consentStore";
 import { setStateSaveObserver } from "../../database/database";
 import { setWorkerLifecycleObserver } from "../../lore/loreWorkerManager";
+import { setWindowKind } from "../windowKinds";
 import { createObservabilityRuntime } from "../wiring";
 
 import type * as ConsentStoreModule from "../../database/consentStore";
+import type * as StuckCommandsModule from "../stuckCommands";
 import type { ObservabilityConsentState } from "@shared/observability";
 
 const fake = vi.hoisted(() => ({
@@ -72,8 +75,33 @@ vi.mock("../../lore/loreWorkerManager", () => ({
   setWorkerLifecycleObserver: vi.fn(),
 }));
 
+// The real watchdog, with each instance kept so a test can see what reached it.
+const watchdogs = vi.hoisted(
+  () => [] as Array<{ suspend: () => void; resume: () => void }>
+);
+vi.mock("../stuckCommands", async (importActual) => {
+  const actual = await importActual<typeof StuckCommandsModule>();
+  return {
+    ...actual,
+    createStuckCommands: (
+      ...args: Parameters<typeof actual.createStuckCommands>
+    ) => {
+      const watchdog = actual.createStuckCommands(...args);
+      const spied = {
+        ...watchdog,
+        suspend: vi.fn(watchdog.suspend),
+        resume: vi.fn(watchdog.resume),
+      };
+      watchdogs.push(spied);
+      return spied;
+    },
+  };
+});
+
 vi.mock("electron", () => ({
   app: {
+    on: vi.fn(),
+    removeListener: vi.fn(),
     getAppMetrics: vi.fn(() => [
       {
         pid: 7,
@@ -86,6 +114,7 @@ vi.mock("electron", () => ({
   },
   dialog: { showMessageBox: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn() },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
 }));
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -1365,5 +1394,228 @@ describe("worker lifecycle and process samples", () => {
       }),
     ]);
     expect(kindsSentToProvider()).not.toContain("processSample");
+  });
+});
+
+describe("stuck commands", () => {
+  it("stuck: journals a stuck read and the commands unfinished at quit before the journal closes, never sending them", async () => {
+    vi.useFakeTimers();
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+    const { timeline } = runtime;
+    const now = performance.timeOrigin + performance.now();
+    const start = (commandId: string, command: string) =>
+      timeline.start(commandId, {
+        command,
+        lane: "shared-worker",
+        correlationId: `corr-${commandId}`,
+        repositoryRoot: logsDir,
+        receivedAt: now,
+      });
+    const stuckId = start("stuck-cmd", "branchList");
+    timeline.mark("stuck-cmd", "dispatched");
+    start("cancelled-cmd", "revisionSync");
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    // As after the workers stop: a cancelled command ends before shutdown.
+    timeline.end("cancelled-cmd", { status: 1, cancelled: true });
+    const done = runtime.shutdown(0);
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+
+    const records = journalRecords();
+    const kinds = records.map((r) => r.kind);
+    expect(
+      records.filter(
+        (r) => r.kind === "stuckCommand" || r.kind === "unfinishedCommand"
+      )
+    ).toEqual([
+      expect.objectContaining({
+        kind: "stuckCommand",
+        command: "branchList",
+        level: 1,
+        phase: "waiting",
+      }),
+      expect.objectContaining({
+        kind: "unfinishedCommand",
+        command: "branchList",
+        highestLevel: 1,
+        ageMs: expect.any(Number),
+      }),
+    ]);
+    expect(kinds.indexOf("unfinishedCommand")).toBeLessThan(
+      kinds.lastIndexOf("command")
+    );
+    const serialized = JSON.stringify(
+      records.filter((r) => r.kind !== "command")
+    );
+    expect(serialized).not.toContain(logsDir);
+    expect(serialized).not.toContain("stuck-cmd");
+    expect(serialized).not.toContain(String(stuckId));
+    const sentKinds = vi
+      .mocked(fake.provider.record)
+      .mock.calls.map(([r]) => (r as { kind?: string }).kind);
+    expect(sentKinds).not.toContain("stuckCommand");
+    expect(sentKinds).not.toContain("unfinishedCommand");
+
+    const before = journalRecords().length;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(journalRecords()).toHaveLength(before);
+  });
+});
+
+describe("stuck commands do not change command records", () => {
+  it("stuck: a slow read with no lock signal is recorded as stuck, and its sent CommandRecord has no lockHolderCandidates", async () => {
+    vi.useFakeTimers();
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+    const { timeline } = runtime;
+    const now = performance.timeOrigin + performance.now();
+    for (const [id, command] of [
+      ["other", "revisionSync"],
+      ["slow", "branchList"],
+    ]) {
+      timeline.start(id, {
+        command,
+        lane: "shared-worker",
+        correlationId: `corr-${id}`,
+        repositoryRoot: logsDir,
+        receivedAt: now,
+      });
+      timeline.mark(id, "dispatched");
+      // Candidates are commands dispatched strictly earlier.
+      await vi.advanceTimersByTimeAsync(1);
+    }
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    timeline.end("slow", { status: 0, cancelled: false });
+    timeline.handled("slow", performance.timeOrigin + performance.now());
+    const done = runtime.shutdown(0);
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+
+    expect(journalRecords().filter((r) => r.kind === "stuckCommand")).toEqual([
+      expect.objectContaining({
+        command: "branchList",
+        level: 1,
+        lockHolderCandidates: [
+          expect.objectContaining({ kind: "command", command: "revisionSync" }),
+        ],
+      }),
+    ]);
+
+    const sent = vi
+      .mocked(fake.provider.record)
+      .mock.calls.map(([r]) => r as Record<string, unknown>)
+      .filter((r) => r.kind === "command");
+    expect(sent).toEqual([expect.objectContaining({ command: "branchList" })]);
+    expect(sent[0]).not.toHaveProperty("lockHolderCandidates");
+  });
+});
+
+describe("freeze detection", () => {
+  const windowListener = () => {
+    const call = vi
+      .mocked(app.on)
+      .mock.calls.findLast(([event]) => event === "browser-window-created");
+    if (!call) throw new Error("browser-window-created is not watched");
+    return call[1] as (event: unknown, window: unknown) => void;
+  };
+
+  it("dod2: watches created windows and journals one still unresponsive at quit, never sending it", async () => {
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+    const onCreated = windowListener();
+    const win = new EventEmitter();
+    setWindowKind(win, "about");
+    onCreated({}, win);
+
+    win.emit("unresponsive");
+    await runtime.shutdown(0);
+
+    expect(app.removeListener).toHaveBeenCalledWith(
+      "browser-window-created",
+      onCreated
+    );
+    expect(win.listenerCount("unresponsive")).toBe(0);
+    const freezes = journalRecords().filter(
+      (r) => r.kind === "windowUnresponsive"
+    );
+    expect(freezes).toEqual([
+      expect.objectContaining({
+        windowKind: "about",
+        event: "unresponsive",
+        commandsInFlight: { total: 0, commands: [] },
+        openOperations: { total: 0, operations: [] },
+      }),
+      expect.objectContaining({
+        windowKind: "about",
+        event: "stillUnresponsiveAtQuit",
+        durationMs: expect.any(Number),
+      }),
+    ]);
+    const sentKinds = vi
+      .mocked(fake.provider.record)
+      .mock.calls.map(([r]) => (r as { kind?: string }).kind);
+    expect(sentKinds).not.toContain("windowUnresponsive");
+  });
+
+  it("dod2: journals the last window closed while unresponsive before shutdown closes the journal", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const win = new EventEmitter();
+    setWindowKind(win, "main");
+    windowListener()({}, win);
+    win.emit("unresponsive");
+
+    // Windows and Linux: the last closed fires before window-all-closed starts shutdown.
+    win.emit("closed");
+    await runtime.shutdown(0);
+
+    expect(
+      journalRecords()
+        .filter((r) => r.kind === "windowUnresponsive")
+        .map((r) => [r.windowKind, r.event])
+    ).toEqual([
+      ["main", "unresponsive"],
+      ["main", "closedWhileUnresponsive"],
+    ]);
+  });
+});
+
+describe("watchdog sleep handling", () => {
+  it("sleep: listens for suspend and resume for the watchdog and stops at shutdown", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const listener = (event: string) => {
+      const call = vi
+        .mocked(powerMonitor.on)
+        .mock.calls.findLast(([name]) => name === event);
+      if (!call) throw new Error(`${event} is not watched`);
+      return call[1] as () => void;
+    };
+    const onSuspend = listener("suspend");
+    const onResume = listener("resume");
+    const watchdog = watchdogs.at(-1);
+    expect(watchdog).toBeDefined();
+    onSuspend();
+    expect(watchdog?.suspend).toHaveBeenCalledTimes(1);
+    expect(watchdog?.resume).not.toHaveBeenCalled();
+    onResume();
+    expect(watchdog?.resume).toHaveBeenCalledTimes(1);
+
+    await runtime.shutdown(0);
+
+    expect(powerMonitor.removeListener).toHaveBeenCalledWith(
+      "suspend",
+      onSuspend
+    );
+    expect(powerMonitor.removeListener).toHaveBeenCalledWith(
+      "resume",
+      onResume
+    );
   });
 });

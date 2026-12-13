@@ -76,6 +76,7 @@ import { shutdownLoreWorker } from "./lore/loreWorkerManager";
 import { buildApplicationMenu } from "./menu";
 import { startObservability } from "./observability/bootstrap";
 import { createGrantConfirmer } from "./observability/confirmGrant";
+import { setWindowKind } from "./observability/windowKinds";
 import { initPerformanceSettingsIPC } from "./performanceSettingsIPC";
 import { handleOpenFile } from "./plugins/install/openFileDialog";
 import {
@@ -289,6 +290,7 @@ function createWindow(settings: AppSettings = {}): BrowserWindow {
     ...(process.platform === "linux" ? { icon } : {}),
     webPreferences: rendererWebPreferences(__dirname, app.isPackaged),
   });
+  setWindowKind(mainWindow, "main");
 
   mainWindow.on("ready-to-show", () => {
     if (!browserWindowShown) {

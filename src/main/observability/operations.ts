@@ -15,6 +15,7 @@ import { branchesBucket, filesBucket, revisionsBucket } from "./buckets";
 import { OBSERVABILITY_SCHEMA_VERSION } from "./types";
 
 import type {
+  OpenOperationsSnapshot,
   OperationRecord,
   OperationStep,
   SharedStoreUse,
@@ -32,6 +33,7 @@ import type {
 const OPAQUE_ID = /^[0-9A-Za-z_-]{1,64}$/;
 
 const MAX_STEPS = 64;
+const SNAPSHOT_LIMIT = 10;
 // Per list; an operation that starts more commands than this (Branch Explorer
 // fires hundreds) would otherwise make one record unbounded.
 const MAX_COMMANDS = 256;
@@ -510,6 +512,20 @@ export function createOperationRegistry(deps: OperationRegistryDeps) {
 
     openCount(): number {
       return openTotal;
+    },
+
+    // For freeze records: kind and trigger only, never the root, key or id.
+    openSnapshot(): OpenOperationsSnapshot {
+      const now = deps.now();
+      const entries = Object.values(open).sort((a, b) => a.start - b.start);
+      return {
+        total: entries.length,
+        operations: entries.slice(0, SNAPSHOT_LIMIT).map((e) => ({
+          operationKind: e.kind,
+          trigger: e.trigger,
+          ageMs: Math.max(0, Math.round(now - e.start)),
+        })),
+      };
     },
   };
 }

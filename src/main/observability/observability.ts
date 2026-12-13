@@ -19,13 +19,25 @@ const KNOWN_KINDS: Record<string, true> = Object.assign(Object.create(null), {
   metaChangeCounts: true,
   workerLifecycle: true,
   processSample: true,
+  mainStall: true,
+  windowUnresponsive: true,
+  stuckCommand: true,
+  unfinishedCommand: true,
 });
 
-// These carry process IDs, which must never leave the machine, whatever the
-// provider or consent.
+// Never sent, whatever the provider or consent: the first two carry process
+// IDs, and freeze and stuck-command records stay local until their remote
+// reporting is designed.
 const LOCAL_ONLY_KINDS: Record<string, true> = Object.assign(
   Object.create(null),
-  { workerLifecycle: true, processSample: true }
+  {
+    workerLifecycle: true,
+    processSample: true,
+    mainStall: true,
+    windowUnresponsive: true,
+    stuckCommand: true,
+    unfinishedCommand: true,
+  }
 );
 
 type WarnLog = { warn(...a: unknown[]): void };

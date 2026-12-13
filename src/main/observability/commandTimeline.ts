@@ -9,6 +9,7 @@ import { isRepositoryLockWaitLog } from "@shared/loreLogRelevance";
 import { branchesBucket, filesBucket, revisionsBucket } from "./buckets";
 import { lockKindFromMessage } from "./lockKind";
 import { OBSERVABILITY_SCHEMA_VERSION } from "./types";
+import { LORE_COMMAND_NAMES } from "../lore-allowlist";
 
 import type { HandleRegistry } from "./handleRegistry";
 import type {
@@ -16,7 +17,9 @@ import type {
   CommandMarks,
   CommandPhases,
   CommandRecord,
+  CommandsInFlightSnapshot,
   FilesBucket,
+  InFlightCommandSnapshot,
   Lane,
   LockHolderCandidate,
   LockKind,
@@ -25,6 +28,7 @@ import type {
   RevisionsBucket,
   SharedStoreUse,
   ViewScope,
+  WatchedCommand,
 } from "./types";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 
@@ -62,6 +66,19 @@ const WRITE_COMMANDS: Record<string, true> = Object.assign(
   }
 );
 
+// Legitimately run for minutes on a large repository, so the stuck-command
+// watchdog gives them a longer threshold than reads.
+const LONG_RUNNING_COMMANDS: Record<string, true> = Object.assign(
+  Object.create(null),
+  WRITE_COMMANDS,
+  { branchSwitch: true, revisionCommit: true },
+  Object.fromEntries(
+    LORE_COMMAND_NAMES.filter((name) =>
+      /^(branchMerge|revisionRevert)/.test(name)
+    ).map((name) => [name, true])
+  )
+);
+
 // Built once so per-event work is a single keyed lookup: deliver() sees every
 // progress event, and inspecting them would cost on the hottest path.
 const BEGIN_PHASE: Record<number, string> = Object.create(null);
@@ -81,6 +98,8 @@ const END_PHASE: Record<number, string> = Object.create(null);
 }
 
 const LOCK_TEXT = /lock/i;
+
+const SNAPSHOT_LIMIT = 10;
 
 type RendererMark = "dispatched" | "dialogStart" | "dialogEnd" | "delivered";
 type PhaseKey = keyof CommandPhases;
@@ -142,6 +161,7 @@ interface Entry {
   dialogStart?: number;
   dialogEnd?: number;
   eventCount: number;
+  lastEventAt?: number;
   errorCode?: string;
   lockError: boolean;
   lockWaitWarned?: { atMs: number; lockKind: LockKind };
@@ -157,6 +177,8 @@ interface Entry {
   cancelEmitTimer?: () => void;
   cache?: "cold" | "warm";
   burst?: Burst;
+  // Identifies the entry to the watchdog without handing it an id or the root.
+  watchToken: object;
 }
 
 interface Burst {
@@ -205,6 +227,11 @@ function errorCodeName(code: unknown): string | undefined {
 function nearestRank(sorted: number[], p: number): number {
   const rank = Math.max(1, Math.ceil((p / 100) * sorted.length));
   return sorted[rank - 1];
+}
+
+function inFlightPhaseOf(m: CommandMarks): InFlightCommandSnapshot["phase"] {
+  if (m.dispatched === undefined) return "queued";
+  return m.firstEvent === undefined ? "waiting" : "streaming";
 }
 
 function phasesOf(e: Entry): CommandPhases {
@@ -287,8 +314,7 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
     return storeOfB !== undefined && deps.sharedStorePathOf(a) === storeOfB;
   }
 
-  function captureCandidates(self: Entry) {
-    if (self.lockHolderCandidates) return;
+  function candidatesFor(self: Entry): LockHolderCandidate[] {
     const now = deps.now();
     const root = self.root;
     const store = deps.sharedStorePathOf(root);
@@ -334,7 +360,14 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
       }
     }
 
-    self.lockHolderCandidates = candidates;
+    return candidates;
+  }
+
+  // Only on lock evidence: the cached list goes into the CommandRecord, which
+  // may be sent.
+  function captureCandidates(self: Entry) {
+    if (self.lockHolderCandidates) return;
+    self.lockHolderCandidates = candidatesFor(self);
   }
 
   function recordOf(e: Entry, cache: "cold" | "warm"): CommandRecord {
@@ -528,6 +561,7 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
           status: 0,
           cancelled: false,
           refused: false,
+          watchToken: {},
         };
         if (
           typeof info.operationId === "string" &&
@@ -582,6 +616,7 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
         if (!e || e.ended) return;
         const now = deps.now();
         e.eventCount++;
+        e.lastEventAt = now;
         if (e.marks.firstEvent === undefined) e.marks.firstEvent = now;
 
         if (event.tag === LoreEventTag.COMPLETE) {
@@ -711,6 +746,79 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
 
     inFlightCount(): number {
       return inFlight;
+    },
+
+    // For freeze records: names and phases only, never the root or an id.
+    inFlightSnapshot(): CommandsInFlightSnapshot {
+      const now = deps.now();
+      const running = Object.values(entries)
+        .filter((e) => !e.ended)
+        .sort((a, b) => a.marks.received - b.marks.received);
+      return {
+        total: running.length,
+        commands: running.slice(0, SNAPSHOT_LIMIT).map((e) => ({
+          command: e.command,
+          lane: e.lane,
+          phase: inFlightPhaseOf(e.marks),
+          ageMs: Math.max(0, Math.round(now - e.marks.received)),
+          lockWaitWarned: !!e.lockWaitWarned,
+        })),
+      };
+    },
+
+    // For the stuck-command watchdog: like inFlightSnapshot, never the root or
+    // an id. details() is lazy, as candidates and buckets cost a lookup, and
+    // leaves the entry untouched so the CommandRecord is unchanged.
+    watchInFlight(): WatchedCommand[] {
+      const now = deps.now();
+      return Object.values(entries)
+        .filter((e) => !e.ended)
+        .sort((a, b) => a.marks.received - b.marks.received)
+        .map((e) => {
+          const wallMs = Math.max(0, Math.round(now - e.marks.received));
+          // A closed dialog's time was the user's, as in policyMs.
+          const dialogMs = span(e.dialogStart, e.dialogEnd) ?? 0;
+          const watched: WatchedCommand = {
+            token: e.watchToken,
+            command: e.command,
+            lane: e.lane,
+            longRunning: !!LONG_RUNNING_COMMANDS[e.command],
+            dialogOpen:
+              e.dialogStart !== undefined &&
+              (e.dialogEnd === undefined || e.dialogEnd < e.dialogStart),
+            ageMs: Math.max(0, wallMs - Math.round(dialogMs)),
+            wallMs,
+            phase: inFlightPhaseOf(e.marks),
+            eventCount: e.eventCount,
+            details: () => {
+              const { files, revisions, branches } = bucketsFor(e.root);
+              return {
+                lockHolderCandidates: candidatesFor(e),
+                files,
+                revisions,
+                branches,
+              };
+            },
+          };
+          if (e.lockWaitWarned) {
+            const { atMs, lockKind } = e.lockWaitWarned;
+            watched.lockWaitWarned = { atMs, lockKind };
+          }
+          if (
+            e.dialogStart !== undefined &&
+            e.dialogEnd !== undefined &&
+            e.dialogEnd >= e.dialogStart
+          ) {
+            watched.closedDialog = { start: e.dialogStart, end: e.dialogEnd };
+          }
+          if (e.lastEventAt !== undefined) {
+            watched.sinceLastEventMs = Math.max(
+              0,
+              Math.round(now - e.lastEventAt)
+            );
+          }
+          return watched;
+        });
     },
 
     droppedCount(): number {

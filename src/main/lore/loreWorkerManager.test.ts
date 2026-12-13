@@ -10,9 +10,12 @@ import {
   cancel,
   recycleWorkers,
   runInWorker,
+  setWorkerLifecycleObserver,
   shutdownLoreWorker,
+  warmupLoreWorker,
 } from "./loreWorkerManager";
 
+import type { WorkerLifecycleEvent } from "./loreWorkerManager";
 import type { InvokeArguments } from "@shared/invoke";
 
 // Fake UtilityProcess: EventEmitter + postMessage/kill/pid.
@@ -24,7 +27,7 @@ class FakeChild extends EventEmitter {
 
 const { forkMock, getChildren } = vi.hoisted(() => {
   const kids: FakeChild[] = [];
-  const fork = vi.fn(() => {
+  const fork = vi.fn((..._args: unknown[]) => {
     const child = new FakeChild();
     kids.push(child);
     return child;
@@ -33,7 +36,7 @@ const { forkMock, getChildren } = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
-  utilityProcess: { fork: () => forkMock() },
+  utilityProcess: { fork: (...args: unknown[]) => forkMock(...args) },
   app: { getPath: () => "/tmp/logs" },
 }));
 
@@ -1040,7 +1043,8 @@ describe("shutdownLoreWorker", () => {
     runInWorker(listArgs(), vi.fn());
     const child = getChildren()[0];
     const done = shutdownLoreWorker();
-    await vi.advanceTimersByTimeAsync(4000);
+    // Grace window plus the bounded wait for the forced kill's exit.
+    await vi.advanceTimersByTimeAsync(4500);
     await done;
     expect(child.kill).toHaveBeenCalled();
   });
@@ -1065,7 +1069,8 @@ describe("shutdownLoreWorker", () => {
     const done = shutdownLoreWorker();
     expect(child.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
 
-    await vi.advanceTimersByTimeAsync(4000);
+    // Grace window plus the bounded wait for the forced kill's exit.
+    await vi.advanceTimersByTimeAsync(4500);
     await done;
     expect(child.kill).toHaveBeenCalled();
   });
@@ -1091,7 +1096,8 @@ describe("shutdownLoreWorker", () => {
     expect(child.kill).toHaveBeenCalledTimes(1);
 
     const done = shutdownLoreWorker();
-    await vi.advanceTimersByTimeAsync(4000);
+    // Grace window plus the bounded wait for the forced kill's exit.
+    await vi.advanceTimersByTimeAsync(4500);
     await done;
 
     expect(child.kill).toHaveBeenCalledTimes(2);
@@ -1110,7 +1116,8 @@ describe("shutdownLoreWorker", () => {
     expect(child.kill).toHaveBeenCalledTimes(1);
 
     const done = shutdownLoreWorker();
-    await vi.advanceTimersByTimeAsync(4000);
+    // Grace window plus the bounded wait for the forced kill's exit.
+    await vi.advanceTimersByTimeAsync(4500);
     await done;
 
     expect(child.kill).toHaveBeenCalledTimes(2);
@@ -1142,7 +1149,8 @@ describe("shutdownLoreWorker", () => {
     expect(child.kill).toHaveBeenCalledTimes(1);
 
     const done = shutdownLoreWorker();
-    await vi.advanceTimersByTimeAsync(4000);
+    // Grace window plus the bounded wait for the forced kill's exit.
+    await vi.advanceTimersByTimeAsync(4500);
     await done;
 
     expect(child.kill).toHaveBeenCalledTimes(2);
@@ -1161,7 +1169,8 @@ describe("shutdownLoreWorker", () => {
     expect(child.kill).toHaveBeenCalledTimes(1);
 
     const done = shutdownLoreWorker();
-    await vi.advanceTimersByTimeAsync(4000);
+    // Grace window plus the bounded wait for the forced kill's exit.
+    await vi.advanceTimersByTimeAsync(4500);
     await done;
 
     expect(child.kill).toHaveBeenCalledTimes(2);
@@ -1177,7 +1186,8 @@ describe("shutdownLoreWorker", () => {
     expect(child.kill).not.toHaveBeenCalled();
 
     const done = shutdownLoreWorker();
-    await vi.advanceTimersByTimeAsync(4000);
+    // Grace window plus the bounded wait for the forced kill's exit.
+    await vi.advanceTimersByTimeAsync(4500);
     await done;
 
     expect(child.kill).toHaveBeenCalled();
@@ -1270,5 +1280,377 @@ describe("idle eviction of long-lived workers", () => {
     await p;
     child.emit("exit", 0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("worker roles and lifecycle", () => {
+  let events: WorkerLifecycleEvent[];
+  beforeEach(() => {
+    events = [];
+    setWorkerLifecycleObserver((e) => events.push(e));
+  });
+  afterEach(() => {
+    setWorkerLifecycleObserver(undefined);
+  });
+
+  let nextPid = 1000;
+  function spawned(index = getChildren().length - 1): FakeChild {
+    const child = getChildren()[index];
+    child.pid = nextPid++;
+    child.emit("spawn");
+    return child;
+  }
+  function serviceNameOf(call: number): unknown {
+    const options = forkMock.mock.calls[call][2] as { serviceName?: unknown };
+    return options.serviceName;
+  }
+  function exits() {
+    return events.filter((e) => e.type === "exit");
+  }
+
+  it("dod1: forks each kind of worker with its role as serviceName", () => {
+    void runInWorker(listArgs({ commandId: "a" }), vi.fn());
+    void runInWorker(scanArgs({ commandId: "b" }), vi.fn());
+    void runInWorker(cloneArgs({ commandId: "c" }), vi.fn());
+    void runInWorker(revisionArgs({ commandId: "d" }), vi.fn());
+
+    expect([0, 1, 2, 3].map(serviceNameOf)).toEqual([
+      "lore-worker-shared",
+      "lore-worker-dedicated",
+      "lore-worker-dedicated",
+      "lore-worker-history",
+    ]);
+  });
+
+  it("dod1: forks the warmup worker as the shared role", () => {
+    warmupLoreWorker();
+    expect(serviceNameOf(0)).toBe("lore-worker-shared");
+  });
+
+  it("dod2: reports a spawn with role, pid and the command that caused it", () => {
+    void runInWorker(revisionArgs(), vi.fn());
+    const child = spawned();
+
+    expect(events).toEqual([
+      {
+        type: "spawn",
+        role: "lore-worker-history",
+        pid: child.pid,
+        cause: "revisionHistory",
+        spawnCount: expect.any(Number),
+      },
+    ]);
+  });
+
+  it("dod2: reports warmup as the cause of the boot-time shared worker", () => {
+    warmupLoreWorker();
+    spawned();
+    expect(events[0]).toMatchObject({
+      type: "spawn",
+      role: "lore-worker-shared",
+      cause: "warmup",
+    });
+  });
+
+  it("dod2: counts spawns per role", () => {
+    void runInWorker(scanArgs({ commandId: "d1" }), vi.fn());
+    spawned();
+    void runInWorker(listArgs({ commandId: "s1" }), vi.fn());
+    const shared = spawned();
+    void runInWorker(revisionArgs({ commandId: "h1" }), vi.fn());
+    const history = spawned();
+    // The long-lived workers must go before their role forks again.
+    shared.emit("exit", 0);
+    history.emit("exit", 0);
+    void runInWorker(cloneArgs({ commandId: "d2" }), vi.fn());
+    spawned();
+    void runInWorker(listArgs({ commandId: "s2" }), vi.fn());
+    spawned();
+    void runInWorker(revisionArgs({ commandId: "h2" }), vi.fn());
+    spawned();
+
+    const countsOf = (role: string) =>
+      events.flatMap((e) =>
+        e.type === "spawn" && e.role === role ? [e.spawnCount] : []
+      );
+    for (const role of [
+      "lore-worker-dedicated",
+      "lore-worker-shared",
+      "lore-worker-history",
+    ]) {
+      const [first, second] = countsOf(role);
+      expect(countsOf(role)).toHaveLength(2);
+      expect(second).toBe(first + 1);
+    }
+  });
+
+  it("dod2: reports an exit the manager did not ask for as a crash, with code and lifetime", () => {
+    void runInWorker(listArgs(), vi.fn());
+    const child = spawned();
+    vi.advanceTimersByTime(1234);
+    child.emit("exit", 3);
+
+    expect(exits()).toEqual([
+      {
+        type: "exit",
+        role: "lore-worker-shared",
+        pid: child.pid,
+        exitCode: 3,
+        reason: "crash",
+        lifetimeMs: 1234,
+      },
+    ]);
+  });
+
+  it("dod2: reports a dedicated worker killed after its one result as completed", () => {
+    void runInWorker(cloneArgs(), vi.fn());
+    const child = spawned();
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 0);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-dedicated", exitCode: 0, reason: "completed" },
+    ]);
+  });
+
+  it("dod2: reports a dedicated worker whose post-result kill exits nonzero as completed", () => {
+    void runInWorker(scanArgs(), vi.fn());
+    const child = spawned();
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-dedicated", exitCode: 1, reason: "completed" },
+    ]);
+  });
+
+  it("dod2: reports a worker that exits before it spawns, without a pid", () => {
+    void runInWorker(listArgs(), vi.fn());
+    getChildren()[0].emit("exit", 7);
+
+    expect(events).toHaveLength(1);
+    const [exit] = events;
+    expect(exit).toMatchObject({
+      type: "exit",
+      role: "lore-worker-shared",
+      exitCode: 7,
+      reason: "crash",
+    });
+    expect(exit.type === "exit" && exit.pid).toBeUndefined();
+    expect(exit.type === "exit" && exit.lifetimeMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("dod2: reports an idle eviction as idle", () => {
+    void runInWorker(revisionArgs(), vi.fn());
+    const child = spawned();
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 0);
+
+    expect(exits()).toMatchObject([
+      {
+        role: "lore-worker-history",
+        reason: "idle",
+        lifetimeMs: IDLE_EVICT_MS + 1,
+      },
+    ]);
+  });
+
+  it("dod2: reports a cancelled dedicated worker as cancel-kill", () => {
+    void runInWorker(scanArgs(), vi.fn());
+    const child = spawned();
+    cancel("cmd-1");
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-dedicated", exitCode: 1, reason: "cancel-kill" },
+    ]);
+  });
+
+  it("dod2: reports a history worker killed once all its commands are cancelled as cancel-kill", () => {
+    void runInWorker(revisionArgs(), vi.fn());
+    const child = spawned();
+    cancel("cmd-1");
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-history", reason: "cancel-kill" },
+    ]);
+  });
+
+  it("dod2: reports a shared worker killed for a cancelled status read as cancel-kill", () => {
+    void runInWorker(countArgs(), vi.fn());
+    const child = spawned();
+    cancel("cmd-1");
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", reason: "cancel-kill" },
+    ]);
+  });
+
+  it("dod2: reports a worker retired by a credential change as recycle", () => {
+    void runInWorker(listArgs(), vi.fn());
+    const child = spawned();
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    recycleWorkers();
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 0);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", reason: "recycle" },
+    ]);
+  });
+
+  it("dod2: reports a retired worker killed once its last read finishes as recycle", () => {
+    void runInWorker(revisionArgs(), vi.fn());
+    const child = spawned();
+    recycleWorkers();
+    expect(child.kill).not.toHaveBeenCalled();
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 0);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-history", reason: "recycle" },
+    ]);
+  });
+
+  it("merge: reports a shared worker retired by a cancelled status read as cancel-kill once its sibling finishes", () => {
+    void runInWorker(countArgs({ commandId: "s1" }), vi.fn());
+    void runInWorker(listArgs({ commandId: "other" }), vi.fn());
+    const child = spawned();
+    cancel("s1");
+    expect(child.kill).not.toHaveBeenCalled();
+    child.emit("message", { type: "result", commandId: "other", status: 0 });
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", reason: "cancel-kill" },
+    ]);
+  });
+
+  it("merge: reports a busy shared worker retired by recycleWorkers as recycle once its read finishes", () => {
+    void runInWorker(listArgs(), vi.fn());
+    const child = spawned();
+    recycleWorkers();
+    expect(child.kill).not.toHaveBeenCalled();
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    child.emit("exit", 0);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", reason: "recycle" },
+    ]);
+  });
+
+  it("dod2: reports every worker stopped by shutdown as shutdown", async () => {
+    warmupLoreWorker();
+    const shared = spawned();
+    void runInWorker(cloneArgs({ commandId: "clone" }), vi.fn());
+    const dedicated = spawned();
+    const done = shutdownLoreWorker();
+    // The clone's cancel during shutdown is a kill.
+    expect(dedicated.kill).toHaveBeenCalled();
+    shared.emit("exit", 0);
+    dedicated.emit("exit", 1);
+    await done;
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", reason: "shutdown" },
+      { role: "lore-worker-dedicated", reason: "shutdown" },
+    ]);
+  });
+
+  it("dod2: reports a worker force-killed after the shutdown grace window as shutdown", async () => {
+    void runInWorker(listArgs(), vi.fn());
+    const child = spawned();
+    const done = shutdownLoreWorker();
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    expect(child.kill).toHaveBeenCalled();
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", reason: "shutdown" },
+    ]);
+  });
+
+  it("dod2: records a force-killed worker's exit before shutdown resolves", async () => {
+    void runInWorker(listArgs(), vi.fn());
+    const child = spawned();
+    let resolved = false;
+    let resolvedAtExit: boolean | undefined;
+    setWorkerLifecycleObserver((e) => {
+      if (e.type === "exit") resolvedAtExit = resolved;
+      events.push(e);
+    });
+    const done = shutdownLoreWorker().then(() => {
+      resolved = true;
+    });
+
+    // The worker ignores the shutdown, so the grace window ends in a kill.
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(child.kill).toHaveBeenCalled();
+    expect(resolved).toBe(false);
+    child.emit("exit", 1);
+    await done;
+
+    expect(resolvedAtExit).toBe(false);
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", exitCode: 1, reason: "shutdown" },
+    ]);
+  });
+
+  it("dod2: resolves shutdown 500 ms after a force kill whose exit never comes", async () => {
+    void runInWorker(listArgs(), vi.fn());
+    spawned();
+    let resolved = false;
+    const done = shutdownLoreWorker().then(() => {
+      resolved = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(4499);
+    expect(resolved).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(resolved).toBe(true);
+  });
+
+  it("dod2: keeps the reason a dying worker was killed for when shutdown re-kills it", async () => {
+    void runInWorker(revisionArgs(), vi.fn());
+    const child = spawned();
+    cancel("cmd-1");
+    const done = shutdownLoreWorker();
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-history", reason: "cancel-kill" },
+    ]);
+  });
+
+  it("dod2: reports one exit per worker", () => {
+    void runInWorker(listArgs(), vi.fn());
+    const child = spawned();
+    child.emit("exit", 0);
+    child.emit("exit", 0);
+    expect(exits()).toHaveLength(1);
+  });
+
+  it("dod2: still fails the worker's commands when the observer throws", async () => {
+    setWorkerLifecycleObserver(() => {
+      throw new Error("observer bug");
+    });
+    const p = runInWorker(listArgs(), vi.fn());
+    spawned().emit("exit", 1);
+    expect((await p).status).toBe(1);
   });
 });

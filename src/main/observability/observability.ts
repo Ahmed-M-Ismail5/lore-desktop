@@ -17,7 +17,16 @@ const KNOWN_KINDS: Record<string, true> = Object.assign(Object.create(null), {
   startup: true,
   stateSaveSummary: true,
   metaChangeCounts: true,
+  workerLifecycle: true,
+  processSample: true,
 });
+
+// These carry process IDs, which must never leave the machine, whatever the
+// provider or consent.
+const LOCAL_ONLY_KINDS: Record<string, true> = Object.assign(
+  Object.create(null),
+  { workerLifecycle: true, processSample: true }
+);
 
 type WarnLog = { warn(...a: unknown[]): void };
 
@@ -71,6 +80,7 @@ export function createObservability(opts: {
     } catch (err) {
       warnJournal("[observability] journal append failed", err);
     }
+    if (r.kind in LOCAL_ONLY_KINDS) return;
     if (!capabilities.remote || !isConsentGranted()) return;
     try {
       provider.record(r);

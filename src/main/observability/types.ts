@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import type { LoreWorkerRole, WorkerExitReason } from "@shared/loreWorker";
 import type {
   IpcStepChannel,
   MetaChangeKind,
@@ -209,6 +210,53 @@ export interface MetaChangeCountsRecord {
   received: number;
 }
 
+// Local only: carries process IDs.
+export type WorkerLifecycleRecord = {
+  kind: "workerLifecycle";
+  schemaVersion: 1;
+  timestamp: string;
+  role: LoreWorkerRole;
+} & (
+  | { event: "spawn"; pid: number; cause: string; spawnCount: number }
+  | {
+      event: "exit";
+      // Absent when the worker exited before it spawned.
+      pid?: number;
+      exitCode: number;
+      reason: WorkerExitReason;
+      lifetimeMs: number;
+    }
+);
+
+export type ProcessRole =
+  | "main"
+  | "renderer"
+  | "gpu"
+  | "network"
+  | "utility"
+  | LoreWorkerRole;
+
+// Sizes in KB, as Electron reports them.
+export interface ProcessSampleEntry {
+  role: ProcessRole;
+  pid: number;
+  cpuPercent: number;
+  workingSetKB: number;
+  peakWorkingSetKB: number;
+  // Windows only: the process's commit.
+  privateBytesKB?: number;
+}
+
+// Local only: carries process IDs.
+export interface ProcessSampleRecord {
+  kind: "processSample";
+  schemaVersion: 1;
+  timestamp: string;
+  processCount: number;
+  mainHeapUsedBytes: number;
+  processes: ProcessSampleEntry[];
+}
+
 export type ObservabilityRecord =
   | CommandRecord
   | RevisionHistoryBurstRecord
@@ -216,7 +264,9 @@ export type ObservabilityRecord =
   | OperationRecord
   | StartupRecord
   | StateSaveSummaryRecord
-  | MetaChangeCountsRecord;
+  | MetaChangeCountsRecord
+  | WorkerLifecycleRecord
+  | ProcessSampleRecord;
 
 export interface JournalSink {
   append(entry: object): void;

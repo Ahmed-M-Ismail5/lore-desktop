@@ -216,3 +216,48 @@ describe("default provider", () => {
     expect(journal.append).toHaveBeenCalledWith(record);
   });
 });
+
+describe("local-only kinds", () => {
+  const lifecycle: ObservabilityRecord = {
+    kind: "workerLifecycle",
+    schemaVersion: 1,
+    timestamp: new Date(0).toISOString(),
+    role: "lore-worker-shared",
+    event: "spawn",
+    pid: 1234,
+    cause: "warmup",
+    spawnCount: 1,
+  };
+  const sample: ObservabilityRecord = {
+    kind: "processSample",
+    schemaVersion: 1,
+    timestamp: new Date(0).toISOString(),
+    processCount: 1,
+    mainHeapUsedBytes: 100,
+    processes: [
+      {
+        role: "main",
+        pid: 1,
+        cpuPercent: 0,
+        workingSetKB: 1,
+        peakWorkingSetKB: 1,
+      },
+    ],
+  };
+
+  it.each([
+    ["dod2: worker lifecycle", lifecycle],
+    ["dod3: process sample", sample],
+  ])(
+    "%s records reach the journal but never the provider, even with consent and a remote provider",
+    (_name, r) => {
+      const { journal, provider, observability } = setup({
+        remote: true,
+        consent: true,
+      });
+      observability.record(r);
+      expect(journal.append).toHaveBeenCalledWith(r);
+      expect(provider.record).not.toHaveBeenCalled();
+    }
+  );
+});

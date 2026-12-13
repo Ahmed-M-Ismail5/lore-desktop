@@ -43,16 +43,85 @@ import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { InvokeArguments, LoreInvokeResult } from "@shared/invoke";
 import type {
   LoreCancelReason,
+  LoreWorkerRole,
+  WorkerExitReason,
   WorkerInbound,
   WorkerOutbound,
 } from "@shared/loreWorker";
 
 // Grace window before a shutdown kill, mirroring scripts/dev.mjs.
 const SHUTDOWN_GRACE_MS = 4000;
+// After a force kill, how long shutdown waits for the exit: observability
+// shuts down once this resolves, and an exit after that is never recorded.
+const FORCED_EXIT_WAIT_MS = 500;
 
 // Each worker holds the native lib, its heap and a thread pool; an idle
 // long-lived one is released and respawned lazily on the next call.
 export const IDLE_EVICT_MS = 60_000;
+
+export type WorkerLifecycleEvent =
+  | {
+      type: "spawn";
+      role: LoreWorkerRole;
+      pid: number;
+      // The Lore command that forked the worker, or "warmup".
+      cause: string;
+      spawnCount: number;
+    }
+  | {
+      type: "exit";
+      role: LoreWorkerRole;
+      pid: number | undefined;
+      exitCode: number;
+      reason: WorkerExitReason;
+      lifetimeMs: number;
+    };
+
+let lifecycleObserver: ((event: WorkerLifecycleEvent) => void) | undefined;
+
+export function setWorkerLifecycleObserver(
+  fn?: (event: WorkerLifecycleEvent) => void
+): void {
+  lifecycleObserver = fn;
+}
+
+function notifyLifecycle(event: WorkerLifecycleEvent): void {
+  try {
+    lifecycleObserver?.(event);
+  } catch (err) {
+    // Observing must never break worker bookkeeping.
+    log.warn("lore-worker lifecycle observer threw", err);
+  }
+}
+
+const spawnCounts: Record<LoreWorkerRole, number> = {
+  "lore-worker-shared": 0,
+  "lore-worker-dedicated": 0,
+  "lore-worker-history": 0,
+};
+// child.pid is unset once the process has exited, so it is kept from spawn.
+const workerInfo = new Map<
+  Electron.UtilityProcess,
+  { role: LoreWorkerRole; forkedAt: number; pid?: number }
+>();
+// Why the manager killed a worker; the first reason wins, so a re-kill at
+// shutdown does not hide an earlier cancel. An exit without one is a crash.
+const exitReasons = new Map<Electron.UtilityProcess, WorkerExitReason>();
+
+function markExitReason(
+  child: Electron.UtilityProcess,
+  reason: WorkerExitReason
+): void {
+  if (!exitReasons.has(child)) exitReasons.set(child, reason);
+}
+
+function killWorker(
+  child: Electron.UtilityProcess,
+  reason: WorkerExitReason
+): void {
+  markExitReason(child, reason);
+  treeKill(child);
+}
 
 type Pending = {
   resolve: (result: LoreInvokeResult) => void;
@@ -79,9 +148,9 @@ const revisionHistoryWorkers = new Set<Electron.UtilityProcess>();
 // worker's exit handler, which cannot otherwise tell a requested kill from a
 // crash — this set is what marks their results cancelled rather than failed.
 const cancelRequested = new Set<string>();
-// Recycled workers that still had commands in flight, killed once the last one
-// resolves.
-const retiring = new Set<Electron.UtilityProcess>();
+// Retired workers that still had commands in flight, killed once the last one
+// resolves, with the reason they were retired for.
+const retiring = new Map<Electron.UtilityProcess, WorkerExitReason>();
 // revisionHistory workers that took a graceful cancel but were kept alive for a
 // sibling command. The cancelled command posts its own result, which clears
 // pending, ownerWorker and cancelRequested for it — this marker is the only
@@ -99,9 +168,12 @@ const terminating = new Set<Electron.UtilityProcess>();
 
 // Detaching a worker drops the only handle shutdown could have found it by, so
 // it has to be parked in terminating before the kill is issued.
-function killDetached(child: Electron.UtilityProcess): void {
+function killDetached(
+  child: Electron.UtilityProcess,
+  reason: WorkerExitReason
+): void {
   terminating.add(child);
-  treeKill(child);
+  killWorker(child, reason);
 }
 
 // ownerWorker is the single source of truth for load; a parallel counter would
@@ -117,13 +189,12 @@ function allCancelled(child: Electron.UtilityProcess): boolean {
   return ownedCommands(child).every((id) => cancelRequested.has(id));
 }
 
-// A retired worker is replaced, so it only has to outlive the reads still
-// wanted on it; waiting for a cancelled command's late result would keep a
-// process with stale credentials alive on a walk nobody reads.
+// Retired by a recycle or a cancelled status read: outlive only wanted reads.
 function reapIfRetired(child: Electron.UtilityProcess): void {
-  if (!retiring.has(child) || !allCancelled(child)) return;
+  const reason = retiring.get(child);
+  if (reason === undefined || !allCancelled(child)) return;
   retiring.delete(child);
-  killDetached(child);
+  killDetached(child, reason);
 }
 
 // The sibling that spared a cancelled revisionHistory worker has now finished,
@@ -135,7 +206,7 @@ function reapIfTaintedAndCancelled(child: Electron.UtilityProcess): void {
   if (revisionHistoryWorker !== child) return;
   revisionHistoryWorker = undefined;
   tainted.delete(child);
-  killDetached(child);
+  killDetached(child, "cancel-kill");
 }
 
 const idleTimers = new Map<Electron.UtilityProcess, NodeJS.Timeout>();
@@ -156,7 +227,7 @@ function scheduleIdleEviction(child: Electron.UtilityProcess): void {
     if (sharedWorker === child) sharedWorker = undefined;
     if (revisionHistoryWorker === child) revisionHistoryWorker = undefined;
     tainted.delete(child);
-    killDetached(child);
+    killDetached(child, "idle");
   }, IDLE_EVICT_MS);
   timer.unref?.();
   idleTimers.set(child, timer);
@@ -166,12 +237,34 @@ function workerPath(): string {
   return join(__dirname, "loreWorker.js");
 }
 
-function createWorker(dedicated: boolean): Electron.UtilityProcess {
+function createWorker(
+  role: LoreWorkerRole,
+  cause: string
+): Electron.UtilityProcess {
   const child = utilityProcess.fork(workerPath(), [app.getPath("logs")], {
-    serviceName: "lore-worker",
+    serviceName: role,
     env: childProcessEnv(process.env),
   });
+  const dedicated = role === "lore-worker-dedicated";
   if (dedicated) dedicatedWorkers.add(child);
+  const info: { role: LoreWorkerRole; forkedAt: number; pid?: number } = {
+    role,
+    forkedAt: Date.now(),
+  };
+  workerInfo.set(child, info);
+
+  child.on("spawn", () => {
+    info.pid = child.pid;
+    spawnCounts[role]++;
+    if (info.pid === undefined) return;
+    notifyLifecycle({
+      type: "spawn",
+      role,
+      pid: info.pid,
+      cause,
+      spawnCount: spawnCounts[role],
+    });
+  });
 
   child.on("message", (msg: WorkerOutbound) => {
     const p = pending[msg.commandId];
@@ -197,7 +290,7 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
       // A dedicated worker handles exactly one command; reap it now so clone
       // workers don't accumulate.
       if (dedicated) {
-        treeKill(child);
+        killWorker(child, "completed");
       } else {
         reapIfRetired(child);
         reapIfTaintedAndCancelled(child);
@@ -209,7 +302,20 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
   // On any exit (unexpected crash, cancel-kill, or shutdown), fail every
   // command this worker still owns so callers don't hang, and drop handles so
   // the next call respawns lazily.
-  child.on("exit", () => {
+  child.on("exit", (exitCode: number) => {
+    // Only the first exit counts; a repeated one has nothing left to report.
+    if (workerInfo.get(child) === info) {
+      workerInfo.delete(child);
+      notifyLifecycle({
+        type: "exit",
+        role,
+        pid: info.pid,
+        exitCode,
+        reason: exitReasons.get(child) ?? "crash",
+        lifetimeMs: Date.now() - info.forkedAt,
+      });
+    }
+    exitReasons.delete(child);
     clearIdleTimer(child);
     if (sharedWorker === child) sharedWorker = undefined;
     dedicatedWorkers.delete(child);
@@ -242,14 +348,14 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
   return child;
 }
 
-function ensureSharedWorker(): Electron.UtilityProcess {
-  if (!sharedWorker) sharedWorker = createWorker(false);
+function ensureSharedWorker(cause: string): Electron.UtilityProcess {
+  if (!sharedWorker) sharedWorker = createWorker("lore-worker-shared", cause);
   return sharedWorker;
 }
 
-function ensureRevisionHistoryWorker(): Electron.UtilityProcess {
+function ensureRevisionHistoryWorker(cause: string): Electron.UtilityProcess {
   if (!revisionHistoryWorker) {
-    revisionHistoryWorker = createWorker(false);
+    revisionHistoryWorker = createWorker("lore-worker-history", cause);
     revisionHistoryWorkers.add(revisionHistoryWorker);
   }
   return revisionHistoryWorker;
@@ -259,7 +365,7 @@ function ensureRevisionHistoryWorker(): Electron.UtilityProcess {
 // initial repository load doesn't pay the fork + koffi + logConfigure cost on
 // the critical path.
 export function warmupLoreWorker(): void {
-  scheduleIdleEviction(ensureSharedWorker());
+  scheduleIdleEviction(ensureSharedWorker("warmup"));
 }
 
 // Nothing on it is wanted any more (an idle worker owns nothing, so it is
@@ -267,8 +373,8 @@ export function warmupLoreWorker(): void {
 // finish on it and leave the kill to reapIfRetired.
 function retireWorker(child: Electron.UtilityProcess | undefined): void {
   if (!child) return;
-  if (allCancelled(child)) killDetached(child);
-  else retiring.add(child);
+  if (allCancelled(child)) killDetached(child, "recycle");
+  else retiring.set(child, "recycle");
 }
 
 // Drop both long-lived workers once the credential store changed: lorelib
@@ -305,10 +411,10 @@ export function runInWorker(
   }
   return new Promise((resolve) => {
     const child = usesDedicatedWorker(args)
-      ? createWorker(true)
+      ? createWorker("lore-worker-dedicated", args.loreLibCall)
       : usesRevisionHistoryWorker(args)
-        ? ensureRevisionHistoryWorker()
-        : ensureSharedWorker();
+        ? ensureRevisionHistoryWorker(args.loreLibCall)
+        : ensureSharedWorker(args.loreLibCall);
     clearIdleTimer(child);
     pending[args.commandId] = { resolve, onEvent };
     ownerWorker[args.commandId] = child;
@@ -333,7 +439,7 @@ export function cancel(commandId: string, reason?: LoreCancelReason): void {
   if (dedicatedWorkers.has(owner)) {
     // Clone: kill the process so the native clone actually stops. The exit
     // handler resolves the pending as aborted.
-    treeKill(owner);
+    killWorker(owner, "cancel-kill");
   } else if (revisionHistoryWorkers.has(owner)) {
     // Ask for the graceful stop first: if a sibling command is still wanted the
     // worker must survive, and breaking only this stream is all we can do.
@@ -347,7 +453,7 @@ export function cancel(commandId: string, reason?: LoreCancelReason): void {
       // Dropping it from retiring keeps the reap from issuing a second kill.
       retiring.delete(owner);
       tainted.delete(owner);
-      killDetached(owner);
+      killDetached(owner, "cancel-kill");
     } else if (owner === revisionHistoryWorker) {
       // A sibling command still needs it, so it stays in service; the marker is
       // what gets it killed once that sibling finishes. A retired worker needs
@@ -378,10 +484,10 @@ export function cancel(commandId: string, reason?: LoreCancelReason): void {
       if (allCancelled(owner)) {
         if (sharedWorker === owner) sharedWorker = undefined;
         retiring.delete(owner);
-        killDetached(owner);
+        killDetached(owner, "cancel-kill");
       } else if (owner === sharedWorker) {
         sharedWorker = undefined;
-        retiring.add(owner);
+        retiring.set(owner, "cancel-kill");
       }
     }
   }
@@ -391,11 +497,14 @@ export function cancel(commandId: string, reason?: LoreCancelReason): void {
 // window to wind down, then force-kill whatever's left.
 export async function shutdownLoreWorker(): Promise<void> {
   const workers = new Set<Electron.UtilityProcess>(dedicatedWorkers);
-  for (const child of retiring) workers.add(child);
+  for (const child of retiring.keys()) workers.add(child);
   for (const child of terminating) workers.add(child);
   if (revisionHistoryWorker) workers.add(revisionHistoryWorker);
   if (sharedWorker) workers.add(sharedWorker);
   if (workers.size === 0) return;
+  // Marked before the cancels below, so their kills count as shutdown; a worker
+  // already dying keeps the reason it was killed for.
+  for (const child of workers) markExitReason(child, "shutdown");
 
   for (const commandId of Object.keys(ownerWorker)) cancel(commandId);
   // cancel() reaches only in-flight commands, so without this an idle shared or
@@ -416,11 +525,10 @@ export async function shutdownLoreWorker(): Promise<void> {
           };
           child.once("exit", finish);
           setTimeout(() => {
-            if (!done) {
-              log.warn("lore-worker did not exit on cancel; killing");
-              treeKill(child);
-            }
-            finish();
+            if (done) return;
+            log.warn("lore-worker did not exit on cancel; killing");
+            killWorker(child, "shutdown");
+            setTimeout(finish, FORCED_EXIT_WAIT_MS);
           }, SHUTDOWN_GRACE_MS);
         })
     )

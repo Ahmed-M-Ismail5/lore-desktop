@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ipcEvent } from "@shared/ipcEvents";
+import { app } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -20,6 +21,7 @@ import {
   saveConsentChoice,
 } from "../../database/consentStore";
 import { setStateSaveObserver } from "../../database/database";
+import { setWorkerLifecycleObserver } from "../../lore/loreWorkerManager";
 import { createObservabilityRuntime } from "../wiring";
 
 import type * as ConsentStoreModule from "../../database/consentStore";
@@ -66,7 +68,22 @@ vi.mock("../../fs/readActiveViewRules", () => ({
 
 vi.mock("@lore-vcs/sdk", () => ({ lore: {} }));
 
+vi.mock("../../lore/loreWorkerManager", () => ({
+  setWorkerLifecycleObserver: vi.fn(),
+}));
+
 vi.mock("electron", () => ({
+  app: {
+    getAppMetrics: vi.fn(() => [
+      {
+        pid: 7,
+        type: "Utility",
+        name: "lore-worker-history",
+        cpu: { percentCPUUsage: 1.5 },
+        memory: { workingSetSize: 10, peakWorkingSetSize: 20 },
+      },
+    ]),
+  },
   dialog: { showMessageBox: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn() },
 }));
@@ -1228,5 +1245,125 @@ describe("shutdown", () => {
     await done;
 
     expect(journalCommandIds()).toEqual([cmd]);
+  });
+});
+
+describe("worker lifecycle and process samples", () => {
+  const lifecycleObserver = () =>
+    vi.mocked(setWorkerLifecycleObserver).mock.calls.at(-1)?.[0];
+  const kindsSentToProvider = () =>
+    vi
+      .mocked(fake.provider.record)
+      .mock.calls.map(([r]) => (r as { kind?: string }).kind);
+
+  it("dod2: journals worker spawns and exits but never sends them, even with consent", async () => {
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+
+    lifecycleObserver()?.({
+      type: "spawn",
+      role: "lore-worker-dedicated",
+      pid: 41,
+      cause: "repositoryClone",
+      spawnCount: 2,
+    });
+    lifecycleObserver()?.({
+      type: "exit",
+      role: "lore-worker-dedicated",
+      pid: 41,
+      exitCode: 0,
+      reason: "completed",
+      lifetimeMs: 900,
+    });
+    lifecycleObserver()?.({
+      type: "exit",
+      role: "lore-worker-shared",
+      pid: undefined,
+      exitCode: 7,
+      reason: "crash",
+      lifetimeMs: 3,
+    });
+    const cmd = runCommand(runtime, "cmd");
+    await runtime.shutdown(0);
+
+    expect(
+      journalRecords().filter((r) => r.kind === "workerLifecycle")
+    ).toEqual([
+      {
+        kind: "workerLifecycle",
+        schemaVersion: 1,
+        timestamp: expect.any(String),
+        role: "lore-worker-dedicated",
+        event: "spawn",
+        pid: 41,
+        cause: "repositoryClone",
+        spawnCount: 2,
+      },
+      {
+        kind: "workerLifecycle",
+        schemaVersion: 1,
+        timestamp: expect.any(String),
+        role: "lore-worker-dedicated",
+        event: "exit",
+        pid: 41,
+        exitCode: 0,
+        reason: "completed",
+        lifetimeMs: 900,
+      },
+      {
+        kind: "workerLifecycle",
+        schemaVersion: 1,
+        timestamp: expect.any(String),
+        role: "lore-worker-shared",
+        event: "exit",
+        exitCode: 7,
+        reason: "crash",
+        lifetimeMs: 3,
+      },
+    ]);
+    const unspawned = journalRecords().filter(
+      (r) => r.kind === "workerLifecycle" && r.reason === "crash"
+    );
+    expect(unspawned).toHaveLength(1);
+    expect(Object.keys(unspawned[0])).not.toContain("pid");
+    expect(providerRecordIds()).toEqual([cmd]);
+    expect(kindsSentToProvider()).not.toContain("workerLifecycle");
+    expect(setWorkerLifecycleObserver).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("dod3: journals a process sample every 60 s and stops on shutdown", async () => {
+    vi.useFakeTimers();
+    vi.mocked(app.getAppMetrics).mockClear();
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(app.getAppMetrics).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(app.getAppMetrics).toHaveBeenCalledTimes(1);
+    const done = runtime.shutdown(0);
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    const samples = journalRecords().filter((r) => r.kind === "processSample");
+    expect(samples).toEqual([
+      expect.objectContaining({
+        processCount: 1,
+        mainHeapUsedBytes: expect.any(Number),
+        processes: [
+          {
+            role: "lore-worker-history",
+            pid: 7,
+            cpuPercent: 1.5,
+            workingSetKB: 10,
+            peakWorkingSetKB: 20,
+          },
+        ],
+      }),
+    ]);
+    expect(kindsSentToProvider()).not.toContain("processSample");
   });
 });

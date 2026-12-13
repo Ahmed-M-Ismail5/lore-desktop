@@ -68,3 +68,8 @@ Once per session, one record counts how many changes to the repository's `.lore`
 ## The local copy
 
 The app also writes these records to a file in the app's logs folder. Each running instance of the app writes its own file, named `diagnostics-<process id>.jsonl`, and files left by older instances are pruned. These files stay on your computer. You can open one to see exactly what a record looks like.
+
+The local file also holds two kinds of record that are never sent:
+
+- One record each time a background Lore process starts or exits: its role, its process ID, the command that started it, its exit code, how long it ran and why it ended.
+- Once a minute, the memory and CPU use of each of the app's processes, with their roles and process IDs, plus how many processes are running.

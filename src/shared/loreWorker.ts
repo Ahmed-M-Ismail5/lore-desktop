@@ -4,6 +4,23 @@
 import type { InvokeArguments } from "./invoke";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 
+// The serviceName each worker kind is forked with, so getAppMetrics and an
+// external profiler can tell the kinds apart.
+export const LORE_WORKER_ROLES = [
+  "lore-worker-shared",
+  "lore-worker-dedicated",
+  "lore-worker-history",
+] as const;
+export type LoreWorkerRole = (typeof LORE_WORKER_ROLES)[number];
+
+export type WorkerExitReason =
+  | "idle"
+  | "cancel-kill"
+  | "recycle"
+  | "completed"
+  | "shutdown"
+  | "crash";
+
 export type LoreCancelReason = "branchSwitch" | "superseded";
 
 export function parseLoreCancelReason(

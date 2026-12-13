@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 
 import { lore } from "@lore-vcs/sdk";
 import { ipcEvent } from "@shared/ipcEvents";
+import { app } from "electron";
 
 import { createCommandTimeline } from "./commandTimeline";
 import { createGrantConfirmer, defaultShowMessageBox } from "./confirmGrant";
@@ -13,6 +14,7 @@ import { createJournal, journalFileNameFor, pruneJournals } from "./journal";
 import { createMetaChangeCounts } from "./metaChangeCounts";
 import { createObservability } from "./observability";
 import { createOperationRegistry } from "./operations";
+import { createProcessSampler } from "./processSample";
 import {
   createSenderRateLimiter,
   initObservabilityRecordIPC,
@@ -29,9 +31,11 @@ import {
 } from "../database/consentStore";
 import { setStateSaveObserver } from "../database/database";
 import { readActiveViewRules } from "../fs/readActiveViewRules";
+import { setWorkerLifecycleObserver } from "../lore/loreWorkerManager";
 
 import type { HandleRegistry } from "./handleRegistry";
-import type { ViewScope } from "./types";
+import type { ViewScope, WorkerLifecycleRecord } from "./types";
+import type { WorkerLifecycleEvent } from "../lore/loreWorkerManager";
 import type {
   ObservabilityConsentChoice,
   ObservabilityConsentSetResult,
@@ -80,6 +84,31 @@ function openRequestOf(raw: unknown) {
   return { key, kind, trigger, cause, metaKinds };
 }
 
+function workerLifecycleRecord(
+  event: WorkerLifecycleEvent,
+  timestamp: string
+): WorkerLifecycleRecord {
+  const base = {
+    kind: "workerLifecycle",
+    schemaVersion: 1,
+    timestamp,
+    role: event.role,
+  } as const;
+  if (event.type === "spawn") {
+    const { pid, cause, spawnCount } = event;
+    return { ...base, event: "spawn", pid, cause, spawnCount };
+  }
+  const { pid, exitCode, reason, lifetimeMs } = event;
+  return {
+    ...base,
+    event: "exit",
+    ...(pid === undefined ? {} : { pid }),
+    exitCode,
+    reason,
+    lifetimeMs,
+  };
+}
+
 async function viewScopeOf(root: string): Promise<ViewScope> {
   try {
     const view = await readActiveViewRules(root);
@@ -96,6 +125,7 @@ export function createObservabilityRuntime(opts: {
   log: Log;
   confirmGrant?: () => Promise<boolean>;
   now?: () => number;
+  getAppMetrics?: () => Electron.ProcessMetric[];
 }) {
   const { log } = opts;
   const confirmGrant =
@@ -172,7 +202,18 @@ export function createObservabilityRuntime(opts: {
     nowIso,
   });
 
+  const processSampler = createProcessSampler({
+    emit: (record) => observability.record(record),
+    getAppMetrics: opts.getAppMetrics ?? (() => app.getAppMetrics()),
+    nowIso,
+    log,
+  });
+
   setStateSaveObserver((timing) => stateSaves.addWrite(timing));
+  setWorkerLifecycleObserver((event) =>
+    observability.record(workerLifecycleRecord(event, nowIso()))
+  );
+  processSampler.start();
 
   // Tracked here rather than read from ctx, which keeps no getter for it.
   let loadedRoot: string | undefined;
@@ -426,6 +467,8 @@ export function createObservabilityRuntime(opts: {
 
     async shutdown(deadlineMs: number): Promise<void> {
       setStateSaveObserver(undefined);
+      setWorkerLifecycleObserver(undefined);
+      processSampler.stop();
       // Emitted before the provider shuts down and the journal closes, so the
       // session's last records reach both.
       for (const [what, flush] of [

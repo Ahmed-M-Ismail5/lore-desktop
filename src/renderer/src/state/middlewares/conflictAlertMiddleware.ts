@@ -13,6 +13,7 @@ import React from "react";
 import { LOCATION_CHANGE, push } from "redux-first-history";
 
 import { loreLoadRepository } from "../actions/loreLoadRepository";
+import { isLoadOfOpenRepository } from "../selectors/isLoadOfOpenRepository";
 import { lastLoadedRepositorySelectedFileStatusSelector } from "../selectors/lastLoadedRepositorySelectedFileStatusSelector";
 import { lastLoadedRepositoryIdSelector } from "../selectors/lastLoadedRepositorySelector";
 import { addAlertBanner, removeAlertBanner } from "../slices/alertBannersSlice";
@@ -81,9 +82,9 @@ export const conflictAlertMiddleware: Middleware = (
       const fulfilled = action as ReturnType<
         typeof loreLoadRepository.fulfilled
       >;
-      // Skip non-activating loads (import) — including count tracking, so the
-      // later real open still sees the genuine 0 -> N transition.
-      if (fulfilled.meta.arg.activate === false) {
+      // Loads of another repository (import, clone) skip count tracking too,
+      // so its later real open still sees the genuine 0 -> N transition.
+      if (!isLoadOfOpenRepository(storeApi.getState(), fulfilled)) {
         return;
       }
 

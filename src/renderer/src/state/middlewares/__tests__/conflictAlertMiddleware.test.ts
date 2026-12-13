@@ -31,6 +31,8 @@ vi.mock("@renderer/utils/i18n", () => ({
 }));
 
 const REPO_ID = "repo-1";
+const REPO_PATH = "/repo";
+const OPEN_REPOSITORY_ROUTE = `/repository/${REPO_ID}/changes`;
 
 const conflictAlert = (repositoryId: string): IAlertBanner => ({
   id: `sync-conflicts-${repositoryId}`,
@@ -59,7 +61,11 @@ const setup = (options: {
         alertBanners: { alerts: options.alerts ?? [] },
         repositories: {
           list: {
-            [REPO_ID]: { id: REPO_ID, statusFiles: options.statusFiles ?? [] },
+            [REPO_ID]: {
+              id: REPO_ID,
+              repositoryPath: REPO_PATH,
+              statusFiles: options.statusFiles ?? [],
+            },
           },
           lastLoadedRepositoryHash: REPO_ID,
         },
@@ -146,8 +152,85 @@ describe("conflictAlertMiddleware auto-dismiss", () => {
     loreLoadRepository.fulfilled(
       { id: REPO_ID, statusFiles } as never,
       "req-1",
-      { path: "/repo" } as never
+      { path: REPO_PATH } as never
     );
+
+  // The meta-change refresh of the open repository, or an import of another.
+  const backgroundLoadAction = (
+    repository: { id: string; repositoryPath: string },
+    statusFiles: LoreRepositoryStatusFileEventData[]
+  ) =>
+    loreLoadRepository.fulfilled(
+      { ...repository, statusFiles } as never,
+      "req-2",
+      { path: repository.repositoryPath, activate: false } as never
+    );
+
+  it("f12: a non-activating load of another repository raises no banner", async () => {
+    const { invoke, dispatch } = setup({ pathname: OPEN_REPOSITORY_ROUTE });
+
+    await invoke(
+      backgroundLoadAction({ id: "repo-2", repositoryPath: "/other-repo" }, [
+        statusFile("README.md", true),
+      ])
+    );
+
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("f12: a non-activating refresh of the open repository raises the banner on 0->N", async () => {
+    const conflictFiles = [statusFile("README.md", true)];
+    const { invoke, dispatch } = setup({
+      statusFiles: conflictFiles,
+      pathname: OPEN_REPOSITORY_ROUTE,
+    });
+
+    await invoke(
+      backgroundLoadAction(
+        { id: REPO_ID, repositoryPath: REPO_PATH },
+        conflictFiles
+      )
+    );
+
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: addAlertBanner.type,
+        payload: expect.objectContaining({ id: `sync-conflicts-${REPO_ID}` }),
+      })
+    );
+  });
+
+  it("f13: a non-activating load of the last-loaded repository off its route raises no banner", async () => {
+    const conflictFiles = [statusFile("README.md", true)];
+    const { invoke, dispatch } = setup({
+      statusFiles: conflictFiles,
+      pathname: "/repositories/local",
+    });
+
+    await invoke(
+      backgroundLoadAction(
+        { id: REPO_ID, repositoryPath: REPO_PATH },
+        conflictFiles
+      )
+    );
+
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("f12: a non-activating refresh of the open repository clears the banner on N->0", async () => {
+    const { invoke, dispatch } = setup({ pathname: OPEN_REPOSITORY_ROUTE });
+    const openRepository = { id: REPO_ID, repositoryPath: REPO_PATH };
+    await invoke(
+      backgroundLoadAction(openRepository, [statusFile("README.md", true)])
+    );
+    dispatch.mockClear();
+
+    await invoke(backgroundLoadAction(openRepository, []));
+
+    expect(dispatch).toHaveBeenCalledWith(
+      removeAlertBanner(`sync-conflicts-${REPO_ID}`)
+    );
+  });
 
   it("does not add the banner on a fulfilled 0->N transition if already viewing the conflict", async () => {
     const conflictFiles = [statusFile("README.md", true)];

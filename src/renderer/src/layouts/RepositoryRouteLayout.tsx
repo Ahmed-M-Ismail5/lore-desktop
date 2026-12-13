@@ -13,7 +13,8 @@ import { ValidatedRepoRouteConnected } from "@renderer/components/connected/Vali
 import { ViewPillConnected } from "@renderer/components/connected/ViewPillConnected";
 import { OverridableSlot } from "@renderer/components/plugins/OverridableSlot";
 import { PluginPageHost } from "@renderer/components/plugins/PluginPageHost";
-import { useAppSelector } from "@renderer/state/hooks";
+import { repositoryRouteExited } from "@renderer/state/actions/repositoryRouteExited";
+import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
   currentRepositoryScanCommandIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
@@ -76,8 +77,10 @@ export const RepositoryRouteLayout = () => {
     lastLoadedRepositoryRepositoryPathSelector
   );
 
+  const dispatch = useAppDispatch();
   useEffect(() => {
     return () => {
+      dispatch(repositoryRouteExited());
       // Closing the repository supersedes its in-flight reads — nothing is left
       // to display them, and branchList holds its queue key for seconds (4.7s
       // measured), delaying the next repository's reads. Repo *switch* keeps
@@ -97,7 +100,7 @@ export const RepositoryRouteLayout = () => {
       }
       void window.api.unloadRepository();
     };
-  }, []);
+  }, [dispatch]);
 
   return (
     <ValidatedRepoRouteConnected>

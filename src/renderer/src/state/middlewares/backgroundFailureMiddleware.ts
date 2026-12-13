@@ -3,6 +3,7 @@
 
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import i18nInstance from "@renderer/utils/i18n";
+import { isWouldBlockError } from "@renderer/utils/wouldBlockError";
 
 import { createBackgroundFailureTracker } from "./backgroundFailureTracker";
 import {
@@ -98,6 +99,9 @@ export const backgroundFailureMiddleware: Middleware = (
     ) {
       return result;
     }
+
+    // A refused noBlock read says nothing about freshness; the caller retries.
+    if (!isFulfilled && isWouldBlockError(action.error)) return result;
 
     // Signed out isn't stale data; signedOutAlertMiddleware owns that banner.
     if (!isFulfilled && action.error?.name === NOT_AUTHENTICATED_ERROR_NAME) {

@@ -258,6 +258,16 @@ interface RepositoryStatusResult {
   notLoggedIn: boolean;
 }
 
+// A read joined onto a noBlock run would fail with it, so keep them apart.
+function statusQueueKey(
+  repositoryPath: string,
+  statusArgs: LoreRepositoryStatusArgs,
+  noBlock: boolean
+): string {
+  const key = repositoryStatusKey(repositoryPath, statusArgs);
+  return noBlock ? `${key}:noBlock` : key;
+}
+
 // Dedup concurrent same-repo+args status reads onto one in-flight invoke.
 async function runRepositoryStatus(
   repositoryPath: string,
@@ -265,9 +275,11 @@ async function runRepositoryStatus(
   isAuthless: boolean,
   isSuperseded: () => boolean,
   cancellable: boolean,
-  operation: OperationHandle | undefined
+  operation: OperationHandle | undefined,
+  noBlock: boolean,
+  signal: AbortSignal
 ): Promise<RepositoryStatusResult> {
-  const key = repositoryStatusKey(repositoryPath, statusArgs);
+  const key = statusQueueKey(repositoryPath, statusArgs, noBlock);
   const commandId = ulid();
 
   return enqueueLoreCall<RepositoryStatusResult>(
@@ -321,6 +333,7 @@ async function runRepositoryStatus(
               commandId,
               loreLibCall: "repositoryStatus",
               repositoryPath,
+              ...(noBlock && { loreGlobalArgs: { noBlock: true } }),
               loreLibArgs: statusArgs,
             },
             onEvent: (event) => {
@@ -371,11 +384,13 @@ async function runRepositoryStatus(
       }
     },
     // minIntervalMs: 0 — status must never be served stale; in-flight dedup only.
+    // signal drops only the queued entry: a started run is shared by joiners.
     {
       minIntervalMs: 0,
       force: false,
       scope: repositoryPath,
       operation,
+      signal,
       activity: {
         id: commandId,
         command: "repositoryStatus",
@@ -399,6 +414,8 @@ export const loreLoadRepository = createAsyncThunk<
     // Lets a background load open the browser login; only app launch needs it.
     allowInteractiveLogin?: boolean;
     statusArgs?: LoreRepositoryStatusArgs;
+    // Reject with WouldBlockError rather than wait for another process.
+    noBlock?: boolean;
     // Set when creating a local-only (offline, no remote) repo. Persisted so
     // subsequent loads keep treating it as local-only.
     localOnly?: boolean;
@@ -429,6 +446,7 @@ export const loreLoadRepository = createAsyncThunk<
       background,
       allowInteractiveLogin,
       statusArgs,
+      noBlock = false,
       localOnly,
       activate,
       operation: operationRef,
@@ -534,10 +552,13 @@ export const loreLoadRepository = createAsyncThunk<
             isOtherRepository
           );
 
-          cancelSupersededStatusReads(
-            repositoryPath,
-            repositoryStatusKey(repositoryPath, effectiveStatusArgs)
-          );
+          // A refusable load must not cancel reads that would have completed.
+          if (!noBlock) {
+            cancelSupersededStatusReads(
+              repositoryPath,
+              repositoryStatusKey(repositoryPath, effectiveStatusArgs)
+            );
+          }
         }
       }
 
@@ -842,7 +863,9 @@ export const loreLoadRepository = createAsyncThunk<
           isAuthless,
           isSupersededLoad,
           activate !== false,
-          operation
+          operation,
+          noBlock,
+          thunkAPI.signal
         );
       } catch (err) {
         earlyReadsAbort.abort();
@@ -859,25 +882,34 @@ export const loreLoadRepository = createAsyncThunk<
       } = status;
 
       if (notLoggedIn && !forceCheckAuth) {
+        if (thunkAPI.signal.aborted) throw createAbortError();
         // Re-dispatch with forceCheckAuth to handle authentication
-        return await thunkAPI
-          .dispatch(
-            loreLoadRepository({
-              path: repositoryPath,
-              authToken,
-              forceCheckAuth: true,
-              // This pass decides on the browser login, so it needs both flags.
-              background,
-              allowInteractiveLogin,
-              statusArgs,
-              activate,
-              operation: operationRef,
-              operationSettledByCaller,
-              _parentRequestId: thunkAPI.requestId,
-              _parentSeq: dispatchSeq,
-            })
-          )
-          .unwrap();
+        const reauth = thunkAPI.dispatch(
+          loreLoadRepository({
+            path: repositoryPath,
+            authToken,
+            forceCheckAuth: true,
+            // This pass decides on the browser login, so it needs both flags.
+            background,
+            allowInteractiveLogin,
+            statusArgs,
+            noBlock,
+            activate,
+            operation: operationRef,
+            operationSettledByCaller,
+            _parentRequestId: thunkAPI.requestId,
+            _parentSeq: dispatchSeq,
+          })
+        );
+        // The re-dispatch has its own controller; unforwarded, an abort would
+        // still let it activate the repository.
+        const abortReauth = () => reauth.abort();
+        thunkAPI.signal.addEventListener("abort", abortReauth);
+        try {
+          return await reauth.unwrap();
+        } finally {
+          thunkAPI.signal.removeEventListener("abort", abortReauth);
+        }
       }
 
       // Reaching here with notLoggedIn means the reauth re-dispatch already ran
@@ -908,6 +940,8 @@ export const loreLoadRepository = createAsyncThunk<
         markSuperseded();
         return thunkAPI.rejectWithValue("superseded");
       }
+      // An aborted load must not reopen the repository.
+      if (thunkAPI.signal.aborted) throw createAbortError();
       // Skip the FS-watcher switch for non-activating loads (import).
       let activeViewRules: SliceRepository["activeViewRules"];
       let isVirtualized: SliceRepository["isVirtualized"];

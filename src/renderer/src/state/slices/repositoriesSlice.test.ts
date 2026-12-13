@@ -2785,3 +2785,25 @@ describe("repositoriesSlice currentUser", () => {
     expect(second.list[REPO_KEY]?.currentUser).toBeNull();
   });
 });
+
+describe("repositoriesSlice repositoryLoadError", () => {
+  const rejectWith = (error: Error) =>
+    reducer(
+      initialState,
+      loreLoadRepository.rejected(error, "req-1", { path: REPO_PATH })
+    );
+
+  it("stores the message of a failed load", () => {
+    expect(rejectWith(new Error("boom")).repositoryLoadError).toBe("boom");
+  });
+
+  it("ignores a read refused while another process has the repository open", () => {
+    const refused = Object.assign(new Error("busy"), {
+      name: "WouldBlockError",
+    });
+
+    expect(rejectWith(refused).repositoryLoadError).toBe(
+      initialState.repositoryLoadError
+    );
+  });
+});

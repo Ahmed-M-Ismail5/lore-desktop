@@ -3,8 +3,8 @@
 
 // One-way bridge from the loaded repo's SDK-reported ignoredPaths to the main
 // process watcher's dynamic exclude set. Fires on load (fresh) and scan (user
-// edited .loreignore + rescanned). Non-activating loads (import) must not push
-// or they would overwrite the currently open repo's excludes.
+// edited .loreignore + rescanned). Loads of another repository (import) must
+// not push or they would overwrite the currently open repo's excludes.
 //
 // @vitest-environment jsdom
 
@@ -16,15 +16,18 @@ import { loreRepositoryScan } from "../../actions/loreRepositoryScan";
 import {
   lastLoadedRepositoryIgnoredPathsSelector,
   lastLoadedRepositoryOutOfViewPathsSelector,
+  lastLoadedRepositorySelector,
 } from "../../selectors/lastLoadedRepositorySelector";
 import { watcherExcludeMiddleware } from "../watcherExcludeMiddleware";
 
+import type { SliceRepository } from "../../slices/repositoriesSlice";
 import type { AppDispatch, RootState } from "../../store";
 import type { MiddlewareAPI } from "@reduxjs/toolkit";
 
 vi.mock("../../selectors/lastLoadedRepositorySelector", () => ({
   lastLoadedRepositoryIgnoredPathsSelector: vi.fn(() => []),
   lastLoadedRepositoryOutOfViewPathsSelector: vi.fn(() => []),
+  lastLoadedRepositorySelector: vi.fn(),
 }));
 
 let mockSetExcludedPaths: ReturnType<typeof vi.fn>;
@@ -32,7 +35,12 @@ let mockSetExcludedPaths: ReturnType<typeof vi.fn>;
 function makeStoreApi() {
   const dispatch = vi.fn();
   const storeApi = {
-    getState: vi.fn(() => ({}) as RootState),
+    getState: vi.fn(
+      () =>
+        ({
+          router: { location: { pathname: "/repository/repo-1" } },
+        }) as unknown as RootState
+    ),
     dispatch,
   } as unknown as MiddlewareAPI<AppDispatch, RootState>;
   return { storeApi, dispatch };
@@ -64,6 +72,10 @@ describe("watcherExcludeMiddleware", () => {
     } as unknown as typeof window.api;
     vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([]);
     vi.mocked(lastLoadedRepositoryOutOfViewPathsSelector).mockReturnValue([]);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+      id: "repo-1",
+      repositoryPath: "/repo",
+    } as SliceRepository);
   });
 
   it("pushes ignoredPaths on activating loreLoadRepository.fulfilled", () => {
@@ -139,7 +151,7 @@ describe("watcherExcludeMiddleware", () => {
     expect(mockSetExcludedPaths).toHaveBeenCalledWith([]);
   });
 
-  it("does NOT push on a non-activating load (import case)", () => {
+  it("does NOT push on a non-activating load of another repository (import case)", () => {
     vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
       "node_modules",
     ]);
@@ -148,6 +160,39 @@ describe("watcherExcludeMiddleware", () => {
 
     watcherExcludeMiddleware(storeApi)(next)(
       loadAction({ path: "/other-repo", activate: false })
+    );
+
+    expect(mockSetExcludedPaths).not.toHaveBeenCalled();
+  });
+
+  it("f12: pushes the open repository's paths on its non-activating refresh", () => {
+    vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
+      "node_modules",
+    ]);
+    vi.mocked(lastLoadedRepositoryOutOfViewPathsSelector).mockReturnValue([
+      "levels/unowned",
+    ]);
+    const { storeApi } = makeStoreApi();
+    const next = vi.fn((a) => a);
+
+    watcherExcludeMiddleware(storeApi)(next)(
+      loadAction({ path: "/repo", activate: false })
+    );
+
+    expect(mockSetExcludedPaths).toHaveBeenCalledTimes(1);
+    expect(mockSetExcludedPaths).toHaveBeenCalledWith([
+      "node_modules",
+      "levels/unowned",
+    ]);
+  });
+
+  it("f12: does NOT push on a load when no repository is open", () => {
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(undefined);
+    const { storeApi } = makeStoreApi();
+    const next = vi.fn((a) => a);
+
+    watcherExcludeMiddleware(storeApi)(next)(
+      loadAction({ path: "/repo", activate: false })
     );
 
     expect(mockSetExcludedPaths).not.toHaveBeenCalled();

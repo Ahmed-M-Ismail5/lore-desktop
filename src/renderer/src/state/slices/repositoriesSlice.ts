@@ -6,6 +6,7 @@ import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { commonFolder } from "@renderer/utils/commonFolder";
 import { createIsInScope } from "@renderer/utils/createIsInScope";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import { isWouldBlockError } from "@renderer/utils/wouldBlockError";
 import { isUefnUnsupportedError } from "@shared/loreErrors";
 import { isDraft, original } from "immer";
 
@@ -675,6 +676,8 @@ const repositoriesSlice = createSlice({
         // a newer load of this repository aborted it. Storing "Aborted" here
         // would render an inline load error over data the winner is fetching.
         if (action.error?.name === "AbortError") return;
+        // A refused noBlock refresh is not a load failure.
+        if (isWouldBlockError(action.error)) return;
         // UEFN gets its own dialog; don't store a load error that would render
         // the misleading "Select a Lore project folder" inline message.
         if (isUefnUnsupportedError(action.error?.message)) return;

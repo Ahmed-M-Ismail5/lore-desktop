@@ -12,6 +12,7 @@ import { render } from "@testing-library/react";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { repositoryRouteExited } from "../../state/actions/repositoryRouteExited";
 import { RepositoryRouteLayout } from "../RepositoryRouteLayout";
 
 import type { ReactNode } from "react";
@@ -21,11 +22,13 @@ const store = vi.hoisted(() => ({
   repositoryPath: undefined as string | undefined,
 }));
 const viewPillMount = vi.hoisted(() => vi.fn());
+const dispatch = vi.hoisted(() => vi.fn());
 
 vi.mock("@renderer/utils/loreReadCancellation", () => ({
   cancelReads: vi.fn(),
 }));
 vi.mock("@renderer/state/hooks", () => ({
+  useAppDispatch: () => dispatch,
   useAppSelector: (selector: { _key?: string }) =>
     store[selector._key as keyof typeof store],
 }));
@@ -116,6 +119,15 @@ describe("RepositoryRouteLayout", () => {
     expect(vi.mocked(cancelReads).mock.calls.map(([domain]) => domain)).toEqual(
       ["branchList", "revisionHistory"]
     );
+  });
+
+  it("dispatches repositoryRouteExited on close", () => {
+    const { unmount } = render(<RepositoryRouteLayout />);
+    expect(dispatch).not.toHaveBeenCalledWith(repositoryRouteExited());
+
+    unmount();
+
+    expect(dispatch).toHaveBeenCalledWith(repositoryRouteExited());
   });
 
   it("still unloads the repository on close", () => {

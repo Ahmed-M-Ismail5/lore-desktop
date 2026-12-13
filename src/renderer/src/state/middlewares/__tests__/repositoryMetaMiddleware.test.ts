@@ -11,12 +11,14 @@
 // @vitest-environment jsdom
 
 import { fromOperationRef } from "@renderer/observability/operationRefs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreFileStage } from "../../actions/loreFileStage";
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
 import { loreMarkDirty } from "../../actions/loreMarkDirty";
 import { loreRevisionHistory } from "../../actions/loreRevisionHistory";
+import { repositoryRouteExited } from "../../actions/repositoryRouteExited";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import {
   markBranchRevisionsStale,
@@ -38,10 +40,13 @@ vi.mock("../../actions/loreLoadRepository", () => {
   const rejected = {
     match: (a: { type?: string }) => a?.type === "lore/loadRepository/rejected",
   };
+  const pending = {
+    match: (a: { type?: string }) => a?.type === "lore/loadRepository/pending",
+  };
   return {
     loreLoadRepository: Object.assign(
       vi.fn((arg) => ({ type: "lore/loadRepository/mock", arg })),
-      { fulfilled, rejected }
+      { fulfilled, rejected, pending }
     ),
   };
 });
@@ -153,14 +158,18 @@ describe("repositoryMetaMiddleware", () => {
 
     expect(loreLoadRepository).toHaveBeenCalledWith({
       path: "/repo",
+      activate: false,
       background: true,
+      noBlock: true,
       statusArgs: { staged: true, checkDirty: true },
       operation: expect.any(String),
       operationSettledByCaller: true,
     });
     expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
     expect(loreRevisionHistory).toHaveBeenCalledWith(
-      expect.objectContaining({ globalArgs: { local: true, remote: false } })
+      expect.objectContaining({
+        globalArgs: { local: true, remote: false, noBlock: true },
+      })
     );
   });
 
@@ -224,7 +233,9 @@ describe("repositoryMetaMiddleware", () => {
 
     expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
     expect(loreRevisionHistory).toHaveBeenCalledWith(
-      expect.objectContaining({ globalArgs: { local: true, remote: false } })
+      expect.objectContaining({
+        globalArgs: { local: true, remote: false, noBlock: true },
+      })
     );
   });
 
@@ -280,7 +291,9 @@ describe("repositoryMetaMiddleware", () => {
 
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
+        activate: false,
         background: true,
+        noBlock: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
         operationSettledByCaller: true,
@@ -335,7 +348,9 @@ describe("repositoryMetaMiddleware", () => {
 
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
+        activate: false,
         background: true,
+        noBlock: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
         operationSettledByCaller: true,
@@ -375,7 +390,9 @@ describe("repositoryMetaMiddleware", () => {
 
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
+        activate: false,
         background: true,
+        noBlock: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
         operationSettledByCaller: true,
@@ -427,7 +444,7 @@ describe("repositoryMetaMiddleware", () => {
       const { metaCallback } = install(storeApi);
 
       const run = metaCallback()();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
       const loadRef = (
         vi.mocked(loreLoadRepository).mock.calls[0][0] as {
@@ -541,6 +558,737 @@ describe("repositoryMetaMiddleware", () => {
 
       expect(loreRevisionHistory).not.toHaveBeenCalled();
       expect(settled()).toEqual([expect.objectContaining({ outcome: "ok" })]);
+    });
+  });
+  describe("refused while another process has the repository open", () => {
+    const wouldBlock = { name: "WouldBlockError", message: "busy" };
+    const settled = () =>
+      recorded.filter((payload) => payload.kind === "operationSettled");
+
+    function withRefusals(refusals: { load: number; history: number }) {
+      const remaining = { ...refusals };
+      return makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            if (remaining.load > 0) {
+              remaining.load--;
+              return Promise.resolve({
+                type: "lore/loadRepository/rejected",
+                error: wouldBlock,
+              });
+            }
+            return Promise.resolve({ type: "lore/loadRepository/fulfilled" });
+          }
+          if (type === "lore/revisionHistory/mock") {
+            if (remaining.history > 0) {
+              remaining.history--;
+              return Promise.resolve({
+                type: "lore/revisionHistory/rejected",
+                error: wouldBlock,
+              });
+            }
+            return Promise.resolve({ type: "lore/revisionHistory/fulfilled" });
+          }
+          return undefined;
+        },
+      });
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("settles as cancelled, not as an error", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 1 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+
+      expect(settled()).toEqual([
+        expect.objectContaining({ outcome: "cancelled" }),
+      ]);
+    });
+
+    it("retries after the watch debounce, then refreshes", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 0 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS - 1);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(loreLoadRepository).toHaveBeenLastCalledWith(
+        expect.objectContaining({ noBlock: true })
+      );
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      expect(settled().map((s) => s.outcome)).toEqual(["cancelled", "ok"]);
+    });
+
+    it("f1: never activates, neither the first refresh nor a retry", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 0 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      for (const [arg] of vi.mocked(loreLoadRepository).mock.calls) {
+        expect(arg).toEqual(expect.objectContaining({ activate: false }));
+      }
+    });
+
+    it("retries when only the history fetch was refused", async () => {
+      const { storeApi } = withRefusals({ load: 0, history: 1 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it("schedules another retry while retries keep being refused", async () => {
+      const { storeApi } = withRefusals({ load: 3, history: 0 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(4);
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(4);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      expect(settled().map((s) => s.outcome)).toEqual([
+        "cancelled",
+        "cancelled",
+        "cancelled",
+        "ok",
+      ]);
+    });
+
+    it("stops retrying once a retry fails for another reason", async () => {
+      let calls = 0;
+      const { storeApi } = makeStoreApi({
+        selectedBranchId: null,
+        dispatchImpl: () =>
+          Promise.resolve({
+            type: "lore/loadRepository/rejected",
+            error:
+              ++calls === 1 ? wouldBlock : { name: "Error", message: "boom" },
+          }),
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the retry when a signal is dropped as our own write", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 1 });
+      const { metaCallback, invoke } = install(storeApi);
+
+      await metaCallback()();
+      invoke(
+        loreFileStage.fulfilled(undefined, "req", {
+          repositoryPath: "/repo",
+          repositoryId: "repo-1",
+          paths: ["/repo/a.txt"],
+        })
+      );
+      await metaCallback()();
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+    });
+
+    it("re-arms a retry that meets an in-app operation", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 1 });
+      const { metaCallback } = install(storeApi);
+      const stateWith = (isSyncing: boolean) =>
+        ({
+          branches: { isSwitchingBranch: false, selectedBranchId: "branch-1" },
+          revisions: { isCommitting: false, isSyncing },
+        }) as unknown as RootState;
+
+      await metaCallback()();
+      vi.mocked(storeApi.getState).mockReturnValue(stateWith(true));
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 3);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+
+      vi.mocked(storeApi.getState).mockReturnValue(stateWith(false));
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+    });
+
+    it("defers a signal's refresh while a blocking load is in flight", async () => {
+      const { storeApi } = withRefusals({ load: 0, history: 0 });
+      const { metaCallback, invoke } = install(storeApi);
+      const watcherMeta = { requestId: "watcher", arg: { path: "/repo" } };
+
+      invoke({ type: "lore/loadRepository/pending", meta: watcherMeta });
+      await metaCallback()();
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+
+      invoke({ type: "lore/loadRepository/rejected", meta: watcherMeta });
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports and stops when status fails for real beside a refused history", async () => {
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            return Promise.resolve({
+              type: "lore/loadRepository/rejected",
+              error: { name: "Error", message: "boom" },
+            });
+          }
+          return Promise.resolve({
+            type: "lore/revisionHistory/rejected",
+            error: wouldBlock,
+          });
+        },
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+      expect(settled()).toEqual([
+        expect.objectContaining({ outcome: "error" }),
+      ]);
+    });
+
+    it("reports and stops on a real history failure after a refused load", async () => {
+      let loads = 0;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            return Promise.resolve(
+              ++loads === 1
+                ? { type: "lore/loadRepository/rejected", error: wouldBlock }
+                : { type: "lore/loadRepository/fulfilled" }
+            );
+          }
+          return Promise.resolve({
+            type: "lore/revisionHistory/rejected",
+            error: { name: "Error", message: "boom" },
+          });
+        },
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      expect(settled().map((s) => s.outcome)).toEqual(["cancelled", "error"]);
+    });
+
+    it("drops the retry when the repository is closed", async () => {
+      const { storeApi } = withRefusals({ load: 5, history: 5 });
+      const { metaCallback, invoke } = install(storeApi);
+
+      await metaCallback()();
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(undefined);
+      invoke({ type: "repositories/closed" });
+      // Reopened before the retry was due; the close must still end it.
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+        id: "repo-1",
+        repositoryPath: "/repo",
+        isLocalOnly: false,
+      } as unknown as ReturnType<typeof lastLoadedRepositorySelector>);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops the retry when another repository is opened", async () => {
+      const { storeApi } = withRefusals({ load: 5, history: 5 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+        id: "repo-2",
+        repositoryPath: "/other",
+        isLocalOnly: false,
+      } as unknown as ReturnType<typeof lastLoadedRepositorySelector>);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries even right after a completed repo-wide read", async () => {
+      const { storeApi } = withRefusals({ load: 0, history: 1 });
+      const { metaCallback, invoke } = install(storeApi);
+
+      await metaCallback()();
+      invoke(
+        loreLoadRepository.fulfilled({} as never, "own-read", {
+          path: "/repo",
+          statusArgs: { staged: true, checkDirty: true },
+        })
+      );
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it("retries while a mark-dirty run is in flight", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 1 });
+      const { metaCallback, invoke } = install(storeApi);
+
+      await metaCallback()();
+      invoke(
+        loreMarkDirty.pending("md", {
+          repositoryPath: "/repo",
+          paths: ["/repo/a.txt"],
+        })
+      );
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+    });
+
+    it("ends the retries when another repository starts loading", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 1 });
+      const { metaCallback, invoke } = install(storeApi);
+      const switchMeta = { requestId: "switch", arg: { path: "/other" } };
+
+      await metaCallback()();
+      invoke({ type: "lore/loadRepository/pending", meta: switchMeta });
+      invoke({ type: "lore/loadRepository/rejected", meta: switchMeta });
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops a pending retry when the repository route is left", async () => {
+      const { storeApi } = withRefusals({ load: 5, history: 5 });
+      const { metaCallback, invoke } = install(storeApi);
+
+      await metaCallback()();
+      invoke(repositoryRouteExited());
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+    });
+
+    it("f3: ignores signals after route exit until an activating load fulfils", async () => {
+      const { storeApi } = withRefusals({ load: 0, history: 0 });
+      const { metaCallback, invoke } = install(storeApi);
+      // Clears the own-read window a completed repo-wide read opens.
+      const pastOwnRead = () =>
+        vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 501);
+
+      invoke(repositoryRouteExited());
+      await metaCallback()();
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+      expect(recorded).toContainEqual({
+        kind: "metaChange",
+        outcome: "received",
+      });
+
+      invoke(
+        loreLoadRepository.fulfilled({} as never, "background", {
+          path: "/repo",
+          activate: false,
+        })
+      );
+      await pastOwnRead();
+      await metaCallback()();
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+
+      invoke(
+        loreLoadRepository.fulfilled({} as never, "open", { path: "/repo" })
+      );
+      await pastOwnRead();
+      await metaCallback()();
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+    });
+
+    it("f4: route exit aborts an older refresh after a newer one completed", async () => {
+      const abortOlder = vi.fn();
+      const abortNewer = vi.fn();
+      let releaseOlder!: () => void;
+      let loads = 0;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            loads++;
+            if (loads === 1) {
+              const older = new Promise((resolve) => {
+                releaseOlder = () =>
+                  resolve({ type: "lore/loadRepository/fulfilled" });
+              });
+              return Object.assign(older, { abort: abortOlder });
+            }
+            return Object.assign(
+              Promise.resolve({ type: "lore/loadRepository/fulfilled" }),
+              { abort: abortNewer }
+            );
+          }
+          if (type === "lore/revisionHistory/mock") {
+            return Promise.resolve({ type: "lore/revisionHistory/fulfilled" });
+          }
+          return undefined;
+        },
+      });
+      const { metaCallback, invoke } = install(storeApi);
+
+      const older = metaCallback()();
+      await vi.advanceTimersByTimeAsync(0);
+      await metaCallback()();
+      expect(loads).toBe(2);
+
+      invoke(repositoryRouteExited());
+      expect(abortOlder).toHaveBeenCalledTimes(1);
+      expect(abortNewer).not.toHaveBeenCalled();
+
+      releaseOlder();
+      await older;
+    });
+
+    it("f5: aborts a retry in flight when the route is left, scheduling none", async () => {
+      const abortHistory = vi.fn();
+      let settleRetryHistory!: () => void;
+      let loads = 0;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            return Promise.resolve(
+              ++loads === 1
+                ? { type: "lore/loadRepository/rejected", error: wouldBlock }
+                : { type: "lore/loadRepository/fulfilled" }
+            );
+          }
+          if (type === "lore/revisionHistory/mock") {
+            const retryHistory = new Promise((resolve) => {
+              settleRetryHistory = () =>
+                resolve({
+                  type: "lore/revisionHistory/rejected",
+                  error: wouldBlock,
+                });
+            });
+            return Object.assign(retryHistory, { abort: abortHistory });
+          }
+          return undefined;
+        },
+      });
+      const { metaCallback, invoke } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loads).toBe(2);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+
+      invoke(repositoryRouteExited());
+      expect(abortHistory).toHaveBeenCalledTimes(1);
+      settleRetryHistory();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loads).toBe(2);
+    });
+
+    it("lets only the latest refresh schedule a retry", async () => {
+      let releaseOldLoad!: () => void;
+      let loadsSoFar = 0;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            loadsSoFar++;
+            if (loadsSoFar === 1) {
+              return new Promise((resolve) => {
+                releaseOldLoad = () =>
+                  resolve({
+                    type: "lore/loadRepository/rejected",
+                    error: wouldBlock,
+                  });
+              });
+            }
+            return Promise.resolve({ type: "lore/loadRepository/fulfilled" });
+          }
+          if (type === "lore/revisionHistory/mock") {
+            return Promise.resolve({ type: "lore/revisionHistory/fulfilled" });
+          }
+          return undefined;
+        },
+      });
+      const { metaCallback } = install(storeApi);
+
+      const older = metaCallback()();
+      await vi.advanceTimersByTimeAsync(0);
+      await metaCallback()();
+      releaseOldLoad();
+      await older;
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it("f9: the history read is not dispatched until the status load has settled", async () => {
+      let releaseLoad!: () => void;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            return new Promise((resolve) => {
+              releaseLoad = () =>
+                resolve({ type: "lore/loadRepository/fulfilled" });
+            });
+          }
+          if (type === "lore/revisionHistory/mock") {
+            return Promise.resolve({ type: "lore/revisionHistory/fulfilled" });
+          }
+          return undefined;
+        },
+      });
+      const { metaCallback } = install(storeApi);
+
+      const run = metaCallback()();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
+
+      releaseLoad();
+      await run;
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      expect(settled()).toEqual([expect.objectContaining({ outcome: "ok" })]);
+    });
+
+    it("f9: a refused load dispatches no history read and retries once", async () => {
+      setLocalOnly();
+      const { storeApi } = withRefusals({ load: 1, history: 0 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
+      expect(markBranchRevisionsStale).not.toHaveBeenCalled();
+      expect(pruneStaleBranchRevisions).not.toHaveBeenCalled();
+      expect(settled()).toEqual([
+        expect.objectContaining({ outcome: "cancelled" }),
+      ]);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      expect(settled().map((s) => s.outcome)).toEqual(["cancelled", "ok"]);
+    });
+
+    it("f9: a route exit while the load runs dispatches no history read", async () => {
+      const abortLoad = vi.fn();
+      let releaseLoad!: () => void;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            const load = new Promise((resolve) => {
+              releaseLoad = () =>
+                resolve({ type: "lore/loadRepository/fulfilled" });
+            });
+            return Object.assign(load, { abort: abortLoad });
+          }
+          if (type === "lore/revisionHistory/mock") {
+            return Promise.resolve({ type: "lore/revisionHistory/fulfilled" });
+          }
+          return undefined;
+        },
+      });
+      const { metaCallback, invoke } = install(storeApi);
+
+      const run = metaCallback()();
+      await vi.advanceTimersByTimeAsync(0);
+      invoke(repositoryRouteExited());
+      expect(abortLoad).toHaveBeenCalledTimes(1);
+
+      releaseLoad();
+      await run;
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+      expect(settled()).toEqual([
+        expect.objectContaining({ outcome: "cancelled" }),
+      ]);
+    });
+
+    it("f10: an in-app operation that starts while the load runs defers the history read", async () => {
+      let releaseLoad!: () => void;
+      let loads = 0;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            if (++loads === 1) {
+              return new Promise((resolve) => {
+                releaseLoad = () =>
+                  resolve({ type: "lore/loadRepository/fulfilled" });
+              });
+            }
+            return Promise.resolve({ type: "lore/loadRepository/fulfilled" });
+          }
+          if (type === "lore/revisionHistory/mock") {
+            return Promise.resolve({ type: "lore/revisionHistory/fulfilled" });
+          }
+          return undefined;
+        },
+      });
+      const { metaCallback } = install(storeApi);
+      const stateWith = (isSwitchingBranch: boolean) =>
+        ({
+          branches: { isSwitchingBranch, selectedBranchId: "branch-1" },
+          revisions: { isCommitting: false, isSyncing: false },
+        }) as unknown as RootState;
+
+      const run = metaCallback()();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.mocked(storeApi.getState).mockReturnValue(stateWith(true));
+      releaseLoad();
+      await run;
+
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
+      expect(recorded).toContainEqual({
+        kind: "metaChange",
+        outcome: "droppedInFlight",
+      });
+      expect(settled()).toEqual([
+        expect.objectContaining({ outcome: "cancelled" }),
+      ]);
+      expect(vi.getTimerCount()).toBe(1);
+
+      vi.mocked(storeApi.getState).mockReturnValue(stateWith(false));
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      expect(settled().map((s) => s.outcome)).toEqual(["cancelled", "ok"]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("f11: a superseded refresh whose history read is refused schedules no retry", async () => {
+      let refuseOlderHistory!: () => void;
+      let histories = 0;
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            return Promise.resolve({ type: "lore/loadRepository/fulfilled" });
+          }
+          if (type === "lore/revisionHistory/mock") {
+            if (++histories === 1) {
+              return new Promise((resolve) => {
+                refuseOlderHistory = () =>
+                  resolve({
+                    type: "lore/revisionHistory/rejected",
+                    error: wouldBlock,
+                  });
+              });
+            }
+            return Promise.resolve({ type: "lore/revisionHistory/fulfilled" });
+          }
+          return undefined;
+        },
+      });
+      const { metaCallback } = install(storeApi);
+
+      const older = metaCallback()();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+      await metaCallback()();
+      refuseOlderHistory();
+      await older;
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(settled().map((s) => s.outcome)).toEqual(["ok", "cancelled"]);
+    });
+
+    it("f11: retries while only history is refused, stopping once it is let through", async () => {
+      const { storeApi } = withRefusals({ load: 0, history: 3 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 10);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(4);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(4);
+      expect(settled().map((s) => s.outcome)).toEqual([
+        "cancelled",
+        "cancelled",
+        "cancelled",
+        "ok",
+      ]);
+    });
+
+    it("is not held by another noBlock refresh", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 1 });
+      const { metaCallback, invoke } = install(storeApi);
+
+      await metaCallback()();
+      invoke({
+        type: "lore/loadRepository/pending",
+        meta: { requestId: "nb", arg: { path: "/repo", noBlock: true } },
+      });
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+    });
+
+    it("drops a pending retry when a new signal arrives", async () => {
+      const { storeApi } = withRefusals({ load: 1, history: 0 });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await metaCallback()();
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not retry a refresh that failed for another reason", async () => {
+      const { storeApi } = makeStoreApi({
+        dispatchImpl: () =>
+          Promise.resolve({
+            type: "lore/loadRepository/rejected",
+            error: { name: "Error", message: "boom" },
+          }),
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
     });
   });
 });

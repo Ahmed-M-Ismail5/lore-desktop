@@ -494,3 +494,30 @@ describe("loreRevisionHistory queue priority", () => {
     expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
   });
 });
+
+describe("loreRevisionHistory queue key", () => {
+  const keyOf = async (globalArgs: { local: boolean; noBlock?: boolean }) => {
+    const getState = vi.fn().mockReturnValue({
+      revisions: { list: {}, selectedRevisionsBranchId: null },
+      branches: { selectedBranchId: "main" },
+    });
+    await loreRevisionHistory({
+      repositoryId: "repo-key",
+      branch: "main",
+      path: REPO_PATH,
+      force: true,
+      globalArgs,
+    })(vi.fn(), getState, undefined);
+    return enqueueLoreCallSpy.mock.lastCall?.[0];
+  };
+
+  it("keeps noBlock reads apart from blocking ones", async () => {
+    awaitLoreInvokeMock.mockResolvedValue({ status: 0 });
+
+    const blocking = await keyOf({ local: true });
+    const refusable = await keyOf({ local: true, noBlock: true });
+
+    expect(refusable).not.toBe(blocking);
+    expect(await keyOf({ local: true, noBlock: true })).toBe(refusable);
+  });
+});

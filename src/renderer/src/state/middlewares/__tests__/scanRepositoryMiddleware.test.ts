@@ -110,7 +110,12 @@ function makeStoreApi() {
     return action;
   });
   const storeApi = {
-    getState: vi.fn(() => ({}) as RootState),
+    getState: vi.fn(
+      () =>
+        ({
+          router: { location: { pathname: `/repository/${REPO_ID}` } },
+        }) as unknown as RootState
+    ),
     dispatch,
   } as unknown as MiddlewareAPI<AppDispatch, RootState>;
   return { storeApi, dispatch };
@@ -289,8 +294,87 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     expect(loreRepositoryScan).not.toHaveBeenCalled();
   });
 
-  it("non-activating load (import) is a no-op", async () => {
+  it("non-activating load of another repository (import) is a no-op", async () => {
     setSelectedRepository({ fileCount: undefined, statusFiles: [] });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, { path: "/other-repo", activate: false });
+
+    expect(loreRepositoryCount).not.toHaveBeenCalled();
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+    expect(setRepositoryScanState).not.toHaveBeenCalled();
+  });
+
+  it("f12: non-activating refresh of the open large repository marks it unscanned", async () => {
+    setSelectedRepository({
+      fileCount: THRESHOLD + 1,
+      scanState: undefined,
+      statusFiles: [],
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, {
+      activate: false,
+      statusArgs: { staged: true, checkDirty: true },
+    });
+
+    expect(setRepositoryScanState).toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      scanState: "unscanned",
+    });
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("f12: non-activating refresh of the open small repository auto-scans like an activating one", async () => {
+    setSelectedRepository({
+      fileCount: 5,
+      scanState: "unscanned",
+      statusFiles: [],
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, {
+      activate: false,
+      statusArgs: { staged: true, checkDirty: true },
+    });
+
+    expect(loreRepositoryScan).toHaveBeenCalledWith({
+      reason: "repository-refresh (was unscanned)",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      operation: expect.any(String),
+    });
+  });
+
+  it("f12: non-activating load of the open, uncounted repository counts it", async () => {
+    setSelectedRepository({ fileCount: undefined, statusFiles: [] });
+    countResult.files = 5;
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, { activate: false });
+
+    expect(loreRepositoryCount).toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      operation: expect.any(String),
+    });
+    expect(setRepositoryFileCount).toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      fileCount: 5,
+    });
+  });
+
+  it("f12: a trailing separator on the load path still matches the open repository", async () => {
+    setSelectedRepository({ fileCount: 5, statusFiles: [] });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, { path: `${REPO_PATH}/`, activate: false });
+
+    expect(loreRepositoryScan).toHaveBeenCalled();
+  });
+
+  it("f12: non-activating load with no open repository is a no-op", async () => {
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(undefined);
     const { storeApi } = makeStoreApi();
 
     await run(storeApi, { activate: false });

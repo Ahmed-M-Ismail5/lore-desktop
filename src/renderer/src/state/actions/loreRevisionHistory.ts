@@ -132,8 +132,9 @@ export const loreRevisionHistory = createAsyncThunk<
     undefined;
 
   // Key keeps distinct reads separate: local/remote, revision/branch,
-  // branchKey, date (progressive-load cutoffs), and onlyBranch.
-  const key = `revisionHistory:${repositoryId}:${globalArgs.local ? "local" : "remote"}:${fromRevision ?? branch}:${branchKey ?? ""}:${date ?? ""}:${onlyBranch ? "ob" : ""}`;
+  // branchKey, date (progressive-load cutoffs), and onlyBranch. noBlock too:
+  // a read joined onto a noBlock run would fail with it.
+  const key = `revisionHistory:${repositoryId}:${globalArgs.local ? "local" : "remote"}:${fromRevision ?? branch}:${branchKey ?? ""}:${date ?? ""}:${onlyBranch ? "ob" : ""}${globalArgs.noBlock ? ":nb" : ""}`;
 
   // Delta-stop snapshot, fromRevision walks only: a branch:-anchored fetch
   // drives the stale→prune cycle in refreshRevisionsMiddleware and

@@ -15,6 +15,7 @@ import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRepositoryCount } from "../actions/loreRepositoryCount";
 import { loreRepositoryScan } from "../actions/loreRepositoryScan";
+import { isLoadOfOpenRepository } from "../selectors/isLoadOfOpenRepository";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import {
   setRepositoryFileCount,
@@ -85,9 +86,9 @@ export const scanRepositoryMiddleware: Middleware = (
       fromOperationRef(fulfilled.meta.arg.operation);
     delete loadOperations[fulfilled.meta.requestId];
 
-    // Non-activating loads (import) would scan the wrong repo:
-    // lastLoadedRepository still resolves to the currently-open one.
-    if (fulfilled.meta.arg.activate === false) {
+    // A load of another repository (import, clone) would count or scan the
+    // open one: lastLoadedRepository still resolves to it.
+    if (!isLoadOfOpenRepository(storeApi.getState(), fulfilled)) {
       return;
     }
 

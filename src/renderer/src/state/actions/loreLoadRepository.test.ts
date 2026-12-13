@@ -803,6 +803,129 @@ describe("browser login on an expired token", () => {
     });
   });
 
+  // Status read and login wait on gates so the run can be aborted mid-flight.
+  const startReauth = async (
+    path: string,
+    gates: { status?: Promise<void>; login?: Promise<void> }
+  ) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const loadInMain = vi.fn(() => Promise.resolve(true));
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: loadInMain,
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    let loggedIn = false;
+    let statusGate = gates.status;
+    awaitLoreInvokeMock.mockImplementation(
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            return { status: 0 };
+          case "authLocalUserInfo":
+            options.onEvent?.(NOT_AUTHENTICATED_COMPLETE);
+            throw new Error("Not authenticated");
+          case "authLoginInteractive":
+            await gates.login;
+            loggedIn = true;
+            return { status: 0 };
+          case "repositoryStatus": {
+            const gate = statusGate;
+            statusGate = undefined;
+            await gate;
+            if (!loggedIn) {
+              options.onEvent?.(NOT_AUTHENTICATED_LOG);
+              throw new Error("Not authenticated");
+            }
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+              data: { repository: "repo-id", revisionLocal: "r1" },
+            } as unknown as LoreEvent);
+            return { status: 0 };
+          }
+          default:
+            return { status: 0 };
+        }
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const children: (Promise<{ meta: { aborted?: boolean } }> & {
+      abort: ReturnType<typeof vi.fn>;
+    })[] = [];
+    const dispatch = ((action: unknown) => {
+      if (typeof action !== "function") return action;
+      const child = action(dispatch, getState, undefined);
+      if (child?.arg?.forceCheckAuth) {
+        child.abort = vi.fn(child.abort);
+        children.push(child);
+      }
+      return child;
+    }) as never;
+
+    const run = loreLoadRepository({ path })(dispatch, getState, undefined);
+    return { run, children, loadInMain };
+  };
+
+  it("f2: does not redispatch when the parent is already aborted", async () => {
+    let release!: () => void;
+    const { run, children, loadInMain } = await startReauth("/repoF2Before", {
+      status: new Promise((r) => (release = r)),
+    });
+    await vi.waitFor(() =>
+      expect(
+        awaitLoreInvokeMock.mock.calls.some(
+          ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+            options.args.loreLibCall === "repositoryStatus"
+        )
+      ).toBe(true)
+    );
+
+    run.abort();
+    release();
+    await run;
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(children).toHaveLength(0);
+    expect(loadInMain).not.toHaveBeenCalled();
+  });
+
+  it("f2: aborts the pending redispatch with the parent", async () => {
+    let release!: () => void;
+    const { run, children, loadInMain } = await startReauth("/repoF2During", {
+      login: new Promise((r) => (release = r)),
+    });
+    await vi.waitFor(() => expect(interactiveLogins()).toHaveLength(1));
+    expect(children).toHaveLength(1);
+
+    run.abort();
+    expect(children[0].abort).toHaveBeenCalledTimes(1);
+    release();
+    const child = await children[0];
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(child.meta.aborted).toBe(true);
+    expect(loadInMain).not.toHaveBeenCalled();
+  });
+
+  it("f2: stops forwarding aborts once the redispatch settles", async () => {
+    const { run, children, loadInMain } = await startReauth("/repoF2After", {});
+
+    const result = await run;
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(loadInMain).toHaveBeenCalledTimes(1);
+
+    run.abort();
+    expect(children).toHaveLength(1);
+    expect(children[0].abort).not.toHaveBeenCalled();
+  });
+
   it("still opens it for a load the user asked for", async () => {
     const { result } = await load({});
 
@@ -1826,5 +1949,192 @@ describe("secondary reads overlap the status read", () => {
     release();
     await pending;
     expect(calls).toContain("repositoryInfo");
+  });
+});
+
+describe("noBlock status reads", () => {
+  const setup = async (releaseStatus: Promise<void>) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    const statusCalls: AwaitLoreInvokeOptions<unknown>[] = [];
+    awaitLoreInvokeMock.mockImplementation(
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          statusCalls.push(options);
+          await releaseStatus;
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return { status: 0 };
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+    const run = (path: string, noBlock?: boolean) =>
+      loreLoadRepository({
+        path,
+        localOnly: true,
+        activate: false,
+        background: true,
+        statusArgs: { staged: true, checkDirty: true },
+        noBlock,
+      })(dispatch, getState, undefined);
+    return { statusCalls, run };
+  };
+
+  it("asks the SDK not to wait only when noBlock is set", async () => {
+    const { statusCalls, run } = await setup(Promise.resolve());
+
+    await run("/repoNoBlockA", true);
+    await run("/repoNoBlockB");
+
+    expect(statusCalls[0].args.loreGlobalArgs).toEqual({ noBlock: true });
+    expect(statusCalls[1].args.loreGlobalArgs).toBeUndefined();
+  });
+
+  it("does not join a noBlock read onto a blocking one with the same args", async () => {
+    let release!: () => void;
+    const { statusCalls, run } = await setup(new Promise((r) => (release = r)));
+
+    const blocking = run("/repoNoBlockJoin");
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(1));
+    const refusable = run("/repoNoBlockJoin", true);
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(2));
+
+    release();
+    await Promise.all([blocking, refusable]);
+    expect(statusCalls.map((c) => c.args.loreGlobalArgs)).toEqual([
+      undefined,
+      { noBlock: true },
+    ]);
+  });
+
+  it("cancels superseded status reads only for a blocking activating load", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    await setup(Promise.resolve());
+    const activating = (path: string, noBlock?: boolean) =>
+      loreLoadRepository({ path, localOnly: true, noBlock })(
+        (() => undefined) as never,
+        () => ({ repositories: { list: {} } }) as never,
+        undefined
+      );
+
+    await activating("/repoNoBlockActivating", true);
+    expect(cancelSupersededStatusReadsMock).not.toHaveBeenCalled();
+
+    await activating("/repoBlockingActivating");
+    expect(cancelSupersededStatusReadsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not load the repository in main once aborted", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    let release!: () => void;
+    const { statusCalls } = await setup(new Promise((r) => (release = r)));
+    const loadInMain = vi.fn(() => Promise.resolve(true));
+    (window.api as { loadRepository: unknown }).loadRepository = loadInMain;
+
+    const run = loreLoadRepository({
+      path: "/repoAbortedRefresh",
+      localOnly: true,
+      background: true,
+      noBlock: true,
+    })(
+      (() => undefined) as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(1));
+    run.abort();
+    release();
+    const result = await run;
+    // RTK settles an aborted thunk at once; its body keeps running.
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect(loadInMain).not.toHaveBeenCalled();
+  });
+
+  it("still joins noBlock reads with the same args onto one invoke", async () => {
+    let release!: () => void;
+    const { statusCalls, run } = await setup(new Promise((r) => (release = r)));
+
+    const first = run("/repoNoBlockShare", true);
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(1));
+    const second = run("/repoNoBlockShare", true);
+    await new Promise((r) => setTimeout(r, 20));
+
+    release();
+    await Promise.all([first, second]);
+    expect(statusCalls).toHaveLength(1);
+  });
+
+  // Fills the repository's foreground slots so its status reads stay queued.
+  const holdScope = async (scope: string) => {
+    const { enqueueLoreCall, MAX_CONCURRENT_PER_SCOPE } =
+      await import("@renderer/utils/loreQueue");
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const blockers = Array.from({ length: MAX_CONCURRENT_PER_SCOPE }, (_, i) =>
+      enqueueLoreCall(`f8-hold:${scope}:${i}`, () => held, { scope })
+    );
+    return async () => {
+      release();
+      await Promise.all(blockers);
+    };
+  };
+
+  it("f8: drops a queued status read when its load is aborted", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { statusCalls } = await setup(Promise.resolve());
+    const loadInMain = vi.fn(() => Promise.resolve(true));
+    (window.api as { loadRepository: unknown }).loadRepository = loadInMain;
+    const releaseScope = await holdScope("/repoF8Queued");
+
+    const run = loreLoadRepository({
+      path: "/repoF8Queued",
+      localOnly: true,
+      background: true,
+      noBlock: true,
+    })(
+      (() => undefined) as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    run.abort();
+    await releaseScope();
+    const result = await run;
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect(statusCalls).toHaveLength(0);
+    expect(loadInMain).not.toHaveBeenCalled();
+  });
+
+  it("f8: aborting one queued status read leaves a same-key read to resolve", async () => {
+    const { statusCalls, run } = await setup(Promise.resolve());
+    const releaseScope = await holdScope("/repoF8Shared");
+
+    const aborted = run("/repoF8Shared", true);
+    const kept = run("/repoF8Shared", true);
+    await new Promise((r) => setTimeout(r, 20));
+    aborted.abort();
+    await releaseScope();
+    const [abortedResult, keptResult] = await Promise.all([aborted, kept]);
+
+    expect(abortedResult.meta.requestStatus).toBe("rejected");
+    expect(keptResult.meta.requestStatus).toBe("fulfilled");
+    expect(statusCalls).toHaveLength(1);
   });
 });

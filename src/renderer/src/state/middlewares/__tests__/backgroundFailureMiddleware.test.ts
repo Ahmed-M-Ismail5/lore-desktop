@@ -58,6 +58,11 @@ const superseded = (type: string, background: boolean, path = "/repo") => ({
   payload: "superseded",
 });
 
+const refusedWhileBusy = (type: string, background: boolean) => ({
+  ...rejected(type, background),
+  error: { name: "WouldBlockError", message: "busy" },
+});
+
 const setup = (alerts: { id: string }[] = []) => {
   const dispatch = vi.fn();
   const storeApi = {
@@ -192,6 +197,18 @@ describe("backgroundFailureMiddleware", () => {
     invoke(superseded("lore/loadRepository", true));
     vi.setSystemTime(120_000);
     invoke(superseded("lore/loadRepository", true));
+
+    expect(addedAlertIds(dispatch)).toEqual([]);
+  });
+
+  it("never warns about reads refused while another process has the repository open", () => {
+    const { dispatch, invoke } = setup();
+
+    invoke(refusedWhileBusy("lore/loadRepository", true));
+    vi.setSystemTime(60_000);
+    invoke(refusedWhileBusy("lore/revisionHistory", true));
+    vi.setSystemTime(120_000);
+    invoke(refusedWhileBusy("lore/loadRepository", true));
 
     expect(addedAlertIds(dispatch)).toEqual([]);
   });

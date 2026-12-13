@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { LoreErrorCode, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { hiResNow } from "@renderer/utils/hiResNow";
 import { subscribeToCommand } from "@renderer/utils/loreEventDispatcher";
 import { isSameRepositoryPath } from "@renderer/utils/loreReadCancellation";
 import { recordCommandHandled } from "@renderer/utils/recordCommandHandled";
+import { WOULD_BLOCK_ERROR_NAME } from "@renderer/utils/wouldBlockError";
 import { parseLoreCancelReason } from "@shared/loreWorker";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
@@ -236,8 +237,15 @@ export async function awaitLoreInvoke<T>(
           reject(
             result.cancelled
               ? createAbortError()
-              : new Error(
-                  result.errorMessage ?? errorFallback ?? "Lore command failed"
+              : Object.assign(
+                  new Error(
+                    result.errorMessage ??
+                      errorFallback ??
+                      "Lore command failed"
+                  ),
+                  result.status === LoreErrorCode.WOULD_BLOCK
+                    ? { name: WOULD_BLOCK_ERROR_NAME }
+                    : {}
                 )
           );
         } else {

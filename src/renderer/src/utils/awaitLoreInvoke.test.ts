@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { LoreErrorCode, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { openOperation } from "@renderer/observability/operation";
 
 import {
@@ -11,6 +11,7 @@ import {
   isCancellation,
 } from "./awaitLoreInvoke";
 import { subscribeToCommand } from "./loreEventDispatcher";
+import { isWouldBlockError } from "./wouldBlockError";
 
 import type { LoreEventHandler } from "./loreEventDispatcher";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
@@ -108,6 +109,26 @@ describe("awaitLoreInvoke", () => {
     await expect(awaitLoreInvoke({ args: makeArgs() })).rejects.toThrow(
       "branch exists"
     );
+  });
+
+  it("names a WOULD_BLOCK refusal so callers can tell it from a failure", async () => {
+    mockLoreInvoke.mockResolvedValue({
+      status: LoreErrorCode.WOULD_BLOCK,
+      errorMessage: "instance in use",
+    });
+
+    const error = await awaitLoreInvoke({ args: makeArgs() }).catch((e) => e);
+
+    expect(isWouldBlockError(error)).toBe(true);
+    expect(error.message).toBe("instance in use");
+  });
+
+  it("does not name other failures as WOULD_BLOCK", async () => {
+    mockLoreInvoke.mockResolvedValue({ status: 1, errorMessage: "boom" });
+
+    const error = await awaitLoreInvoke({ args: makeArgs() }).catch((e) => e);
+
+    expect(isWouldBlockError(error)).toBe(false);
   });
 
   it("throws with default message when errorMessage and errorFallback are missing", async () => {

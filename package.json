@@ -35,6 +35,7 @@
     "copyright:check": "node scripts/add_copyright_headers.mjs --check",
     "changelog:generate": "node scripts/generate-changelog.mjs --write",
     "changelog:preview": "node scripts/generate-changelog.mjs",
+    "bench:report": "node scripts/bench/report.mjs",
     "create:plugin": "node packages/plugin-sdk/bin/lore-plugin.mjs --out-dir packages/plugins",
     "build": "npm run typecheck && npm run build:plugins && electron-vite build && node scripts/verifyPreloadSandbox.cjs && npm run licenses:generate",
     "build:app": "npm run build:sdk && npm run build:plugins && electron-vite build && node scripts/verifyPreloadSandbox.cjs && npm run licenses:generate",

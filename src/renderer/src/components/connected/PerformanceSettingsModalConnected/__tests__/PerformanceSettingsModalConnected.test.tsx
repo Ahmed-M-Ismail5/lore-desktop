@@ -185,21 +185,111 @@ describe("PerformanceSettingsModalConnected", () => {
     });
   });
 
-  it("lets the user choose and reset a custom shared store folder when enabled", async () => {
+  it("renders the shared store folder as a labelled read-only text field with its actions", async () => {
+    currentSettings = {
+      ...currentSettings,
+      useSharedStore: true,
+      sharedStorePath: "/Volumes/FastSSD/store",
+    };
+    getPerformanceSettings.mockResolvedValue(currentSettings);
+
+    render(<PerformanceSettingsModalConnected />);
+
+    expect(
+      screen.getByRole("dialog", { name: "performance.settings.title" })
+    ).toBeTruthy();
+    const pathField = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "performance.settings.sharedStorePath.label",
+    });
+    expect(pathField.value).toBe("/Volumes/FastSSD/store");
+    expect(pathField.readOnly).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "performance.settings.sharedStorePath.choose",
+      }).disabled
+    ).toBe(false);
+    expect(
+      screen.getByRole("button", {
+        name: "performance.settings.sharedStorePath.reset",
+      })
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "close" })).toBeTruthy();
+  });
+
+  it("shows the default location placeholder and disables the folder actions while the shared store is off", async () => {
+    render(<PerformanceSettingsModalConnected />);
+
+    const pathField = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "performance.settings.sharedStorePath.label",
+    });
+    expect(pathField.value).toBe("");
+    expect(pathField.placeholder).toBe(
+      "performance.settings.sharedStorePath.default"
+    );
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "performance.settings.sharedStorePath.choose",
+      }).disabled
+    ).toBe(true);
+    expect(
+      screen.queryByRole("button", {
+        name: "performance.settings.sharedStorePath.reset",
+      })
+    ).toBeNull();
+  });
+
+  it("keeps the current folder when the folder picker is cancelled", async () => {
+    currentSettings = {
+      ...currentSettings,
+      useSharedStore: true,
+      sharedStorePath: "/Volumes/Existing/store",
+    };
+    getPerformanceSettings.mockResolvedValue(currentSettings);
+    pickPerformanceSharedStorePath.mockResolvedValue({ canceled: true });
+
+    render(<PerformanceSettingsModalConnected />);
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "performance.settings.sharedStorePath.choose",
+      })
+    );
+
+    await waitFor(() => {
+      expect(pickPerformanceSharedStorePath).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "performance.settings.sharedStorePath.choose",
+        }).disabled
+      ).toBe(false);
+    });
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", {
+        name: "performance.settings.sharedStorePath.label",
+      }).value
+    ).toBe("/Volumes/Existing/store");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(setPerformanceSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the chosen folder after saving it and resets to the default location", async () => {
     currentSettings = { ...currentSettings, useSharedStore: true };
     getPerformanceSettings.mockResolvedValue(currentSettings);
 
     render(<PerformanceSettingsModalConnected />);
 
-    const chooseBtn = await screen.findByRole("button", {
-      name: "performance.settings.sharedStorePath.choose",
-    });
-    fireEvent.click(chooseBtn);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "performance.settings.sharedStorePath.choose",
+      })
+    );
 
     await waitFor(() => {
       expect(pickPerformanceSharedStorePath).toHaveBeenCalledTimes(1);
       expect(
-        screen.getByTestId("performance-shared-store-path").textContent
+        screen.getByRole<HTMLInputElement>("textbox", {
+          name: "performance.settings.sharedStorePath.label",
+        }).value
       ).toBe("/Volumes/FastSSD/store");
     });
 
@@ -213,6 +303,11 @@ describe("PerformanceSettingsModalConnected", () => {
       expect(setPerformanceSettings).toHaveBeenCalledWith({
         clearSharedStorePath: true,
       });
+      expect(
+        screen.getByRole<HTMLInputElement>("textbox", {
+          name: "performance.settings.sharedStorePath.label",
+        }).value
+      ).toBe("");
     });
   });
 

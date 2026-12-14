@@ -3,6 +3,7 @@
 
 import {
   Button,
+  Divider,
   EDSProvider,
   highDensityThemeClass,
   Modal,
@@ -12,7 +13,7 @@ import {
   ProgressIndicator,
   Switch,
   Text,
-  themeVars,
+  TextField,
 } from "@epicgames/eds-react";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { closePerformanceSettings } from "@renderer/state/slices/performanceSettingsSlice";
@@ -51,37 +52,22 @@ const sectionStyle: CssProps = {
   gap: spacing(1),
 };
 
-const dividerStyle: CssProps = {
-  width: "100%",
-  height: "1px",
-  backgroundColor: themeVars.color.border.subtle,
-};
-
 const pathRowStyle: CssProps = {
   display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: spacing(2),
+  alignItems: "flex-end",
+  gap: spacing(),
   width: "100%",
 };
 
-const pathValueStyle: CssProps = {
+const pathFieldStyle: CssProps = {
   flex: 1,
   minWidth: 0,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-  padding: spacing(1, 1.5),
-  borderRadius: themeVars.size.borderRadius[4],
-  backgroundColor: themeVars.color.background.elevated.low,
-  border: `1px solid ${themeVars.color.border.subtle}`,
 };
 
-const pathActionsStyle: CssProps = {
-  display: "flex",
-  alignItems: "center",
-  gap: spacing(1),
-  flexShrink: 0,
+const pathButtonMinWidth = 96;
+
+const pathButtonStyle: CssProps = {
+  minWidth: pathButtonMinWidth,
 };
 
 const loadingRowStyle: CssProps = {
@@ -242,7 +228,7 @@ export const PerformanceSettingsModalConnected = () => {
                   ) : null}
                 </div>
 
-                <div css={dividerStyle} />
+                <Divider decorative />
 
                 <div css={sectionStyle}>
                   <Switch
@@ -255,39 +241,35 @@ export const PerformanceSettingsModalConnected = () => {
                     {t("performance.settings.sharedStore.description")}
                   </Text>
                   <div css={pathRowStyle}>
-                    <div
-                      css={pathValueStyle}
-                      title={
-                        settings.sharedStorePath ||
-                        t("performance.settings.sharedStorePath.default")
-                      }
-                      data-testid="performance-shared-store-path"
+                    <TextField
+                      css={pathFieldStyle}
+                      label={t("performance.settings.sharedStorePath.label")}
+                      value={settings.sharedStorePath}
+                      placeholder={t(
+                        "performance.settings.sharedStorePath.default"
+                      )}
+                      title={settings.sharedStorePath || undefined}
+                      readOnly
+                      size="sm"
+                    />
+                    <Button
+                      variant="solid"
+                      css={pathButtonStyle}
+                      disabled={saving || !settings.useSharedStore}
+                      onClick={handlePickSharedStorePath}
                     >
-                      <Text variant="uiSM">
-                        {settings.sharedStorePath ||
-                          t("performance.settings.sharedStorePath.default")}
-                      </Text>
-                    </div>
-                    <div css={pathActionsStyle}>
+                      {t("performance.settings.sharedStorePath.choose")}
+                    </Button>
+                    {settings.sharedStorePath ? (
                       <Button
-                        variant="outline"
-                        size="sm"
+                        variant="ghost"
+                        css={pathButtonStyle}
                         disabled={saving || !settings.useSharedStore}
-                        onClick={handlePickSharedStorePath}
+                        onClick={handleResetSharedStorePath}
                       >
-                        {t("performance.settings.sharedStorePath.choose")}
+                        {t("performance.settings.sharedStorePath.reset")}
                       </Button>
-                      {settings.sharedStorePath ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={saving || !settings.useSharedStore}
-                          onClick={handleResetSharedStorePath}
-                        >
-                          {t("performance.settings.sharedStorePath.reset")}
-                        </Button>
-                      ) : null}
-                    </div>
+                    ) : null}
                   </div>
                 </div>
               </>

@@ -656,6 +656,7 @@
   "performance.settings.backgroundService.updateFailed": "Could not change the background service setting. Try again.",
   "performance.settings.sharedStore.label": "Use shared store for new clones",
   "performance.settings.sharedStore.description": "Share downloaded content across multiple clones of the same remote to save disk space.",
+  "performance.settings.sharedStorePath.label": "Shared store folder",
   "performance.settings.sharedStore.updateFailed": "Could not change the shared store setting. Try again.",
   "performance.settings.sharedStorePath.default": "System default location",
   "performance.settings.sharedStorePath.choose": "Choose folder…",

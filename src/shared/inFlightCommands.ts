@@ -37,6 +37,7 @@ export interface InFlightCommand {
 // An empty list means nothing is long-running any more.
 export interface InFlightSummary {
   commands: InFlightCommand[];
+  backgroundCount: number;
 }
 
 const PHASES: Record<InFlightPhase, true> = {
@@ -113,11 +114,21 @@ function parseCommand(raw: unknown): InFlightCommand | undefined {
 
 // The renderer treats the push as untrusted: anything malformed is dropped.
 export function parseInFlightSummary(raw: unknown): InFlightSummary {
-  if (!isRecord(raw) || !Array.isArray(raw.commands)) return { commands: [] };
+  if (!isRecord(raw) || !Array.isArray(raw.commands)) {
+    return { commands: [], backgroundCount: 0 };
+  }
+  const commands = raw.commands
+    .slice(0, MAX_COMMANDS)
+    .map(parseCommand)
+    .filter((command): command is InFlightCommand => command !== undefined);
+  const { backgroundCount } = raw;
   return {
-    commands: raw.commands
-      .slice(0, MAX_COMMANDS)
-      .map(parseCommand)
-      .filter((command): command is InFlightCommand => command !== undefined),
+    commands,
+    backgroundCount:
+      typeof backgroundCount === "number" &&
+      Number.isSafeInteger(backgroundCount) &&
+      backgroundCount > 0
+        ? backgroundCount
+        : 0,
   };
 }

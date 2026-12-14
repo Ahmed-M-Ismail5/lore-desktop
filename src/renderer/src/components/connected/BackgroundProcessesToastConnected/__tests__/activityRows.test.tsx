@@ -12,6 +12,7 @@ import backgroundProcessesReducer from "@renderer/state/slices/backgroundProcess
 import longRunningOperationsReducer, {
   addLongRunningOperation,
   setInFlightCommands,
+  setMainBackgroundCount,
 } from "@renderer/state/slices/longRunningOperationsSlice";
 import i18n from "@renderer/utils/i18n";
 import { commandName } from "@renderer/utils/inFlightCommandNames";
@@ -21,11 +22,13 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MAX_USER_ROWS } from "../ActivityRows";
 import { BackgroundProcessesToastConnected } from "../BackgroundProcessesToastConnected";
 
 import type * as InFlightCommandNames from "@renderer/utils/inFlightCommandNames";
@@ -73,14 +76,24 @@ function renderToast(existingStore?: ReturnType<typeof makeStore>) {
       </Provider>
     </I18nextProvider>
   );
-  const push = (commands: InFlightCommand[]) =>
+  const push = (commands: InFlightCommand[], backgroundCount?: number) =>
     act(() => {
+      if (backgroundCount !== undefined) {
+        store.dispatch(setMainBackgroundCount(backgroundCount));
+      }
       store.dispatch(setInFlightCommands(commands));
     });
   return { store, push, unmount };
 }
 
 beforeEach(() => {
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+  }
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   loreCancel.mockClear();
@@ -265,7 +278,7 @@ describe("activity rows", () => {
   it("keeps the rows in one list, user rows first and the background row last", () => {
     const { push } = renderToast();
     push([
-      command("old", { startedAt: NOW - 6000 }),
+      command("old", { command: "revisionCommit", startedAt: NOW - 6000 }),
       command("new", { startedAt: NOW - 4000 }),
       command("bg", { trigger: "background" }),
     ]);
@@ -291,6 +304,219 @@ describe("activity rows", () => {
     expect(commandName).not.toHaveBeenCalled();
     push([command("a", { cancellable: true, phase: "showingResults" })]);
     expect(commandName).toHaveBeenCalled();
+  });
+
+  it("shows identical commands as one row with a count", () => {
+    const { push } = renderToast();
+    push(
+      Array.from({ length: 40 }, (_, i) =>
+        command(`lookup${i}`, {
+          command: "fileInfo",
+          startedAt: NOW - 9000 + i,
+        })
+      )
+    );
+    expect(rows()).toHaveLength(1);
+    expect(
+      screen.getByText("Lore operation ×40: working in Lore… 9 s")
+    ).toBeTruthy();
+  });
+
+  it("keeps the same command in different phases as separate rows", () => {
+    const { push } = renderToast();
+    push([
+      command("w1", { command: "fileInfo", phase: "working" }),
+      command("w2", { command: "fileInfo", phase: "working" }),
+      command("r1", { command: "fileInfo", phase: "showingResults" }),
+    ]);
+    expect(rows()).toHaveLength(2);
+    expect(
+      screen.getByText("Lore operation ×2: working in Lore… 4 s")
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Lore operation: showing results… 4 s")
+    ).toBeTruthy();
+  });
+
+  it("cancels every cancellable command of a grouped row", () => {
+    const { push } = renderToast();
+    push([
+      command("a", { command: "fileDiff", cancellable: true }),
+      command("b", { command: "fileDiff", cancellable: false }),
+      command("c", { command: "fileDiff", cancellable: true }),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(loreCancel.mock.calls).toEqual([["a"], ["c"]]);
+  });
+
+  it("sums user rows past MAX_USER_ROWS into one line", () => {
+    const { push } = renderToast();
+    const names = [
+      "branchSwitch",
+      "revisionCommit",
+      "fileDiff",
+      "fileHistory",
+      "branchPush",
+    ];
+    push(
+      names.map((name, i) =>
+        command(name, { command: name, startedAt: NOW - 9000 + i * 1000 })
+      )
+    );
+    expect(rows()).toHaveLength(MAX_USER_ROWS + 1);
+    expect(screen.getByText("2 more operations running")).toBeTruthy();
+  });
+
+  it("hides a row until a new command starts", () => {
+    const { push } = renderToast();
+    push([
+      command("a", { command: "fileInfo" }),
+      command("b", { command: "fileInfo" }),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(rows()).toHaveLength(0);
+    push([
+      command("a", { command: "fileInfo" }),
+      command("b", { command: "fileInfo" }),
+    ]);
+    expect(rows()).toHaveLength(0);
+    push([
+      command("a", { command: "fileInfo" }),
+      command("b", { command: "fileInfo" }),
+      command("c", { command: "fileInfo" }),
+    ]);
+    expect(rows()).toHaveLength(1);
+    expect(
+      screen.getByText("Lore operation: working in Lore… 4 s")
+    ).toBeTruthy();
+  });
+
+  it("hides the background row", () => {
+    const { push } = renderToast();
+    push([
+      command("b1", { trigger: "background" }),
+      command("b2", { trigger: "background" }),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("keeps the background row hidden while new background work starts, until it drains", () => {
+    const { push } = renderToast();
+    push([command("b1", { trigger: "background" })]);
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    push([
+      command("b1", { trigger: "background" }),
+      command("b2", { trigger: "background" }),
+    ]);
+    push([command("b3", { trigger: "background" })]);
+    expect(rows()).toHaveLength(0);
+    push([]);
+    push([command("b4", { trigger: "background" })]);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("keeps the background row hidden while overlapping work is still under the reveal threshold", () => {
+    const { push } = renderToast();
+    push([command("a", { trigger: "background" })], 1);
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    push([command("a", { trigger: "background" })], 2);
+    push([], 1);
+    expect(rows()).toHaveLength(0);
+    push([command("b", { trigger: "background" })], 1);
+    expect(rows()).toHaveLength(0);
+    push([], 0);
+    push([command("c", { trigger: "background" })], 1);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("moves focus to the next row's Hide when the focused row is hidden", () => {
+    const { push } = renderToast();
+    push([
+      command("a", { command: "branchSwitch", startedAt: NOW - 6000 }),
+      command("b", { command: "revisionCommit", startedAt: NOW - 5000 }),
+    ]);
+    const [first, second] = screen.getAllByRole("button", { name: "Hide" });
+    first.focus();
+    fireEvent.click(first);
+    expect(rows()).toHaveLength(1);
+    expect(document.activeElement).toBe(second);
+  });
+
+  it("moves focus to the previous row's Hide when the last row is hidden", () => {
+    const { push } = renderToast();
+    push([
+      command("a", { command: "branchSwitch", startedAt: NOW - 6000 }),
+      command("b", { trigger: "background" }),
+    ]);
+    const [first, last] = screen.getAllByRole("button", { name: "Hide" });
+    last.focus();
+    fireEvent.click(last);
+    expect(rows()).toHaveLength(1);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("keeps focus in the activity list when the only row is hidden", () => {
+    const { push } = renderToast();
+    push([command("a")]);
+    const hide = screen.getByRole("button", { name: "Hide" });
+    hide.focus();
+    fireEvent.click(hide);
+    expect(rows()).toHaveLength(0);
+    expect(document.activeElement).toBe(
+      screen.getByTestId("activity-live-region").parentElement
+    );
+  });
+
+  it("keeps a hidden row hidden when the monitor remounts", () => {
+    const first = renderToast();
+    first.push([command("a"), command("b", { trigger: "background" })]);
+    for (const button of screen.getAllByRole("button", { name: "Hide" })) {
+      fireEvent.click(button);
+    }
+    expect(rows()).toHaveLength(0);
+    first.unmount();
+    renderToast(first.store);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("keeps the same row when a second identical command joins and leaves", () => {
+    const { push } = renderToast();
+    push([command("a", { command: "fileDiff", cancellable: true })]);
+    const [row] = rows();
+    push([
+      command("a", { command: "fileDiff", cancellable: true }),
+      command("b", { command: "fileDiff", cancellable: true }),
+    ]);
+    expect(rows()[0]).toBe(row);
+    push([command("b", { command: "fileDiff", cancellable: true })]);
+    expect(rows()[0]).toBe(row);
+  });
+
+  it("cancels every cancellable command summed into the overflow line", () => {
+    const { push } = renderToast();
+    const names = [
+      "branchSwitch",
+      "revisionCommit",
+      "fileHistory",
+      "fileDiff",
+      "branchDiff",
+    ];
+    push(
+      names.map((name, i) =>
+        command(name, {
+          command: name,
+          cancellable: i >= MAX_USER_ROWS,
+          startedAt: NOW - 9000 + i * 1000,
+        })
+      )
+    );
+    const more = screen.getByText("2 more operations running");
+    const row = rows().find((candidate) => candidate.contains(more));
+    fireEvent.click(
+      within(row as HTMLElement).getByRole("button", { name: "Cancel" })
+    );
+    expect(loreCancel.mock.calls).toEqual([["fileDiff"], ["branchDiff"]]);
   });
 
   it("drops a row once main stops reporting it", () => {
@@ -379,6 +605,24 @@ describe("activity live region", () => {
     push([command("a", { command: "revisionCommit", startedAt: NOW - 4000 })]);
     expect(region().textContent).toBe(
       "commit is taking longer than usual: working in Lore"
+    );
+  });
+
+  it("does not announce background work while the background row is hidden", () => {
+    const { push } = renderToast();
+    push([command("b1", { trigger: "background" })]);
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    push([command("a"), command("b1", { trigger: "background" })]);
+    expect(region().textContent).toBe(
+      "branch switch is taking longer than usual: working in Lore"
+    );
+    push([
+      command("a"),
+      command("b1", { trigger: "background" }),
+      command("b2", { trigger: "background" }),
+    ]);
+    expect(region().textContent).toBe(
+      "branch switch is taking longer than usual: working in Lore"
     );
   });
 

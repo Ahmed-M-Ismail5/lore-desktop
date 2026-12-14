@@ -50,11 +50,12 @@ export const loreUserInfo = createAsyncThunk<void, UserInfoArgs>(
         minIntervalMs: 5_000,
         force,
         scope: path,
+        priority: "background",
         activity: {
           id: commandId,
           command: "authUserInfo",
           repositoryPath: path,
-          trigger: "user",
+          trigger: "background",
         },
       }
     );

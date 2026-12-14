@@ -23,6 +23,8 @@ import {
   removeLongRunningOperation,
   removeInFlightCommand,
   setInFlightCommands,
+  setMainBackgroundCount,
+  setQueuedBackgroundCount,
   setQueuedActivity,
   removeQueuedActivity,
   setLoadedCounts,
@@ -163,6 +165,7 @@ export const longRunningOperationsMiddleware: Middleware =
     let revealedQueueIds = "[]";
     let queueRevealTimer: ReturnType<typeof setTimeout> | undefined;
     const endedQueueIds: Record<string, true> = Object.create(null);
+    let queuedBackgroundCount = 0;
 
     const publishQueueRows = () => {
       queueRevealTimer = undefined;
@@ -195,14 +198,21 @@ export const longRunningOperationsMiddleware: Middleware =
         if (!incoming[id]) delete endedQueueIds[id];
       }
       queueRows = rows.filter((row) => !endedQueueIds[row.commandId]);
+      const backgroundCount = queueRows.filter(
+        (row) => row.trigger === "background"
+      ).length;
+      if (backgroundCount !== queuedBackgroundCount) {
+        queuedBackgroundCount = backgroundCount;
+        storeApi.dispatch(setQueuedBackgroundCount(backgroundCount));
+      }
       clearTimeout(queueRevealTimer);
       publishQueueRows();
     });
 
     window.api.onLoreInFlight((_ipcEvent, summary) => {
-      storeApi.dispatch(
-        setInFlightCommands(parseInFlightSummary(summary).commands)
-      );
+      const { commands, backgroundCount } = parseInFlightSummary(summary);
+      storeApi.dispatch(setMainBackgroundCount(backgroundCount));
+      storeApi.dispatch(setInFlightCommands(commands));
       if (Object.keys(counts).length > 0) scheduleFlush();
     });
 

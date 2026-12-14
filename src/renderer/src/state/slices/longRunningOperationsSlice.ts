@@ -32,6 +32,10 @@ export interface ILongRunningOperationsState {
   queued: InFlightCommand[];
   // Streamed branches/revisions so far, keyed by commandId; flushed in batches.
   loadedCounts: Record<string, number>;
+  dismissedActivity: Record<string, true>;
+  isBackgroundActivityDismissed: boolean;
+  mainBackgroundCount: number;
+  queuedBackgroundCount: number;
 }
 
 export const initialStateValue: ILongRunningOperationsState = {
@@ -39,7 +43,25 @@ export const initialStateValue: ILongRunningOperationsState = {
   inFlight: [],
   queued: [],
   loadedCounts: Object.create(null),
+  dismissedActivity: Object.create(null),
+  isBackgroundActivityDismissed: false,
+  mainBackgroundCount: 0,
+  queuedBackgroundCount: 0,
 };
+
+function pruneDismissedActivity(state: ILongRunningOperationsState) {
+  const known: Record<string, true> = Object.create(null);
+  let hasBackground =
+    state.mainBackgroundCount > 0 || state.queuedBackgroundCount > 0;
+  for (const command of [...state.inFlight, ...state.queued]) {
+    known[command.commandId] = true;
+    if (command.trigger === "background") hasBackground = true;
+  }
+  for (const commandId of Object.keys(state.dismissedActivity)) {
+    if (!known[commandId]) delete state.dismissedActivity[commandId];
+  }
+  if (!hasBackground) state.isBackgroundActivityDismissed = false;
+}
 
 const longRunningOperationsSlice = createSlice({
   name: "longRunningOperations",
@@ -68,19 +90,39 @@ const longRunningOperationsSlice = createSlice({
     },
     setInFlightCommands: (state, action: PayloadAction<InFlightCommand[]>) => {
       state.inFlight = action.payload;
+      pruneDismissedActivity(state);
+    },
+    setMainBackgroundCount: (state, action: PayloadAction<number>) => {
+      state.mainBackgroundCount = action.payload;
+      pruneDismissedActivity(state);
+    },
+    setQueuedBackgroundCount: (state, action: PayloadAction<number>) => {
+      state.queuedBackgroundCount = action.payload;
+      pruneDismissedActivity(state);
     },
     setQueuedActivity: (state, action: PayloadAction<InFlightCommand[]>) => {
       state.queued = action.payload;
+      pruneDismissedActivity(state);
     },
     removeQueuedActivity: (state, action: PayloadAction<string>) => {
       state.queued = state.queued.filter(
         (command) => command.commandId !== action.payload
       );
+      pruneDismissedActivity(state);
     },
     removeInFlightCommand: (state, action: PayloadAction<string>) => {
       state.inFlight = state.inFlight.filter(
         (command) => command.commandId !== action.payload
       );
+      pruneDismissedActivity(state);
+    },
+    dismissActivity: (state, action: PayloadAction<string[]>) => {
+      for (const commandId of action.payload) {
+        state.dismissedActivity[commandId] = true;
+      }
+    },
+    dismissBackgroundActivity: (state) => {
+      state.isBackgroundActivityDismissed = true;
     },
     setLoadedCounts: (state, action: PayloadAction<Record<string, number>>) => {
       state.loadedCounts = action.payload;
@@ -96,10 +138,14 @@ export const {
   setLongRunningOperationLockWait,
   removeLongRunningOperation,
   setInFlightCommands,
+  setMainBackgroundCount,
+  setQueuedBackgroundCount,
   setQueuedActivity,
   removeQueuedActivity,
   removeInFlightCommand,
   setLoadedCounts,
+  dismissActivity,
+  dismissBackgroundActivity,
 } = longRunningOperationsSlice.actions;
 
 export default longRunningOperationsSlice.reducer;
@@ -230,6 +276,38 @@ export const selectActivityRows = createSelector(
     }
     return rows;
   }
+);
+
+const NO_DISMISSED: Record<string, true> = Object.create(null);
+
+const selectDismissedActivity = (
+  state: Partial<Pick<RootState, "longRunningOperations">>
+) => state.longRunningOperations?.dismissedActivity ?? NO_DISMISSED;
+
+const selectIsBackgroundActivityDismissed = (
+  state: Partial<Pick<RootState, "longRunningOperations">>
+) => state.longRunningOperations?.isBackgroundActivityDismissed ?? false;
+
+const withoutDismissed = (
+  commands: InFlightCommand[],
+  dismissed: Record<string, true>
+) => {
+  const visible = commands.filter((command) => !dismissed[command.commandId]);
+  return visible.length === commands.length ? commands : visible;
+};
+
+export const selectVisibleActivityRows = createSelector(
+  [
+    selectActivityRows,
+    selectDismissedActivity,
+    selectIsBackgroundActivityDismissed,
+  ],
+  (rows, dismissed, isBackgroundDismissed): IActivityRows => ({
+    user: withoutDismissed(rows.user, dismissed),
+    background: isBackgroundDismissed
+      ? NO_IN_FLIGHT
+      : withoutDismissed(rows.background, dismissed),
+  })
 );
 
 const NO_COUNTS: Record<string, number> = {};

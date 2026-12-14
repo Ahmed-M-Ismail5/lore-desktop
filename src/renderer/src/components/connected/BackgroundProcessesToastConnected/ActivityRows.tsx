@@ -1,16 +1,33 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { Button, ProgressIndicator, themeVars } from "@epicgames/eds-react";
-import { useAppSelector } from "@renderer/state/hooks";
 import {
-  selectActivityRows,
+  Button,
+  IconButton,
+  ProgressIndicator,
+  Tooltip,
+  XMarkIcon,
+  themeVars,
+} from "@epicgames/eds-react";
+import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import {
+  dismissActivity,
+  dismissBackgroundActivity,
   selectKnownActivityCommands,
   selectLoadedCount,
+  selectVisibleActivityRows,
 } from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { commandName, phaseLabel } from "@renderer/utils/inFlightCommandNames";
-import { memo, useCallback, useEffect, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import { ElapsedLabel } from "./ElapsedLabel";
@@ -49,20 +66,50 @@ const loadedKeys: Record<string, string> = {
   revisionHistory: "toast.progress.revisions",
 };
 
-const ActivityRow = memo(function ActivityRow({
-  command,
-  phase,
-  startedAt,
-  cancelIds,
-  isBackground,
-  loaded,
-}: {
+export const MAX_USER_ROWS = 3;
+
+interface IActivityRowProps {
   command: string;
   phase: InFlightPhase;
   startedAt: number;
   cancelIds: string;
   isBackground: boolean;
+  count?: number;
   loaded?: number;
+  dismissIds: string;
+  onDismiss: (commandIds: string[]) => void;
+}
+
+const DismissButton = memo(function DismissButton({
+  dismissIds,
+  onDismiss,
+}: {
+  dismissIds: string;
+  onDismiss: (commandIds: string[]) => void;
+}) {
+  const { t } = useTranslation();
+  const handleClick = useCallback(
+    () => onDismiss(JSON.parse(dismissIds) as string[]),
+    [dismissIds, onDismiss]
+  );
+  const label = t("activity.dismiss");
+  return (
+    <Tooltip label={label}>
+      <IconButton
+        aria-label={label}
+        icon={<XMarkIcon size={16} />}
+        iconColor="secondary"
+        variant="ghost"
+        onClick={handleClick}
+      />
+    </Tooltip>
+  );
+});
+
+const CancelButton = memo(function CancelButton({
+  cancelIds,
+}: {
+  cancelIds: string;
 }) {
   const { t } = useTranslation();
   // Background reads are safe to stop: the next refresh starts them again.
@@ -71,8 +118,35 @@ const ActivityRow = memo(function ActivityRow({
       window.api.loreCancel(commandId);
     }
   }, [cancelIds]);
+  if (cancelIds === "[]") return null;
   return (
-    <div css={rowStyle} data-testid="activity-row">
+    <Button variant="ghost" onClick={handleCancel}>
+      {t("activity.cancel")}
+    </Button>
+  );
+});
+
+const userMessageKey = (count: number, loaded: number | undefined) =>
+  count > 1
+    ? "activity.label.userGrouped"
+    : loaded === undefined
+      ? "activity.label.user"
+      : "activity.label.userCounted";
+
+const ActivityRow = memo(function ActivityRow({
+  command,
+  phase,
+  startedAt,
+  cancelIds,
+  isBackground,
+  count = 1,
+  loaded,
+  dismissIds,
+  onDismiss,
+}: IActivityRowProps) {
+  const { t } = useTranslation();
+  return (
+    <div css={rowStyle} data-testid="activity-row" data-activity-row="">
       <div css={labelStyle}>
         <ProgressIndicator
           label={
@@ -81,13 +155,12 @@ const ActivityRow = memo(function ActivityRow({
               messageKey={
                 isBackground
                   ? "activity.label.background"
-                  : loaded === undefined
-                    ? "activity.label.user"
-                    : "activity.label.userCounted"
+                  : userMessageKey(count, loaded)
               }
               params={{
                 name: commandName(t, command),
                 phase: phaseLabel(t, phase),
+                count: String(count),
                 loaded:
                   loaded === undefined
                     ? ""
@@ -97,29 +170,48 @@ const ActivityRow = memo(function ActivityRow({
           }
         />
       </div>
-      {cancelIds !== "[]" ? (
-        <Button variant="ghost" onClick={handleCancel}>
-          {t("activity.cancel")}
-        </Button>
-      ) : null}
+      <CancelButton cancelIds={cancelIds} />
+      <DismissButton dismissIds={dismissIds} onDismiss={onDismiss} />
     </div>
   );
 });
 
-const CountedActivityRow = memo(function CountedActivityRow({
-  commandId,
-  ...rest
+const MoreActivityRow = memo(function MoreActivityRow({
+  count,
+  cancelIds,
+  dismissIds,
+  onDismiss,
 }: {
-  commandId: string;
-  command: string;
-  phase: InFlightPhase;
-  startedAt: number;
+  count: number;
   cancelIds: string;
-  isBackground: boolean;
+  dismissIds: string;
+  onDismiss: (commandIds: string[]) => void;
 }) {
-  const count = useAppSelector((state) => selectLoadedCount(state, commandId));
-  const loaded = Object.hasOwn(loadedKeys, rest.command) ? count : undefined;
-  return <ActivityRow {...rest} loaded={loaded} />;
+  const { t } = useTranslation();
+  return (
+    <div css={rowStyle} data-testid="activity-row" data-activity-row="">
+      <div css={labelStyle}>
+        <ProgressIndicator label={t("activity.more", { count })} />
+      </div>
+      <CancelButton cancelIds={cancelIds} />
+      <DismissButton dismissIds={dismissIds} onDismiss={onDismiss} />
+    </div>
+  );
+});
+
+const UserGroupActivityRow = memo(function UserGroupActivityRow({
+  commandId,
+  count = 1,
+  ...rest
+}: Omit<IActivityRowProps, "loaded"> & { commandId: string }) {
+  const streamed = useAppSelector((state) =>
+    selectLoadedCount(state, commandId)
+  );
+  const loaded =
+    count === 1 && Object.hasOwn(loadedKeys, rest.command)
+      ? streamed
+      : undefined;
+  return <ActivityRow {...rest} count={count} loaded={loaded} />;
 });
 
 const cancelIdsOf = (commands: InFlightCommand[]) =>
@@ -137,10 +229,10 @@ const announced: Record<string, number> = Object.create(null);
 // changes stay silent.
 function useAnnouncement(
   user: InFlightCommand[],
-  background: InFlightCommand[]
+  background: InFlightCommand[],
+  inFlight: InFlightCommand[]
 ): string {
   const { t } = useTranslation();
-  const inFlight = useAppSelector(selectKnownActivityCommands);
   const [message, setMessage] = useState("");
   useEffect(() => {
     const current = [...user, ...background];
@@ -170,11 +262,85 @@ function useAnnouncement(
   return message;
 }
 
+interface IUserGroup {
+  key: string;
+  commands: InFlightCommand[];
+}
+
+const groupUserCommands = (commands: InFlightCommand[]): IUserGroup[] => {
+  const groups: Record<string, IUserGroup> = Object.create(null);
+  const ordered: IUserGroup[] = [];
+  for (const command of commands) {
+    const key = `${command.command}\u0000${command.phase}`;
+    const group = groups[key];
+    if (group) {
+      group.commands.push(command);
+      continue;
+    }
+    groups[key] = { key, commands: [command] };
+    ordered.push(groups[key]);
+  }
+  return ordered;
+};
+
+const idsOf = (commands: InFlightCommand[]) =>
+  JSON.stringify(commands.map((command) => command.commandId));
+
+const ROW_SELECTOR = "[data-activity-row]";
+
+const rowIndexOf = (list: HTMLElement, element: Element | null) => {
+  const row = element?.closest(ROW_SELECTOR);
+  if (!row || !list.contains(row)) return undefined;
+  return Array.from(list.querySelectorAll(ROW_SELECTOR)).indexOf(row);
+};
+
+function useKeepFocusInRows() {
+  const listRef = useRef<HTMLDivElement>(null);
+  const removedRowIndex = useRef<number | undefined>(undefined);
+  const rememberFocusedRow = useCallback(() => {
+    const list = listRef.current;
+    removedRowIndex.current = list
+      ? rowIndexOf(list, document.activeElement)
+      : undefined;
+  }, []);
+  useLayoutEffect(() => {
+    const index = removedRowIndex.current;
+    const list = listRef.current;
+    if (index === undefined || !list) return;
+    removedRowIndex.current = undefined;
+    if (list.contains(document.activeElement)) return;
+    const rows = list.querySelectorAll(ROW_SELECTOR);
+    const row = rows[Math.min(index, rows.length - 1)];
+    const buttons = row?.querySelectorAll<HTMLElement>("button");
+    (buttons?.[buttons.length - 1] ?? list).focus();
+  });
+  return { listRef, rememberFocusedRow };
+}
+
 export const ActivityRows = memo(function ActivityRows() {
-  const { user, background } = useAppSelector(selectActivityRows);
-  const message = useAnnouncement(user, background);
+  const dispatch = useAppDispatch();
+  const { user, background } = useAppSelector(selectVisibleActivityRows);
+  const inFlight = useAppSelector(selectKnownActivityCommands);
+  const message = useAnnouncement(user, background, inFlight);
+  const { listRef, rememberFocusedRow } = useKeepFocusInRows();
+  const dismiss = useCallback(
+    (commandIds: string[]) => {
+      rememberFocusedRow();
+      dispatch(dismissActivity(commandIds));
+    },
+    [dispatch, rememberFocusedRow]
+  );
+  const dismissBackground = useCallback(() => {
+    rememberFocusedRow();
+    dispatch(dismissBackgroundActivity());
+  }, [dispatch, rememberFocusedRow]);
+
+  const groups = useMemo(() => groupUserCommands(user), [user]);
+  const shown = groups.slice(0, MAX_USER_ROWS);
+  const rest = groups.slice(MAX_USER_ROWS).flatMap((group) => group.commands);
+
   return (
-    <div css={listStyle}>
+    <div css={listStyle} ref={listRef} tabIndex={-1}>
       <div
         css={liveRegionStyle}
         role="status"
@@ -183,17 +349,31 @@ export const ActivityRows = memo(function ActivityRows() {
       >
         {message}
       </div>
-      {user.map((command) => (
-        <CountedActivityRow
-          key={command.commandId}
-          commandId={command.commandId}
-          command={command.command}
-          phase={command.phase}
-          startedAt={command.startedAt}
-          cancelIds={cancelIdsOf([command])}
-          isBackground={false}
+      {shown.map(({ key, commands }) => {
+        const [first] = commands;
+        return (
+          <UserGroupActivityRow
+            key={key}
+            commandId={first.commandId}
+            command={first.command}
+            phase={first.phase}
+            startedAt={first.startedAt}
+            cancelIds={cancelIdsOf(commands)}
+            isBackground={false}
+            count={commands.length}
+            dismissIds={idsOf(commands)}
+            onDismiss={dismiss}
+          />
+        );
+      })}
+      {rest.length > 0 ? (
+        <MoreActivityRow
+          count={rest.length}
+          cancelIds={cancelIdsOf(rest)}
+          dismissIds={idsOf(rest)}
+          onDismiss={dismiss}
         />
-      ))}
+      ) : null}
       {background.length > 0 ? (
         <ActivityRow
           command={background[0].command}
@@ -201,6 +381,8 @@ export const ActivityRows = memo(function ActivityRows() {
           startedAt={background[0].startedAt}
           cancelIds={cancelIdsOf(background)}
           isBackground
+          dismissIds="[]"
+          onDismiss={dismissBackground}
         />
       ) : null}
     </div>

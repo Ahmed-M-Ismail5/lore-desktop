@@ -25,6 +25,13 @@ const BACKGROUND_COMMANDS: Record<string, true> = Object.assign(
     repositoryList: true,
     branchList: true,
     revisionHistory: true,
+    authUserInfo: true,
+    authLocalUserInfo: true,
+    branchInfo: true,
+    branchMetadataGet: true,
+    revisionInfo: true,
+    repositoryConfigGet: true,
+    fileDirty: true,
   }
 );
 
@@ -66,6 +73,21 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
   let cancelTimer: (() => void) | undefined;
   let timerDueAt = Infinity;
   let revealed = false;
+  let pushedBackgroundCount = 0;
+
+  const backgroundCount = () => {
+    let count = 0;
+    for (const id of Object.keys(entries)) {
+      if (entries[id].trigger === "background") count += 1;
+    }
+    return count;
+  };
+
+  const push = (summary: InFlightSummary) => {
+    revealed = summary.commands.length > 0;
+    pushedBackgroundCount = summary.backgroundCount;
+    deps.push(summary);
+  };
 
   const holdersOf = (self: Entry): InFlightLockHolder[] | undefined => {
     if (!self.repositoryPath) return undefined;
@@ -109,7 +131,7 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
       });
     }
     commands.sort((a, b) => a.startedAt - b.startedAt);
-    return { commands };
+    return { commands, backgroundCount: backgroundCount() };
   };
 
   const scheduleEvaluate = (delay: number) => {
@@ -125,15 +147,11 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
     const now = deps.now();
     const summary = summarize(now);
     if (summary.commands.length > 0) {
-      revealed = true;
-      deps.push(summary);
+      push(summary);
       scheduleEvaluate(IN_FLIGHT_PUSH_INTERVAL_MS);
       return;
     }
-    if (revealed) {
-      revealed = false;
-      deps.push(summary);
-    }
+    if (revealed) push(summary);
     let oldest = now;
     for (const id of ids) oldest = Math.min(oldest, entries[id].startedAt);
     scheduleEvaluate(Math.max(1, IN_FLIGHT_REVEAL_MS - (now - oldest)));
@@ -185,13 +203,17 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
     end(commandId: string): void {
       if (!entries[commandId]) return;
       delete entries[commandId];
-      if (Object.keys(entries).length > 0) return;
+      const isBackgroundDrained =
+        pushedBackgroundCount > 0 && backgroundCount() === 0;
+      if (Object.keys(entries).length > 0) {
+        if (isBackgroundDrained) push(summarize(deps.now()));
+        return;
+      }
       cancelTimer?.();
       cancelTimer = undefined;
       timerDueAt = Infinity;
-      if (revealed) {
-        revealed = false;
-        deps.push({ commands: [] });
+      if (revealed || isBackgroundDrained) {
+        push({ commands: [], backgroundCount: 0 });
       }
     },
   };

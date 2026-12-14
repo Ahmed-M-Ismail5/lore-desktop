@@ -127,7 +127,7 @@ describe("createInFlightCommands", () => {
     tracker.begin("a", info());
     advance(3500);
     tracker.end("a");
-    expect(pushes.at(-1)).toEqual({ commands: [] });
+    expect(pushes.at(-1)).toEqual({ commands: [], backgroundCount: 0 });
     const count = pushes.length;
     advance(10_000);
     expect(pushes).toHaveLength(count);
@@ -240,6 +240,45 @@ describe("createInFlightCommands", () => {
     expect(pushes.at(-1)?.commands[0].command).toBe("branchSwitch");
   });
 
+  it("counts background commands under the reveal threshold", () => {
+    const { tracker, advance, pushes } = setup();
+    tracker.begin("a", info());
+    advance(3000);
+    tracker.begin("b", info());
+    tracker.begin("c", info({ command: "branchSwitch", trigger: "user" }));
+    advance(1000);
+    expect(pushes.at(-1)?.commands.map((c) => c.commandId)).toEqual(["a"]);
+    expect(pushes.at(-1)?.backgroundCount).toBe(2);
+  });
+
+  it("keeps the background count up while an overlapping command is under the threshold", () => {
+    const { tracker, advance, pushes } = setup();
+    tracker.begin("a", info());
+    advance(3000);
+    tracker.begin("b", info());
+    advance(500);
+    tracker.end("a");
+    advance(500);
+    expect(pushes.at(-1)).toEqual({ commands: [], backgroundCount: 1 });
+  });
+
+  it("pushes the background drain even when nothing was revealed", () => {
+    const { tracker, advance, pushes } = setup();
+    tracker.begin("a", info());
+    advance(3000);
+    tracker.begin("b", info());
+    tracker.begin("c", info({ command: "branchSwitch", trigger: "user" }));
+    advance(500);
+    tracker.end("a");
+    advance(500);
+    const before = pushes.length;
+    tracker.end("b");
+    expect(pushes).toHaveLength(before + 1);
+    expect(pushes.at(-1)).toEqual({ commands: [], backgroundCount: 0 });
+    tracker.end("c");
+    expect(pushes).toHaveLength(before + 1);
+  });
+
   it("ignores phases and ends for unknown commands", () => {
     const { tracker, pushes } = setup();
     tracker.setPhase("ghost", "waitingForLock");
@@ -259,5 +298,22 @@ describe("defaultTrigger", () => {
     expect(defaultTrigger("branchSwitch", undefined)).toBe("user");
     expect(defaultTrigger("branchSwitch", "bogus")).toBe("user");
     expect(defaultTrigger("toString", undefined)).toBe("user");
+  });
+
+  it("treats the app's display lookups as background", () => {
+    for (const command of [
+      "authUserInfo",
+      "authLocalUserInfo",
+      "branchInfo",
+      "branchMetadataGet",
+      "revisionInfo",
+    ]) {
+      expect(defaultTrigger(command, undefined)).toBe("background");
+    }
+  });
+
+  it("treats the repository config read and watcher dirty marks as background", () => {
+    expect(defaultTrigger("repositoryConfigGet", undefined)).toBe("background");
+    expect(defaultTrigger("fileDirty", undefined)).toBe("background");
   });
 });

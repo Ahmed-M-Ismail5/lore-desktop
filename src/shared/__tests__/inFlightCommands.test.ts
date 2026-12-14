@@ -23,14 +23,23 @@ describe("parseInFlightSummary", () => {
       startedAt: 1,
     };
     expect(
-      parseInFlightSummary({ commands: [{ ...valid, lockHolders: [holder] }] })
-    ).toEqual({ commands: [{ ...valid, lockHolders: [holder] }] });
+      parseInFlightSummary({
+        commands: [{ ...valid, lockHolders: [holder] }],
+        backgroundCount: 2,
+      })
+    ).toEqual({
+      commands: [{ ...valid, lockHolders: [holder] }],
+      backgroundCount: 2,
+    });
   });
 
   it.each([null, undefined, "x", 5, [], {}, { commands: "x" }])(
     "yields an empty summary for %j",
     (raw) => {
-      expect(parseInFlightSummary(raw)).toEqual({ commands: [] });
+      expect(parseInFlightSummary(raw)).toEqual({
+        commands: [],
+        backgroundCount: 0,
+      });
     }
   );
 
@@ -52,6 +61,15 @@ describe("parseInFlightSummary", () => {
   it("does not accept inherited phase names", () => {
     expect(
       parseInFlightSummary({ commands: [{ ...valid, phase: "toString" }] })
-    ).toEqual({ commands: [] });
+    ).toEqual({ commands: [], backgroundCount: 0 });
   });
+
+  it.each([-1, 1.5, Infinity, "3", undefined])(
+    "reads a background count of %j as zero",
+    (backgroundCount) => {
+      expect(
+        parseInFlightSummary({ commands: [], backgroundCount }).backgroundCount
+      ).toBe(0);
+    }
+  );
 });

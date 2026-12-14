@@ -361,6 +361,14 @@ describe("longRunningOperationsMiddleware", () => {
     expect(store.getState().longRunningOperations.inFlight).toEqual([]);
   });
 
+  it("stores main's count of running background commands", () => {
+    const store = makeStore();
+    pushInFlight({ commands: [], backgroundCount: 2 });
+    expect(store.getState().longRunningOperations.mainBackgroundCount).toBe(2);
+    pushInFlight({ commands: [], backgroundCount: 0 });
+    expect(store.getState().longRunningOperations.mainBackgroundCount).toBe(0);
+  });
+
   it("drops an in-flight row when its invoke ends, before the next push", () => {
     const store = makeStore();
     const base = {
@@ -435,6 +443,28 @@ describe("longRunningOperationsMiddleware", () => {
       await call;
       await flush();
       expect(selectActivityRows(store.getState()).background).toEqual([]);
+    });
+
+    it("counts queued background calls before they reach the reveal threshold", async () => {
+      const store = makeStore();
+      const scope = "/queue-repo-5";
+      const busy = queueBehindBusy(scope);
+      const call = enqueueLoreCall("q5", () => Promise.resolve("ok"), {
+        scope,
+        activity: activity("queued-5"),
+      });
+      await flush();
+      expect(store.getState().longRunningOperations.queued).toEqual([]);
+      expect(store.getState().longRunningOperations.queuedBackgroundCount).toBe(
+        1
+      );
+
+      await busy.release();
+      await call;
+      await flush();
+      expect(store.getState().longRunningOperations.queuedBackgroundCount).toBe(
+        0
+      );
     });
 
     it("lets main's entry replace the queue row for the same command", async () => {

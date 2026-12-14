@@ -111,6 +111,30 @@ describe("filterViewEmptiedDeletedDirectories", () => {
   });
 });
 
+describe("filterViewEmptiedDeletedDirectories with staged entries", () => {
+  it("keeps view-emptied deleted directories that are already staged", () => {
+    const stagedDelete = makeStatus(
+      "ExcludedTop",
+      LoreFileAction.DELETE,
+      LoreNodeType.DIRECTORY,
+      true
+    );
+    const unstagedDelete = makeStatus(
+      "Assets/Excluded",
+      LoreFileAction.DELETE,
+      LoreNodeType.DIRECTORY
+    );
+
+    const filtered = filterViewEmptiedDeletedDirectories(
+      [stagedDelete, unstagedDelete],
+      ["/ExcludedTop", "/Assets/Excluded"],
+      []
+    );
+
+    expect(filtered).toEqual([stagedDelete]);
+  });
+});
+
 describe("findStagedTopLevelDeletedFolders", () => {
   it("returns staged top-level deleted directories and ignores nested folders or files", () => {
     const files = [

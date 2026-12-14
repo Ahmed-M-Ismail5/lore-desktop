@@ -9,11 +9,14 @@ import {
   createAbortError,
 } from "@renderer/utils/awaitLoreInvoke";
 import { classifyFilterExcludeEvent } from "@renderer/utils/classifyFilterExcludeEvent";
+import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { enqueueLoreCall } from "@renderer/utils/loreQueue";
 import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
+import { collectTopLevelScanPaths } from "@renderer/utils/scanScope";
 import log from "electron-log/renderer";
 
 import type { SliceRepository } from "../slices/repositoriesSlice";
+import type { RootState } from "../store";
 import type { LoreRepositoryStatusArgs } from "@lore-vcs/sdk/types/args";
 import type {
   LoreRepositoryStatusFileEvent,
@@ -68,13 +71,26 @@ export interface LoreRepositoryScanResult {
   folderRelativePath?: string;
   folderRelativePaths?: string[];
   remainingFolderRelativePaths?: string[];
+  topLevelRelativePaths?: string[];
 }
+
+const currentTopLevelScanPaths = (
+  state: RootState,
+  repositoryPath: string
+): string[] | undefined => {
+  const revisionLocal =
+    state.repositories.list[hashRepositoryPath(repositoryPath)]?.statusRevision
+      ?.revisionLocal;
+  const nodes = revisionLocal ? state.filesTree.list[revisionLocal] : undefined;
+  return nodes ? collectTopLevelScanPaths(nodes) : undefined;
+};
 
 // On-demand FS scan; loreLoadRepository no longer scans on load. Runs in its own
 // killable worker, so loreCancel actually stops the native traversal.
 export const loreRepositoryScan = createAsyncThunk<
   LoreRepositoryScanResult,
-  LoreRepositoryScanRequest
+  LoreRepositoryScanRequest,
+  { state: RootState }
 >(
   "lore/repositoryScan",
   async (
@@ -89,7 +105,7 @@ export const loreRepositoryScan = createAsyncThunk<
       remainingFolderRelativePaths,
       operation: operationRef,
     },
-    { signal, requestId }
+    { signal, requestId, getState }
   ) => {
     const operation = fromOperationRef(operationRef);
     logScanStart(requestId, reason);
@@ -178,6 +194,9 @@ export const loreRepositoryScan = createAsyncThunk<
           }
         );
 
+      const topLevelRelativePaths = scopeAbsolutePaths
+        ? currentTopLevelScanPaths(getState(), repositoryPath)
+        : undefined;
       return {
         repositoryPath,
         repositoryId,
@@ -189,6 +208,7 @@ export const loreRepositoryScan = createAsyncThunk<
         ...(remainingFolderRelativePaths !== undefined
           ? { remainingFolderRelativePaths }
           : {}),
+        ...(topLevelRelativePaths ? { topLevelRelativePaths } : {}),
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Scan failed";

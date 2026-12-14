@@ -6,6 +6,12 @@ import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { commonFolder } from "@renderer/utils/commonFolder";
 import { createIsInScope } from "@renderer/utils/createIsInScope";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import {
+  addCoveredScanPaths,
+  reconcileRemainingScanPaths,
+  uncoverScanPath,
+} from "@renderer/utils/scanCoverage";
+import { scanScopeKey } from "@renderer/utils/scanScope";
 import { isWouldBlockError } from "@renderer/utils/wouldBlockError";
 import { isUefnUnsupportedError } from "@shared/loreErrors";
 import { isDraft, original } from "immer";
@@ -90,11 +96,13 @@ export interface SliceRepository {
     folderRelativePath: string;
     remainingPaths?: string[];
   };
+  scanCoveredPaths?: string[];
   // In-flight scan's commandId, so any mount of the banner can stop a scan it
   // didn't start (a local ref dies on remount). Cleared when the scan settles.
   scanCommandId?: string;
   // When the in-flight scan started (ms epoch); session-only, drives elapsed/ETA.
   scanStartedAt?: number;
+  scanEstimatedDurationMs?: number;
   // Set when a branch switch starts under a running scan, so a cancelled scan
   // is reported as unscanned changes rather than as a user Stop.
   scanInterruptedBySwitch?: boolean;
@@ -111,8 +119,9 @@ export interface SliceRepository {
   // Last successful full-repo scan (ms epoch). Folder scans don't update it —
   // they don't refresh the rest of the tree.
   lastScannedAt?: number;
-  // Duration (ms) of the last completed scan; persisted to estimate ETA.
+  // Duration (ms) of the last completed full scan; persisted to estimate ETA.
   lastScanDurationMs?: number;
+  lastFolderScanDuration?: { scopeKey: string; durationMs: number };
   // Tracked-tree file count from loreRepositoryCount; persisted so the count
   // runs once per repo. Undefined means "not yet counted".
   fileCount?: number;
@@ -452,6 +461,10 @@ const repositoriesSlice = createSlice({
       if (!repo) return;
       const { folderPath, folderRelativePath } = action.payload;
       const previous = repo.unscannedChanges;
+      repo.scanCoveredPaths = uncoverScanPath(
+        repo.scanCoveredPaths,
+        folderRelativePath
+      );
       const mergedFolderRelativePath = previous
         ? commonFolder(previous.folderRelativePath, folderRelativePath)
         : folderRelativePath;
@@ -639,12 +652,17 @@ const repositoriesSlice = createSlice({
           fileCount: action.payload.fileCount ?? previous?.fileCount,
           lastScannedAt: carriedLastScannedAt,
           lastScanDurationMs: previous?.lastScanDurationMs,
+          lastFolderScanDuration: previous?.lastFolderScanDuration,
           scanState: carriedScanState,
           scanCommandId: previous?.scanCommandId,
           scanStartedAt: scanInFlight ? previous.scanStartedAt : undefined,
+          scanEstimatedDurationMs: scanInFlight
+            ? previous.scanEstimatedDurationMs
+            : undefined,
           scanInterruptedBySwitch: previous?.scanInterruptedBySwitch,
           scanScopePath: scanInFlight ? previous.scanScopePath : undefined,
           unscannedChanges: previous?.unscannedChanges,
+          scanCoveredPaths: previous?.scanCoveredPaths,
           // Carried the same way scanCommandId is: an unrelated load settling
           // mid-reconciliation (e.g. a manual stage/commit refresh for this
           // repo) must not wipe this out from under the still-running
@@ -769,9 +787,14 @@ const repositoriesSlice = createSlice({
         repo.scanState = "scanning-folder";
         repo.scanScopePath =
           scopePaths.length === 1 ? scopePaths[0] : undefined;
+        repo.scanEstimatedDurationMs =
+          repo.lastFolderScanDuration?.scopeKey === scanScopeKey(scopePaths)
+            ? repo.lastFolderScanDuration.durationMs
+            : undefined;
       } else {
         repo.scanState = "scanning";
         repo.scanScopePath = undefined;
+        repo.scanEstimatedDurationMs = repo.lastScanDurationMs;
       }
     });
     builder.addMatcher(loreRepositoryScan.fulfilled.match, (state, action) => {
@@ -783,23 +806,71 @@ const repositoriesSlice = createSlice({
       // overwrite its results, or flip scanState while it's still running.
       if (repo.scanCommandId !== action.meta.requestId) return;
       const finishedAt = Date.now();
-      if (typeof repo.scanStartedAt === "number") {
-        repo.lastScanDurationMs = Math.max(0, finishedAt - repo.scanStartedAt);
-      }
-      repo.scanCommandId = undefined;
-      repo.scanStartedAt = undefined;
-      repo.scanInterruptedBySwitch = undefined;
-      const base = baseOf(repo);
       const scopePaths = action.payload.folderRelativePaths?.length
         ? action.payload.folderRelativePaths
         : action.payload.folderRelativePath
           ? [action.payload.folderRelativePath]
           : [];
+      if (typeof repo.scanStartedAt === "number") {
+        const durationMs = Math.max(0, finishedAt - repo.scanStartedAt);
+        if (scopePaths.length > 0) {
+          repo.lastFolderScanDuration = {
+            scopeKey: scanScopeKey(scopePaths),
+            durationMs,
+          };
+        } else {
+          repo.lastScanDurationMs = durationMs;
+        }
+      }
+      repo.scanCommandId = undefined;
+      repo.scanStartedAt = undefined;
+      repo.scanEstimatedDurationMs = undefined;
+      repo.scanInterruptedBySwitch = undefined;
+      const base = baseOf(repo);
+      const settleCoverage = (
+        remainingPaths: string[] | undefined,
+        isInScope: (path: string) => boolean
+      ) => {
+        if (remainingPaths === undefined) {
+          repo.scanState = repo.lastScannedAt ? "scanned" : "unscanned";
+          if (
+            repo.unscannedChanges &&
+            isInScope(repo.unscannedChanges.folderRelativePath)
+          ) {
+            repo.unscannedChanges = undefined;
+          }
+          return;
+        }
+        const coveredPaths = addCoveredScanPaths(
+          action.meta.arg.reason === "user"
+            ? []
+            : (repo.scanCoveredPaths ?? []),
+          scopePaths
+        );
+        const owedPaths = reconcileRemainingScanPaths(
+          remainingPaths,
+          action.payload.topLevelRelativePaths ?? [],
+          coveredPaths
+        );
+        if (owedPaths.length > 0) {
+          repo.unscannedChanges = {
+            folderPath: repo.repositoryPath,
+            folderRelativePath: "",
+            remainingPaths: owedPaths,
+          };
+          repo.scanCoveredPaths = coveredPaths;
+          repo.scanState = repo.lastScannedAt ? "scanned" : "unscanned";
+          return;
+        }
+        repo.unscannedChanges = undefined;
+        repo.scanCoveredPaths = undefined;
+        repo.scanState = "scanned";
+        repo.lastScannedAt = finishedAt;
+      };
       if (scopePaths.length > 0) {
         // Folder scope: SDK only emits events for files under the scope.
         // Drop existing in-scope entries (clean files won't be re-reported),
-        // keep the rest, append the new payload. Multi-folder user scans on
-        // large repos also mark the session scanned so commit unlocks.
+        // keep the rest, append the new payload.
         const isInScope = createIsInScope(scopePaths);
         const mergedStatusFiles = mergeScopedStatusFiles(
           base.statusFiles,
@@ -834,26 +905,12 @@ const repositoriesSlice = createSlice({
           action.payload.remainingFolderRelativePaths ??
           action.meta.arg.remainingFolderRelativePaths;
         if (isUserBannerScan) {
-          repo.scanState = "scanned";
-          repo.lastScannedAt = finishedAt;
-          if (remainingFromScan && remainingFromScan.length > 0) {
-            repo.unscannedChanges = {
-              folderPath: repo.repositoryPath,
-              folderRelativePath: "",
-              remainingPaths: remainingFromScan,
-            };
-          } else {
-            repo.unscannedChanges = undefined;
-          }
+          settleCoverage(remainingFromScan, isInScope);
         } else {
           repo.scanState = repo.lastScannedAt ? "scanned" : "unscanned";
           if (repo.unscannedChanges) {
             if (isInScope(repo.unscannedChanges.folderRelativePath)) {
-              repo.unscannedChanges = undefined;
-              if (!repo.lastScannedAt) {
-                repo.scanState = "scanned";
-                repo.lastScannedAt = finishedAt;
-              }
+              settleCoverage(remainingFromScan, isInScope);
             } else if (repo.unscannedChanges.folderRelativePath === "") {
               const nextRemaining = repo.unscannedChanges.remainingPaths
                 ? repo.unscannedChanges.remainingPaths.filter(
@@ -861,21 +918,7 @@ const repositoriesSlice = createSlice({
                   )
                 : remainingFromScan;
               if (nextRemaining !== undefined) {
-                if (nextRemaining.length > 0) {
-                  repo.unscannedChanges = {
-                    folderPath: repo.repositoryPath,
-                    folderRelativePath: "",
-                    remainingPaths: nextRemaining,
-                  };
-                  if (!repo.lastScannedAt) {
-                    repo.scanState = "scanned";
-                    repo.lastScannedAt = finishedAt;
-                  }
-                } else {
-                  repo.unscannedChanges = undefined;
-                  repo.scanState = "scanned";
-                  repo.lastScannedAt = finishedAt;
-                }
+                settleCoverage(nextRemaining, isInScope);
               }
             }
           }
@@ -901,6 +944,7 @@ const repositoriesSlice = createSlice({
         repo.scanScopePath = undefined;
         repo.lastScannedAt = finishedAt;
         repo.unscannedChanges = undefined;
+        repo.scanCoveredPaths = undefined;
       }
     });
     builder.addMatcher(loreRepositoryScan.rejected.match, (state, action) => {
@@ -914,6 +958,7 @@ const repositoriesSlice = createSlice({
       const interruptedBySwitch = repo.scanInterruptedBySwitch;
       repo.scanCommandId = undefined;
       repo.scanStartedAt = undefined;
+      repo.scanEstimatedDurationMs = undefined;
       repo.scanInterruptedBySwitch = undefined;
       repo.scanScopePath = undefined;
       if (interruptedBySwitch) {
@@ -923,6 +968,10 @@ const repositoriesSlice = createSlice({
           folderRelativePath: folderRelativePath ?? "",
         };
         const previous = repo.unscannedChanges;
+        repo.scanCoveredPaths = uncoverScanPath(
+          repo.scanCoveredPaths,
+          scope.folderRelativePath
+        );
         const mergedFolderRelativePath = previous
           ? commonFolder(previous.folderRelativePath, scope.folderRelativePath)
           : scope.folderRelativePath;

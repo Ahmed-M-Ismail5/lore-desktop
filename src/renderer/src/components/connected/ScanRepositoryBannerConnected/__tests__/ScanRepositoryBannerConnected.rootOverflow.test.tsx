@@ -4,13 +4,21 @@
 import { configureStore } from "@reduxjs/toolkit";
 import { currentRepositoryIsScannedSelector } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import alertBannersReducer from "@renderer/state/slices/alertBannersSlice";
-import filesTreeReducer from "@renderer/state/slices/filesTreeSlice";
+import filesTreeReducer, {
+  setDirectoryListings,
+} from "@renderer/state/slices/filesTreeSlice";
 import repositoriesReducer, {
   initialState as repositoriesInitialState,
   type SliceRepository,
 } from "@renderer/state/slices/repositoriesSlice";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -185,10 +193,10 @@ describe("ScanRepositoryBannerConnected root-overflow flow", () => {
     });
 
     expect(store.getState().repositories.list[REPO_KEY]?.scanState).toBe(
-      "scanned"
+      "unscanned"
     );
     expect(currentRepositoryIsScannedSelector(store.getState() as never)).toBe(
-      true
+      false
     );
     expect(
       screen.getByText("filesTree.scanBanner.remainingChangesDetected")
@@ -209,6 +217,228 @@ describe("ScanRepositoryBannerConnected root-overflow flow", () => {
     expect(awaitLoreInvokeMock.mock.calls[1][0].args.loreLibArgs.paths).toEqual(
       ["/repo/Source", "/repo/Tools"]
     );
+    expect(currentRepositoryIsScannedSelector(store.getState() as never)).toBe(
+      true
+    );
     expect(screen.getByText("filesTree.scanBanner.upToDate")).toBeTruthy();
+  });
+
+  it("keeps commits locked after Scan now on a never-scanned repository until the remaining top-level folders are scanned", async () => {
+    const store = createTestStore(
+      [
+        {
+          name: "Config",
+          relativePath: "Config",
+          fullPath: "/repo/Config",
+          type: "directory",
+        },
+        {
+          name: "Content",
+          relativePath: "Content",
+          fullPath: "/repo/Content",
+          type: "directory",
+          children: [],
+        },
+        {
+          name: "Source",
+          relativePath: "Source",
+          fullPath: "/repo/Source",
+          type: "directory",
+        },
+      ],
+      { unscannedChanges: undefined }
+    );
+
+    render(
+      <Provider store={store}>
+        <ScanRepositoryBannerConnected />
+      </Provider>
+    );
+
+    expect(screen.getByText("filesTree.scanBanner.message")).toBeTruthy();
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    await waitFor(() => {
+      expect(
+        store.getState().repositories.list[REPO_KEY]?.unscannedChanges
+      ).toEqual({
+        folderPath: REPO_PATH,
+        folderRelativePath: "",
+        remainingPaths: ["Config", "Source"],
+      });
+    });
+
+    const afterFirst = store.getState().repositories.list[REPO_KEY];
+    expect(afterFirst?.scanState).toBe("unscanned");
+    expect(afterFirst?.lastScannedAt).toBeUndefined();
+    expect(currentRepositoryIsScannedSelector(store.getState() as never)).toBe(
+      false
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanRemaining"));
+
+    await waitFor(() => {
+      expect(
+        currentRepositoryIsScannedSelector(store.getState() as never)
+      ).toBe(true);
+    });
+
+    const afterRemaining = store.getState().repositories.list[REPO_KEY];
+    expect(afterRemaining?.unscannedChanges).toBeUndefined();
+    expect(afterRemaining?.lastScannedAt).toEqual(expect.any(Number));
+    expect(awaitLoreInvokeMock.mock.calls[0][0].args.loreLibArgs.paths).toEqual(
+      ["/repo/Content"]
+    );
+    expect(awaitLoreInvokeMock.mock.calls[1][0].args.loreLibArgs.paths).toEqual(
+      ["/repo/Config", "/repo/Source"]
+    );
+  });
+
+  it("scans a top-level folder added after the partial scan before marking the repository scanned", async () => {
+    const content: FsNode = {
+      name: "Content",
+      relativePath: "Content",
+      fullPath: "/repo/Content",
+      type: "directory",
+      children: [],
+    };
+    const source: FsNode = {
+      name: "Source",
+      relativePath: "Source",
+      fullPath: "/repo/Source",
+      type: "directory",
+    };
+    const tools: FsNode = {
+      name: "Tools",
+      relativePath: "Tools",
+      fullPath: "/repo/Tools",
+      type: "directory",
+    };
+    const store = createTestStore([content, source], {
+      unscannedChanges: undefined,
+    });
+
+    render(
+      <Provider store={store}>
+        <ScanRepositoryBannerConnected />
+      </Provider>
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    await waitFor(() => {
+      expect(
+        store.getState().repositories.list[REPO_KEY]?.unscannedChanges
+          ?.remainingPaths
+      ).toEqual(["Source"]);
+    });
+
+    act(() => {
+      store.dispatch(
+        setDirectoryListings({
+          hashId: REVISION,
+          listings: [{ path: "/", nodes: [content, source, tools] }],
+        })
+      );
+    });
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanRemaining"));
+
+    await waitFor(() => {
+      expect(
+        currentRepositoryIsScannedSelector(store.getState() as never)
+      ).toBe(true);
+    });
+
+    const scannedPaths = awaitLoreInvokeMock.mock.calls.map(
+      (call) => call[0].args.loreLibArgs.paths
+    );
+    expect(scannedPaths).toEqual([
+      ["/repo/Content"],
+      ["/repo/Source", "/repo/Tools"],
+    ]);
+    expect(
+      store.getState().repositories.list[REPO_KEY]?.scanCoveredPaths
+    ).toBeUndefined();
+  });
+
+  it("does not mark the repository scanned when a top-level folder appears while Scan remaining runs", async () => {
+    const content: FsNode = {
+      name: "Content",
+      relativePath: "Content",
+      fullPath: "/repo/Content",
+      type: "directory",
+      children: [],
+    };
+    const source: FsNode = {
+      name: "Source",
+      relativePath: "Source",
+      fullPath: "/repo/Source",
+      type: "directory",
+    };
+    const tools: FsNode = {
+      name: "Tools",
+      relativePath: "Tools",
+      fullPath: "/repo/Tools",
+      type: "directory",
+    };
+    const store = createTestStore([content, source], {
+      unscannedChanges: undefined,
+    });
+
+    render(
+      <Provider store={store}>
+        <ScanRepositoryBannerConnected />
+      </Provider>
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    await waitFor(() => {
+      expect(
+        store.getState().repositories.list[REPO_KEY]?.unscannedChanges
+          ?.remainingPaths
+      ).toEqual(["Source"]);
+    });
+
+    awaitLoreInvokeMock.mockImplementationOnce(async () => {
+      store.dispatch(
+        setDirectoryListings({
+          hashId: REVISION,
+          listings: [{ path: "/", nodes: [content, source, tools] }],
+        })
+      );
+      return { status: 0 };
+    });
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanRemaining"));
+
+    await waitFor(() => {
+      expect(
+        store.getState().repositories.list[REPO_KEY]?.unscannedChanges
+          ?.remainingPaths
+      ).toEqual(["Tools"]);
+    });
+
+    expect(currentRepositoryIsScannedSelector(store.getState() as never)).toBe(
+      false
+    );
+    expect(
+      store.getState().repositories.list[REPO_KEY]?.lastScannedAt
+    ).toBeUndefined();
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanRemaining"));
+
+    await waitFor(() => {
+      expect(
+        currentRepositoryIsScannedSelector(store.getState() as never)
+      ).toBe(true);
+    });
+
+    expect(
+      awaitLoreInvokeMock.mock.calls.map(
+        (call) => call[0].args.loreLibArgs.paths
+      )
+    ).toEqual([["/repo/Content"], ["/repo/Source"], ["/repo/Tools"]]);
   });
 });

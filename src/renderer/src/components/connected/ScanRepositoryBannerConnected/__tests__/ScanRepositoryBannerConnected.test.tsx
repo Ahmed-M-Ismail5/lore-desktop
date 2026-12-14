@@ -23,9 +23,12 @@ vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => {
     currentRepositoryFileCountSelector: tag("fileCount"),
     currentRepositoryFilesTreeNodesSelector: tag("filesTreeNodes"),
     currentRepositoryIsBigRepoSelector: tag("isBigRepo"),
-    currentRepositoryLastScanDurationMsSelector: tag("lastScanDurationMs"),
     currentRepositoryLastScannedAtSelector: tag("lastScannedAt"),
+    currentRepositoryRemainingScanPathsSelector: tag("remainingScanPaths"),
     currentRepositoryScanCommandIdSelector: tag("scanCommandId"),
+    currentRepositoryScanEstimatedDurationMsSelector: tag(
+      "scanEstimatedDurationMs"
+    ),
     currentRepositoryScanScopePathSelector: tag("scanScopePath"),
     currentRepositoryScanStartedAtSelector: tag("scanStartedAt"),
     currentRepositoryScanStateSelector: tag("scanState"),
@@ -70,7 +73,7 @@ function setState(over: Record<string, unknown>) {
       scanState: "scanning",
       scanCommandId: "cmd-1",
       scanStartedAt: undefined,
-      lastScanDurationMs: undefined,
+      scanEstimatedDurationMs: undefined,
       lastScannedAt: undefined,
       scanScopePath: undefined,
     },
@@ -235,6 +238,7 @@ describe("ScanRepositoryBannerConnected — large-repo scoping, progress/ETA, an
         repositoryId: "repo-1",
         folderPath: "/repo/Engine",
         folderRelativePath: "Engine",
+        remainingFolderRelativePaths: [],
         showProgress: true,
       },
     });
@@ -267,7 +271,7 @@ describe("ScanRepositoryBannerConnected — large-repo scoping, progress/ETA, an
         scanScopePath: "Content/Maps",
         scanCommandId: "cmd-folder-9",
         scanStartedAt: NOW - 10_000,
-        lastScanDurationMs: 40_000,
+        scanEstimatedDurationMs: 40_000,
       });
       render(<ScanRepositoryBannerConnected />);
 

@@ -134,6 +134,7 @@ const stripRepository = memoisePerEntry((repo: SliceRepository) => {
     activeViewRules: _avr,
     scanCommandId: _sc,
     scanStartedAt: _ss,
+    scanEstimatedDurationMs: _sed,
     currentUserRequestId: _cur,
     ...coreRepo
   } = repo;

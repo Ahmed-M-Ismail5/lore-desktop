@@ -67,6 +67,9 @@ export const collectRemainingScanPaths = (
   return topLevel.filter((path) => !covered.has(path));
 };
 
+export const scanScopeKey = (paths: readonly string[]): string =>
+  JSON.stringify([...paths].sort());
+
 // Compact human-readable duration for scan elapsed / ETA labels (e.g. "45s",
 // "2m 10s", "1h 5m").
 export const formatScanDuration = (ms: number): string => {

@@ -3,6 +3,8 @@
 
 import { createSelector } from "@reduxjs/toolkit";
 import { viewRulesExcludeAnything } from "@renderer/utils/repositoryViewRules";
+import { reconcileRemainingScanPaths } from "@renderer/utils/scanCoverage";
+import { collectTopLevelScanPaths } from "@renderer/utils/scanScope";
 import { STABLE_EMPTY_ARRAY } from "@renderer/utils/stableReferences";
 import { filterViewEmptiedDeletedDirectories } from "@renderer/utils/viewEmptiedDirectories";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
@@ -246,10 +248,9 @@ export const currentRepositoryScanStartedAtSelector = createSelector(
   (repository) => repository?.scanStartedAt
 );
 
-// Duration (ms) of the last completed scan; drives ETA on subsequent scans.
-export const currentRepositoryLastScanDurationMsSelector = createSelector(
+export const currentRepositoryScanEstimatedDurationMsSelector = createSelector(
   [lastLoadedRepositorySelector],
-  (repository) => repository?.lastScanDurationMs
+  (repository) => repository?.scanEstimatedDurationMs
 );
 
 // Repo-relative folder being scanned while scanState === "scanning-folder".
@@ -272,6 +273,22 @@ export const currentRepositoryFilesTreeNodesSelector = createSelector(
 export const currentRepositoryUnscannedChangesSelector = createSelector(
   [lastLoadedRepositorySelector],
   (repository) => repository?.unscannedChanges
+);
+
+export const currentRepositoryRemainingScanPathsSelector = createSelector(
+  [
+    currentRepositoryUnscannedChangesSelector,
+    (state: RootState) => lastLoadedRepositorySelector(state)?.scanCoveredPaths,
+    currentRepositoryFilesTreeNodesSelector,
+  ],
+  (unscannedChanges, coveredPaths, nodes) =>
+    unscannedChanges?.remainingPaths
+      ? reconcileRemainingScanPaths(
+          unscannedChanges.remainingPaths,
+          collectTopLevelScanPaths(nodes),
+          coveredPaths ?? []
+        )
+      : undefined
 );
 
 // Durable "this repo has been scanned" signal; survives app restart.

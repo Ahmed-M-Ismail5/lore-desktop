@@ -48,7 +48,7 @@ export function createIsViewEmptiedDeletedDirectory(
   };
 }
 
-// Filters out view-emptied deleted directories from statusFiles, preserving
+// Filters out unstaged view-emptied deleted directories from statusFiles, preserving
 // the input array reference when nothing is filtered so memoized selectors
 // downstream keep their identity.
 export function filterViewEmptiedDeletedDirectories(
@@ -64,7 +64,7 @@ export function filterViewEmptiedDeletedDirectories(
   let filtered: LoreRepositoryStatusFileEventData[] | null = null;
   for (let i = 0; i < statusFiles.length; i++) {
     const file = statusFiles[i];
-    if (isViewEmptied(file)) {
+    if (!file.flagStaged && isViewEmptied(file)) {
       if (filtered === null) filtered = statusFiles.slice(0, i);
     } else if (filtered !== null) {
       filtered.push(file);

@@ -57,14 +57,16 @@ describe("selectPersistableState", () => {
     expect(repo).not.toHaveProperty("scanCommandId");
   });
 
-  it("still persists the durable scan fields and strips scanStartedAt", () => {
+  it("still persists the durable scan fields and strips scanStartedAt and scanEstimatedDurationMs", () => {
     const persisted = selectPersistableState(
       stateWithRepo({
         repositoryPath: "/repo",
         scanState: "scanned",
         lastScannedAt: 1_700_000_000_000,
         lastScanDurationMs: 18_500,
+        lastFolderScanDuration: { scopeKey: "Content", durationMs: 2_000 },
         scanStartedAt: 1_700_000_005_000,
+        scanEstimatedDurationMs: 18_500,
         fileCount: 42,
         statusFiles: [],
         ignoredPaths: [],
@@ -76,9 +78,11 @@ describe("selectPersistableState", () => {
       scanState: "scanned",
       lastScannedAt: 1_700_000_000_000,
       lastScanDurationMs: 18_500,
+      lastFolderScanDuration: { scopeKey: "Content", durationMs: 2_000 },
       fileCount: 42,
     });
     expect(repo).not.toHaveProperty("scanStartedAt");
+    expect(repo).not.toHaveProperty("scanEstimatedDurationMs");
   });
 
   it("drops the recomputed status arrays", () => {

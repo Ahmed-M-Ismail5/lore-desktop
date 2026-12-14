@@ -7,6 +7,7 @@ import {
   collectRemainingScanPaths,
   collectScanScopePaths,
   formatScanDuration,
+  scanScopeKey,
 } from "../scanScope";
 
 import type { FsNode } from "@shared/fs";
@@ -90,5 +91,15 @@ describe("formatScanDuration", () => {
     expect(formatScanDuration(130_000)).toBe("2m 10s");
     expect(formatScanDuration(3_600_000)).toBe("1h");
     expect(formatScanDuration(3_900_000)).toBe("1h 5m");
+  });
+});
+
+describe("scanScopeKey", () => {
+  it("ignores order", () => {
+    expect(scanScopeKey(["b", "a"])).toBe(scanScopeKey(["a", "b"]));
+  });
+
+  it("keeps a path containing a newline apart from separate paths", () => {
+    expect(scanScopeKey(["a\nb"])).not.toBe(scanScopeKey(["a", "b"]));
   });
 });

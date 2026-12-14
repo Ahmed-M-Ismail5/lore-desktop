@@ -14,9 +14,10 @@ import {
   currentRepositoryFileCountSelector,
   currentRepositoryFilesTreeNodesSelector,
   currentRepositoryIsBigRepoSelector,
-  currentRepositoryLastScanDurationMsSelector,
   currentRepositoryLastScannedAtSelector,
+  currentRepositoryRemainingScanPathsSelector,
   currentRepositoryScanCommandIdSelector,
+  currentRepositoryScanEstimatedDurationMsSelector,
   currentRepositoryScanScopePathSelector,
   currentRepositoryScanStartedAtSelector,
   currentRepositoryScanStateSelector,
@@ -127,11 +128,14 @@ export const ScanRepositoryBannerConnected = () => {
   const scanScopePath = useAppSelector(currentRepositoryScanScopePathSelector);
   const scanCommandId = useAppSelector(currentRepositoryScanCommandIdSelector);
   const scanStartedAt = useAppSelector(currentRepositoryScanStartedAtSelector);
-  const lastScanDurationMs = useAppSelector(
-    currentRepositoryLastScanDurationMsSelector
+  const scanEstimatedDurationMs = useAppSelector(
+    currentRepositoryScanEstimatedDurationMsSelector
   );
   const unscannedChanges = useAppSelector(
     currentRepositoryUnscannedChangesSelector
+  );
+  const remainingScanPaths = useAppSelector(
+    currentRepositoryRemainingScanPathsSelector
   );
 
   // An unknown fileCount (still counting or count failed) is treated as large
@@ -145,8 +149,11 @@ export const ScanRepositoryBannerConnected = () => {
   const formatProgressSuffix = (): string => {
     if (scanStartedAt === undefined) return "";
     const elapsed = formatScanDuration(elapsedMs);
-    if (typeof lastScanDurationMs === "number" && lastScanDurationMs >= 1000) {
-      const remainingMs = lastScanDurationMs - elapsedMs;
+    if (
+      typeof scanEstimatedDurationMs === "number" &&
+      scanEstimatedDurationMs >= 1000
+    ) {
+      const remainingMs = scanEstimatedDurationMs - elapsedMs;
       if (remainingMs > 0) {
         return t("filesTree.scanBanner.progressWithEta", {
           elapsed,
@@ -211,13 +218,14 @@ export const ScanRepositoryBannerConnected = () => {
   );
 
   const dispatchScopedScanFromTree = useCallback(
-    (reason: "user" | "user-folder", trackRemaining = false) => {
+    (reason: "user" | "user-folder") => {
       const nodes = filesTreeNodes ?? [];
       const relativePaths = collectScanScopePaths(nodes);
-      const remaining = trackRemaining
-        ? collectRemainingScanPaths(nodes, relativePaths)
-        : undefined;
-      dispatchScopedScan(reason, relativePaths, remaining);
+      dispatchScopedScan(
+        reason,
+        relativePaths,
+        collectRemainingScanPaths(nodes, relativePaths)
+      );
     },
     [dispatchScopedScan, filesTreeNodes]
   );
@@ -235,6 +243,10 @@ export const ScanRepositoryBannerConnected = () => {
             repositoryId,
             folderPath: unscannedChanges.folderPath,
             folderRelativePath: unscannedChanges.folderRelativePath,
+            remainingFolderRelativePaths: collectRemainingScanPaths(
+              filesTreeNodes ?? [],
+              [unscannedChanges.folderRelativePath]
+            ),
             showProgress: true,
           })
         );
@@ -254,6 +266,7 @@ export const ScanRepositoryBannerConnected = () => {
   }, [
     dispatch,
     dispatchScopedScanFromTree,
+    filesTreeNodes,
     repositoryId,
     repositoryPath,
     requiresScopedScan,
@@ -262,7 +275,7 @@ export const ScanRepositoryBannerConnected = () => {
 
   const handleScanChanges = useCallback(() => {
     if (!repositoryPath || !repositoryId || !unscannedChanges) return;
-    const { folderPath, folderRelativePath, remainingPaths } = unscannedChanges;
+    const { folderPath, folderRelativePath } = unscannedChanges;
     if (folderRelativePath) {
       void dispatch(
         loreRepositoryScan({
@@ -271,19 +284,27 @@ export const ScanRepositoryBannerConnected = () => {
           repositoryId,
           folderPath,
           folderRelativePath,
+          ...(lastScannedAt === undefined
+            ? {
+                remainingFolderRelativePaths: collectRemainingScanPaths(
+                  filesTreeNodes ?? [],
+                  [folderRelativePath]
+                ),
+              }
+            : {}),
           showProgress: true,
         })
       );
       return;
     }
-    if (remainingPaths?.length) {
-      dispatchScopedScan("user-folder", remainingPaths, []);
+    if (remainingScanPaths?.length) {
+      dispatchScopedScan("user-folder", remainingScanPaths, []);
       return;
     }
     // Overflow widened to the repo root: on a large repo, scope to loaded
     // folders in the tree instead of walking the entire repository.
     if (requiresScopedScan) {
-      dispatchScopedScanFromTree("user-folder", true);
+      dispatchScopedScanFromTree("user-folder");
       return;
     }
     void dispatch(
@@ -298,6 +319,9 @@ export const ScanRepositoryBannerConnected = () => {
     dispatch,
     dispatchScopedScan,
     dispatchScopedScanFromTree,
+    filesTreeNodes,
+    lastScannedAt,
+    remainingScanPaths,
     repositoryId,
     repositoryPath,
     requiresScopedScan,

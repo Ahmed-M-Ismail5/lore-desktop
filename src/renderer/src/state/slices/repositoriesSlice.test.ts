@@ -1928,7 +1928,8 @@ describe("repositoriesSlice", () => {
           )
         );
 
-        expect(firstSettled.list[REPO_KEY]?.scanState).toBe("scanned");
+        expect(firstSettled.list[REPO_KEY]?.scanState).toBe("unscanned");
+        expect(firstSettled.list[REPO_KEY]?.lastScannedAt).toBeUndefined();
         expect(firstSettled.list[REPO_KEY]?.unscannedChanges).toEqual({
           folderPath: REPO_PATH,
           folderRelativePath: "",
@@ -1967,6 +1968,7 @@ describe("repositoriesSlice", () => {
           folderRelativePath: "",
           remainingPaths: ["Tools"],
         });
+        expect(secondSettled.list[REPO_KEY]?.scanState).toBe("unscanned");
 
         const thirdArg = {
           reason: "user-folder" as const,
@@ -1997,6 +1999,9 @@ describe("repositoriesSlice", () => {
 
         expect(thirdSettled.list[REPO_KEY]?.unscannedChanges).toBeUndefined();
         expect(thirdSettled.list[REPO_KEY]?.scanState).toBe("scanned");
+        expect(thirdSettled.list[REPO_KEY]?.lastScannedAt).toEqual(
+          expect.any(Number)
+        );
       });
     });
 
@@ -2318,7 +2323,7 @@ describe("repositoriesSlice", () => {
       });
     });
 
-    it("merges multi-folder scoped scans, marks user scans scanned, and records lastScanDurationMs", () => {
+    it("merges multi-folder scoped scans, marks user scans covering every top-level folder scanned, and records the duration under the scan scope", () => {
       const START = 1_700_000_000_000;
       const END = START + 25_000;
       const dateSpy = vi.spyOn(Date, "now").mockReturnValue(START);
@@ -2345,6 +2350,7 @@ describe("repositoriesSlice", () => {
             repositoryId: "repo-1",
             folderPaths: [`${REPO_PATH}/a`, `${REPO_PATH}/b`],
             folderRelativePaths: ["a", "b"],
+            remainingFolderRelativePaths: [],
           })
         );
         expect(pending.list[REPO_KEY]?.scanState).toBe("scanning-folder");
@@ -2365,6 +2371,7 @@ describe("repositoriesSlice", () => {
               ignoredPaths: ["b/build"],
               outOfViewPaths: [],
               folderRelativePaths: ["a", "b"],
+              remainingFolderRelativePaths: [],
             },
             "req-multi",
             {
@@ -2373,13 +2380,18 @@ describe("repositoriesSlice", () => {
               repositoryId: "repo-1",
               folderPaths: [`${REPO_PATH}/a`, `${REPO_PATH}/b`],
               folderRelativePaths: ["a", "b"],
+              remainingFolderRelativePaths: [],
             }
           )
         );
 
         expect(fulfilled.list[REPO_KEY]?.scanState).toBe("scanned");
         expect(fulfilled.list[REPO_KEY]?.lastScannedAt).toBe(END);
-        expect(fulfilled.list[REPO_KEY]?.lastScanDurationMs).toBe(25_000);
+        expect(fulfilled.list[REPO_KEY]?.lastScanDurationMs).toBeUndefined();
+        expect(fulfilled.list[REPO_KEY]?.lastFolderScanDuration).toEqual({
+          scopeKey: JSON.stringify(["a", "b"]),
+          durationMs: 25_000,
+        });
         expect(fulfilled.list[REPO_KEY]?.scanStartedAt).toBeUndefined();
         expect(
           fulfilled.list[REPO_KEY]?.statusFiles.map((f) => f.path)
@@ -2391,6 +2403,284 @@ describe("repositoriesSlice", () => {
         expect(fulfilled.list[REPO_KEY]?.outOfViewPaths).toEqual([
           "c/excluded",
         ]);
+      } finally {
+        dateSpy.mockRestore();
+      }
+    });
+
+    it("keeps a never-scanned repository unscanned after a scoped user scan and tracks the remaining top-level folders", () => {
+      const neverScanned = {
+        ...stateWithRepo,
+        list: {
+          [REPO_KEY]: {
+            ...repo,
+            outOfViewPaths: [],
+            scanState: "unscanned" as const,
+          },
+        },
+      };
+      const arg = {
+        reason: "user" as const,
+        repositoryPath: REPO_PATH,
+        repositoryId: "repo-1",
+        folderPath: `${REPO_PATH}/Content`,
+        folderRelativePath: "Content",
+        remainingFolderRelativePaths: ["Config", "Source"],
+      };
+      const settled = reducer(
+        reducer(neverScanned, loreRepositoryScan.pending("req-user", arg)),
+        loreRepositoryScan.fulfilled(
+          {
+            repositoryPath: REPO_PATH,
+            repositoryId: "repo-1",
+            statusFiles: [],
+            ignoredPaths: [],
+            outOfViewPaths: [],
+            folderRelativePath: "Content",
+            remainingFolderRelativePaths: ["Config", "Source"],
+          },
+          "req-user",
+          arg
+        )
+      );
+
+      expect(settled.list[REPO_KEY]?.scanState).toBe("unscanned");
+      expect(settled.list[REPO_KEY]?.lastScannedAt).toBeUndefined();
+      expect(settled.list[REPO_KEY]?.unscannedChanges).toEqual({
+        folderPath: REPO_PATH,
+        folderRelativePath: "",
+        remainingPaths: ["Config", "Source"],
+      });
+    });
+
+    it("keeps a repository unscanned when a top-level folder appeared after the partial scan and no completed scan covered it", () => {
+      const partial = {
+        ...stateWithRepo,
+        list: {
+          [REPO_KEY]: {
+            ...repo,
+            outOfViewPaths: [],
+            scanState: "unscanned" as const,
+            unscannedChanges: {
+              folderPath: REPO_PATH,
+              folderRelativePath: "",
+              remainingPaths: ["Source"],
+            },
+            scanCoveredPaths: ["Content"],
+          },
+        },
+      };
+      const scanFolder = (
+        state: typeof partial,
+        requestId: string,
+        folder: string
+      ) => {
+        const arg = {
+          reason: "user-folder" as const,
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+          folderPath: `${REPO_PATH}/${folder}`,
+          folderRelativePath: folder,
+          remainingFolderRelativePaths: [],
+        };
+        return reducer(
+          reducer(state, loreRepositoryScan.pending(requestId, arg)),
+          loreRepositoryScan.fulfilled(
+            {
+              repositoryPath: REPO_PATH,
+              repositoryId: "repo-1",
+              statusFiles: [],
+              ignoredPaths: [],
+              outOfViewPaths: [],
+              folderRelativePath: folder,
+              remainingFolderRelativePaths: [],
+              topLevelRelativePaths: ["Content", "Source", "Tools"],
+            },
+            requestId,
+            arg
+          )
+        );
+      };
+
+      const afterSource = scanFolder(partial, "req-source", "Source");
+      expect(afterSource.list[REPO_KEY]?.scanState).toBe("unscanned");
+      expect(afterSource.list[REPO_KEY]?.lastScannedAt).toBeUndefined();
+      expect(afterSource.list[REPO_KEY]?.unscannedChanges).toEqual({
+        folderPath: REPO_PATH,
+        folderRelativePath: "",
+        remainingPaths: ["Tools"],
+      });
+      expect(afterSource.list[REPO_KEY]?.scanCoveredPaths).toEqual([
+        "Content",
+        "Source",
+      ]);
+
+      const afterTools = scanFolder(afterSource, "req-tools", "Tools");
+      expect(afterTools.list[REPO_KEY]?.scanState).toBe("scanned");
+      expect(afterTools.list[REPO_KEY]?.lastScannedAt).toEqual(
+        expect.any(Number)
+      );
+      expect(afterTools.list[REPO_KEY]?.unscannedChanges).toBeUndefined();
+      expect(afterTools.list[REPO_KEY]?.scanCoveredPaths).toBeUndefined();
+    });
+
+    it("uncovers a covered folder when unscanned changes land in it", () => {
+      const partial = {
+        ...stateWithRepo,
+        list: {
+          [REPO_KEY]: {
+            ...repo,
+            unscannedChanges: {
+              folderPath: REPO_PATH,
+              folderRelativePath: "",
+              remainingPaths: ["Source"],
+            },
+            scanCoveredPaths: ["Content", "Config"],
+          },
+        },
+      };
+      const next = reducer(
+        partial,
+        addUnscannedChanges({
+          repositoryPath: REPO_PATH,
+          folderPath: `${REPO_PATH}/Content/Maps`,
+          folderRelativePath: "Content/Maps",
+        })
+      );
+      expect(next.list[REPO_KEY]?.scanCoveredPaths).toEqual(["Config"]);
+      expect(next.list[REPO_KEY]?.unscannedChanges?.remainingPaths).toEqual([
+        "Source",
+        "Content/Maps",
+      ]);
+    });
+
+    it("keeps lastScannedAt on a scanned repository after a scoped user scan that leaves folders unscanned", () => {
+      const scannedAt = 1_700_000_000_000;
+      const scanned = {
+        ...stateWithRepo,
+        list: {
+          [REPO_KEY]: {
+            ...repo,
+            outOfViewPaths: [],
+            scanState: "scanned" as const,
+            lastScannedAt: scannedAt,
+          },
+        },
+      };
+      const arg = {
+        reason: "user" as const,
+        repositoryPath: REPO_PATH,
+        repositoryId: "repo-1",
+        folderPath: `${REPO_PATH}/Content`,
+        folderRelativePath: "Content",
+        remainingFolderRelativePaths: ["Source"],
+      };
+      const settled = reducer(
+        reducer(scanned, loreRepositoryScan.pending("req-user", arg)),
+        loreRepositoryScan.fulfilled(
+          {
+            repositoryPath: REPO_PATH,
+            repositoryId: "repo-1",
+            statusFiles: [],
+            ignoredPaths: [],
+            outOfViewPaths: [],
+            folderRelativePath: "Content",
+          },
+          "req-user",
+          arg
+        )
+      );
+
+      expect(settled.list[REPO_KEY]?.scanState).toBe("scanned");
+      expect(settled.list[REPO_KEY]?.lastScannedAt).toBe(scannedAt);
+      expect(settled.list[REPO_KEY]?.unscannedChanges).toEqual({
+        folderPath: REPO_PATH,
+        folderRelativePath: "",
+        remainingPaths: ["Source"],
+      });
+    });
+
+    it("estimates a full scan only from full scans and a scoped scan only from the same scope", () => {
+      const START = 1_700_000_000_000;
+      const dateSpy = vi.spyOn(Date, "now").mockReturnValue(START);
+      const fullArg = {
+        reason: "user" as const,
+        repositoryPath: REPO_PATH,
+        repositoryId: "repo-1",
+      };
+      const folderArg = {
+        ...fullArg,
+        folderPath: `${REPO_PATH}/Content`,
+        folderRelativePath: "Content",
+        remainingFolderRelativePaths: ["Source"],
+      };
+      const result = (arg: typeof fullArg | typeof folderArg) => ({
+        repositoryPath: REPO_PATH,
+        repositoryId: "repo-1",
+        statusFiles: [],
+        ignoredPaths: [],
+        outOfViewPaths: [],
+        ...("folderRelativePath" in arg
+          ? { folderRelativePath: arg.folderRelativePath }
+          : {}),
+      });
+      const runScan = (
+        state: typeof stateWithRepo,
+        requestId: string,
+        arg: typeof fullArg | typeof folderArg,
+        durationMs: number
+      ) => {
+        dateSpy.mockReturnValue(START);
+        const pending = reducer(
+          state,
+          loreRepositoryScan.pending(requestId, arg)
+        );
+        dateSpy.mockReturnValue(START + durationMs);
+        return reducer(
+          pending,
+          loreRepositoryScan.fulfilled(result(arg), requestId, arg)
+        );
+      };
+      try {
+        const afterFull = runScan(stateWithRepo, "req-full", fullArg, 600_000);
+        const afterFolder = runScan(afterFull, "req-folder", folderArg, 5_000);
+
+        expect(afterFolder.list[REPO_KEY]?.lastScanDurationMs).toBe(600_000);
+
+        const nextFull = reducer(
+          afterFolder,
+          loreRepositoryScan.pending("req-full-2", fullArg)
+        );
+        expect(nextFull.list[REPO_KEY]?.scanEstimatedDurationMs).toBe(600_000);
+
+        const sameFolder = reducer(
+          afterFolder,
+          loreRepositoryScan.pending("req-folder-2", folderArg)
+        );
+        expect(sameFolder.list[REPO_KEY]?.scanEstimatedDurationMs).toBe(5_000);
+
+        const otherFolder = reducer(
+          afterFolder,
+          loreRepositoryScan.pending("req-folder-3", {
+            ...fullArg,
+            folderPath: `${REPO_PATH}/Source`,
+            folderRelativePath: "Source",
+          })
+        );
+        expect(
+          otherFolder.list[REPO_KEY]?.scanEstimatedDurationMs
+        ).toBeUndefined();
+
+        const neverFull = runScan(
+          stateWithRepo,
+          "req-folder-4",
+          folderArg,
+          5_000
+        );
+        expect(
+          reducer(neverFull, loreRepositoryScan.pending("req-full-3", fullArg))
+            .list[REPO_KEY]?.scanEstimatedDurationMs
+        ).toBeUndefined();
       } finally {
         dateSpy.mockRestore();
       }

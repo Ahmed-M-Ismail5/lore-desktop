@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import {
   enqueueLoreCall,
   MAX_CONCURRENT_PER_SCOPE,
@@ -11,11 +12,41 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryScan } from "./loreRepositoryScan";
 
+import type { RootState } from "../store";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
 
 const REPO_PATH = "/repo";
 const REPO_ID = "repo-1";
+
+const stateWithTree = (topLevel: string[]): (() => RootState) => {
+  const state = {
+    repositories: {
+      list: {
+        [hashRepositoryPath(REPO_PATH)]: {
+          statusRevision: { revisionLocal: "rev-1" },
+        },
+      },
+    },
+    filesTree: {
+      list: {
+        "rev-1": topLevel.map((relativePath) => ({
+          name: relativePath,
+          relativePath,
+          fullPath: `${REPO_PATH}/${relativePath}`,
+          type: "directory",
+        })),
+      },
+    },
+  };
+  return () => state as unknown as RootState;
+};
+
+const emptyState = () =>
+  ({
+    repositories: { list: {} },
+    filesTree: { list: {} },
+  }) as unknown as RootState;
 
 const fileEvent = (path: string): LoreEvent =>
   ({
@@ -169,7 +200,7 @@ describe("loreRepositoryScan", () => {
       folderPaths: [`${REPO_PATH}/Content`, `${REPO_PATH}/Source`],
       folderRelativePaths: ["Content", "Source"],
       showProgress: true,
-    })(vi.fn(), vi.fn(), undefined);
+    })(vi.fn(), emptyState, undefined);
 
     expect(loreRepositoryScan.fulfilled.match(action)).toBe(true);
     expect(awaitLoreInvokeMock).toHaveBeenCalledWith(
@@ -186,6 +217,35 @@ describe("loreRepositoryScan", () => {
     expect(action.payload).toMatchObject({
       folderRelativePaths: ["Content", "Source"],
     });
+  });
+
+  it("reports the top-level folders in the tree when a scoped scan completes", async () => {
+    resolveWith([]);
+
+    const action = await loreRepositoryScan({
+      reason: "user-folder",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      folderPath: `${REPO_PATH}/Source`,
+      folderRelativePath: "Source",
+      remainingFolderRelativePaths: [],
+    })(vi.fn(), stateWithTree(["Content", "Source", "Tools"]), undefined);
+
+    expect(action.payload).toMatchObject({
+      topLevelRelativePaths: ["Content", "Source", "Tools"],
+    });
+  });
+
+  it("omits top-level folders for an unscoped scan", async () => {
+    resolveWith([]);
+
+    const action = await loreRepositoryScan({
+      reason: "user",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+    })(vi.fn(), stateWithTree(["Content"]), undefined);
+
+    expect(action.payload).not.toHaveProperty("topLevelRelativePaths");
   });
 });
 
@@ -205,7 +265,7 @@ describe("loreRepositoryScan cancellation", () => {
       repositoryPath,
       repositoryId: REPO_ID,
       showProgress: true,
-    })(vi.fn(), vi.fn(), undefined);
+    })(vi.fn(), emptyState, undefined);
 
   beforeEach(() => {
     loreCancelMock = vi.fn();

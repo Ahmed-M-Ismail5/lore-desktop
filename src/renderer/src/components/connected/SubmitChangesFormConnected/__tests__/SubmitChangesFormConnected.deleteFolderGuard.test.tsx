@@ -6,6 +6,7 @@
 import { LoreFileAction, LoreNodeType } from "@lore-vcs/sdk/types/enums";
 import { configureStore } from "@reduxjs/toolkit";
 import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import { lastLoadedRepositoryStatusFilesSelector } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import submitFlowReducer from "@renderer/state/slices/submitFlowSlice";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -226,6 +227,48 @@ describe("SubmitChangesFormConnected top-level folder deletion guard", () => {
     expect(confirmationDialogMock).toHaveBeenCalledTimes(1);
     expect(recorded.some((a) => a.type === "lore/revisionCommit/pending")).toBe(
       true
+    );
+  });
+
+  it("lists a staged delete under a view-emptied folder and prompts before committing it", async () => {
+    const store = makeStore(
+      [
+        makeStatus(
+          "Excluded",
+          LoreFileAction.DELETE,
+          LoreNodeType.DIRECTORY,
+          1
+        ),
+        makeStatus("Hidden", LoreFileAction.DELETE, LoreNodeType.DIRECTORY, 0),
+      ],
+      ["/Excluded", "/Hidden"]
+    );
+
+    expect(
+      lastLoadedRepositoryStatusFilesSelector(store.getState() as never)?.map(
+        (file) => file.path
+      )
+    ).toEqual(["Excluded"]);
+
+    const { container } = render(
+      <Provider store={store}>
+        <SubmitChangesFormConnected />
+      </Provider>
+    );
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("summary"), {
+        target: { value: "Delete excluded folder" },
+      });
+    });
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector("form")!);
+    });
+
+    expect(confirmationDialogMock).toHaveBeenCalledTimes(1);
+    expect(recorded.some((a) => a.type === "lore/revisionCommit/pending")).toBe(
+      false
     );
   });
 

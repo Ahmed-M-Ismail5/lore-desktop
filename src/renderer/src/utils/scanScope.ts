@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { createIsPathExcluded } from "./createIsPathExcluded";
+import { parseViewFilterPathspec } from "./viewFilterPathspec";
+import { getCheckState } from "./viewFilterSelection";
+
 import type { FsNode } from "@shared/fs";
 
 // Leading-slash paths of the directories whose children the tree has loaded
@@ -57,11 +61,45 @@ export const collectTopLevelScanPaths = (nodes: readonly FsNode[]): string[] =>
     .map((node) => node.relativePath)
     .filter(Boolean);
 
+export const createIsTopLevelPathInView = (
+  activeViewRules: readonly string[] | null | undefined,
+  outOfViewPaths: readonly string[]
+): ((path: string) => boolean) | undefined => {
+  if (activeViewRules === undefined) return undefined;
+  const isOutOfView = createIsPathExcluded(outOfViewPaths);
+  if (activeViewRules === null) {
+    return outOfViewPaths.length > 0 ? undefined : (path) => !isOutOfView(path);
+  }
+  const { selections, ruleCount } = parseViewFilterPathspec(
+    activeViewRules.join("\n")
+  );
+  if (ruleCount === 0) return (path) => !isOutOfView(path);
+  if (!selections) return undefined;
+  return (path) =>
+    !isOutOfView(path) && getCheckState(selections, path) !== false;
+};
+
+export const collectMissingTrackedTopLevelPaths = (
+  nodes: readonly FsNode[],
+  trackedTopLevelNames: readonly string[],
+  isInView: (path: string) => boolean
+): string[] => {
+  const onDisk: Record<string, true> = Object.create(null);
+  for (const node of nodes) onDisk[node.relativePath] = true;
+  return trackedTopLevelNames.filter(
+    (name) => name && !onDisk[name] && isInView(name)
+  );
+};
+
 export const collectRemainingScanPaths = (
   nodes: readonly FsNode[],
-  coveredPaths: readonly string[]
+  coveredPaths: readonly string[],
+  missingTrackedTopLevelPaths: readonly string[] = []
 ): string[] => {
-  const topLevel = collectTopLevelScanPaths(nodes);
+  const topLevel = [
+    ...collectTopLevelScanPaths(nodes),
+    ...missingTrackedTopLevelPaths,
+  ];
   if (coveredPaths.length === 0) return topLevel;
   const covered = new Set(coveredPaths);
   return topLevel.filter((path) => !covered.has(path));

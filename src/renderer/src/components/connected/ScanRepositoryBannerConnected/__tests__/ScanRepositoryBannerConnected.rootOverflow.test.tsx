@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+  LoreEventTag,
+  LoreFileAction,
+  LoreNodeType,
+} from "@lore-vcs/sdk/types/enums";
 import { configureStore } from "@reduxjs/toolkit";
 import { currentRepositoryIsScannedSelector } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import alertBannersReducer from "@renderer/state/slices/alertBannersSlice";
@@ -85,6 +90,7 @@ function createTestStore(
       filesTree: {
         list: { [REVISION]: nodes },
         loadingDirs: {},
+        trackedChildren: Object.create(null),
       },
     },
   });
@@ -100,6 +106,66 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+function mockLore(
+  trackedTopLevel: { name: string; kind: LoreNodeType }[],
+  statusFilesByScope: Record<string, unknown[]> = {}
+) {
+  awaitLoreInvokeMock.mockImplementation(
+    async (options: AwaitLoreInvokeOptions<unknown>) => {
+      const { loreLibCall, loreLibArgs } = options.args as {
+        loreLibCall: string;
+        loreLibArgs: { paths?: string[] };
+      };
+      if (loreLibCall === "storageOpen") {
+        options.onEvent?.({
+          tag: LoreEventTag.STORAGE_OPENED,
+          data: { handleId: 11 },
+        } as never);
+      } else if (loreLibCall === "revisionTreeLoad") {
+        options.onEvent?.({
+          tag: LoreEventTag.REVISION_TREE_LOADED,
+          data: { handleId: 22 },
+        } as never);
+      } else if (loreLibCall === "revisionTreeListChildren") {
+        trackedTopLevel.forEach((entry, i) => {
+          options.onEvent?.({
+            tag: LoreEventTag.REVISION_TREE_CHILD,
+            data: { nodeId: 100 + i, name: entry.name, kind: entry.kind },
+          } as never);
+        });
+      } else if (loreLibCall === "repositoryStatus") {
+        for (const scope of loreLibArgs.paths ?? []) {
+          for (const data of statusFilesByScope[scope] ?? []) {
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_STATUS_FILE,
+              data,
+            } as never);
+          }
+        }
+      }
+      return { status: 0 };
+    }
+  );
+}
+
+const scanCalls = () =>
+  awaitLoreInvokeMock.mock.calls
+    .map(([options]) => options.args)
+    .filter((args) => args.loreLibCall === "repositoryStatus");
+
+const deletedStatus = (path: string, type: LoreNodeType) => ({
+  path,
+  size: 0,
+  action: LoreFileAction.DELETE,
+  type,
+  flagStaged: false,
+  flagMerged: false,
+  flagConflict: false,
+  flagConflictUnresolved: false,
+  flagDirty: true,
+  fromPath: "",
 });
 
 describe("ScanRepositoryBannerConnected root-overflow flow", () => {
@@ -294,6 +360,158 @@ describe("ScanRepositoryBannerConnected root-overflow flow", () => {
     );
   });
 
+  it("keeps a tracked top-level folder missing on disk in the remaining folders, and Scan remaining covers it and surfaces the deletion", async () => {
+    mockLore(
+      [
+        { name: "Content", kind: LoreNodeType.DIRECTORY },
+        { name: "Deleted", kind: LoreNodeType.DIRECTORY },
+      ],
+      {
+        "/repo/Deleted": [
+          deletedStatus("Deleted", LoreNodeType.DIRECTORY),
+          deletedStatus("Deleted/Map.umap", LoreNodeType.FILE),
+        ],
+      }
+    );
+    const store = createTestStore(
+      [
+        {
+          name: "Content",
+          relativePath: "Content",
+          fullPath: "/repo/Content",
+          type: "directory",
+          children: [],
+        },
+      ],
+      { unscannedChanges: undefined, activeViewRules: null }
+    );
+
+    render(
+      <Provider store={store}>
+        <ScanRepositoryBannerConnected />
+      </Provider>
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    await waitFor(() => {
+      expect(
+        store.getState().repositories.list[REPO_KEY]?.unscannedChanges
+      ).toEqual({
+        folderPath: REPO_PATH,
+        folderRelativePath: "",
+        remainingPaths: ["Deleted"],
+      });
+    });
+    expect(currentRepositoryIsScannedSelector(store.getState() as never)).toBe(
+      false
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanRemaining"));
+
+    await waitFor(() => {
+      expect(
+        currentRepositoryIsScannedSelector(store.getState() as never)
+      ).toBe(true);
+    });
+
+    const repo = store.getState().repositories.list[REPO_KEY];
+    expect(repo?.unscannedChanges).toBeUndefined();
+    expect(repo?.lastScannedAt).toEqual(expect.any(Number));
+    expect(repo?.statusFiles.map((f) => [f.path, f.action])).toEqual([
+      ["Deleted", LoreFileAction.DELETE],
+      ["Deleted/Map.umap", LoreFileAction.DELETE],
+    ]);
+    expect(scanCalls().map((args) => args.loreLibArgs.paths)).toEqual([
+      ["/repo/Content"],
+      ["/repo/Deleted"],
+    ]);
+    expect(
+      awaitLoreInvokeMock.mock.calls.filter(
+        ([options]) => options.args.loreLibCall === "revisionTreeListChildren"
+      )
+    ).toHaveLength(1);
+  });
+
+  it("leaves coverage unchanged when every tracked top-level folder exists on disk", async () => {
+    mockLore([
+      { name: "Content", kind: LoreNodeType.DIRECTORY },
+      { name: "Source", kind: LoreNodeType.DIRECTORY },
+    ]);
+    const store = createTestStore(
+      [
+        {
+          name: "Content",
+          relativePath: "Content",
+          fullPath: "/repo/Content",
+          type: "directory",
+          children: [],
+        },
+        {
+          name: "Source",
+          relativePath: "Source",
+          fullPath: "/repo/Source",
+          type: "directory",
+          children: [],
+        },
+      ],
+      { activeViewRules: null }
+    );
+
+    render(
+      <Provider store={store}>
+        <ScanRepositoryBannerConnected />
+      </Provider>
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    await waitFor(() => {
+      expect(
+        currentRepositoryIsScannedSelector(store.getState() as never)
+      ).toBe(true);
+    });
+    expect(scanCalls().map((args) => args.loreLibArgs.paths)).toEqual([
+      ["/repo/Content", "/repo/Source"],
+    ]);
+  });
+
+  it("does not count a tracked top-level folder the view excludes", async () => {
+    mockLore([
+      { name: "Content", kind: LoreNodeType.DIRECTORY },
+      { name: "Excluded", kind: LoreNodeType.DIRECTORY },
+    ]);
+    const store = createTestStore(
+      [
+        {
+          name: "Content",
+          relativePath: "Content",
+          fullPath: "/repo/Content",
+          type: "directory",
+          children: [],
+        },
+      ],
+      { activeViewRules: ["/Excluded"] }
+    );
+
+    render(
+      <Provider store={store}>
+        <ScanRepositoryBannerConnected />
+      </Provider>
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    await waitFor(() => {
+      expect(
+        currentRepositoryIsScannedSelector(store.getState() as never)
+      ).toBe(true);
+    });
+    expect(
+      store.getState().repositories.list[REPO_KEY]?.unscannedChanges
+    ).toBeUndefined();
+  });
+
   it("scans a top-level folder added after the partial scan before marking the repository scanned", async () => {
     const content: FsNode = {
       name: "Content",
@@ -440,5 +658,82 @@ describe("ScanRepositoryBannerConnected root-overflow flow", () => {
         (call) => call[0].args.loreLibArgs.paths
       )
     ).toEqual([["/repo/Content"], ["/repo/Source"], ["/repo/Tools"]]);
+  });
+
+  it("scans a tracked folder missing on disk and a top-level folder added after the partial scan, then marks the repository scanned", async () => {
+    mockLore(
+      [
+        { name: "Content", kind: LoreNodeType.DIRECTORY },
+        { name: "Deleted", kind: LoreNodeType.DIRECTORY },
+      ],
+      {
+        "/repo/Deleted": [
+          deletedStatus("Deleted", LoreNodeType.DIRECTORY),
+          deletedStatus("Deleted/Map.umap", LoreNodeType.FILE),
+        ],
+      }
+    );
+    const content: FsNode = {
+      name: "Content",
+      relativePath: "Content",
+      fullPath: "/repo/Content",
+      type: "directory",
+      children: [],
+    };
+    const tools: FsNode = {
+      name: "Tools",
+      relativePath: "Tools",
+      fullPath: "/repo/Tools",
+      type: "directory",
+    };
+    const store = createTestStore([content], {
+      unscannedChanges: undefined,
+      activeViewRules: null,
+    });
+
+    render(
+      <Provider store={store}>
+        <ScanRepositoryBannerConnected />
+      </Provider>
+    );
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    await waitFor(() => {
+      expect(
+        store.getState().repositories.list[REPO_KEY]?.unscannedChanges
+          ?.remainingPaths
+      ).toEqual(["Deleted"]);
+    });
+
+    act(() => {
+      store.dispatch(
+        setDirectoryListings({
+          hashId: REVISION,
+          listings: [{ path: "/", nodes: [content, tools] }],
+        })
+      );
+    });
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanRemaining"));
+
+    await waitFor(() => {
+      expect(
+        currentRepositoryIsScannedSelector(store.getState() as never)
+      ).toBe(true);
+    });
+
+    const repo = store.getState().repositories.list[REPO_KEY];
+    expect(repo?.unscannedChanges).toBeUndefined();
+    expect(repo?.lastScannedAt).toEqual(expect.any(Number));
+    expect(repo?.scanCoveredPaths).toBeUndefined();
+    expect(repo?.statusFiles.map((f) => [f.path, f.action])).toEqual([
+      ["Deleted", LoreFileAction.DELETE],
+      ["Deleted/Map.umap", LoreFileAction.DELETE],
+    ]);
+    expect(scanCalls().map((args) => args.loreLibArgs.paths)).toEqual([
+      ["/repo/Content"],
+      ["/repo/Deleted", "/repo/Tools"],
+    ]);
   });
 });

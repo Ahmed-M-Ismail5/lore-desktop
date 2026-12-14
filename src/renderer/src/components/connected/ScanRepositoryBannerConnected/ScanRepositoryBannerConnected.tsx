@@ -8,6 +8,7 @@ import {
   Text,
   themeVars,
 } from "@epicgames/eds-react";
+import { filesTreeListTrackedChildren } from "@renderer/state/actions/filesTreeListTrackedChildren";
 import { loreRepositoryScan } from "@renderer/state/actions/loreRepositoryScan";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
@@ -22,20 +23,25 @@ import {
   currentRepositoryScanStartedAtSelector,
   currentRepositoryScanStateSelector,
   currentRepositoryUnscannedChangesSelector,
+  lastLoadedRepositoryActiveViewRulesSelector,
   lastLoadedRepositoryIdSelector,
+  lastLoadedRepositoryOutOfViewPathsSelector,
   lastLoadedRepositoryRepositoryPathSelector,
+  lastLoadedRepositoryRevisionLocalSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { addAlertBanner } from "@renderer/state/slices/alertBannersSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { getFormattedDate } from "@renderer/utils/getFormattedDate";
 import {
+  collectMissingTrackedTopLevelPaths,
   collectRemainingScanPaths,
   collectScanScopePaths,
+  createIsTopLevelPathInView,
   formatScanDuration,
 } from "@renderer/utils/scanScope";
 import { toRepositoryFullPath } from "@renderer/utils/toRepositoryRelativePaths";
 import { SCAN_STALE_THRESHOLD_MS } from "@shared/scan";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CssProps } from "@renderer/theme/styles";
@@ -78,6 +84,9 @@ const spinnerStyle: CssProps = {
 const lastScanTextStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
 };
+
+const ZERO_HASH =
+  "0000000000000000000000000000000000000000000000000000000000000000";
 
 const actionsStyle: CssProps = {
   display: "flex",
@@ -134,6 +143,21 @@ export const ScanRepositoryBannerConnected = () => {
   const unscannedChanges = useAppSelector(
     currentRepositoryUnscannedChangesSelector
   );
+  const revisionLocal = useAppSelector(
+    lastLoadedRepositoryRevisionLocalSelector
+  );
+  const activeViewRules = useAppSelector(
+    lastLoadedRepositoryActiveViewRulesSelector
+  );
+  const outOfViewPaths = useAppSelector(
+    lastLoadedRepositoryOutOfViewPathsSelector
+  );
+  const trackedTopLevelEntries = useAppSelector((state) =>
+    revisionLocal
+      ? state.filesTree.trackedChildren[revisionLocal]?.[""]
+      : undefined
+  );
+  const isResolvingCoverageRef = useRef(false);
   const remainingScanPaths = useAppSelector(
     currentRepositoryRemainingScanPathsSelector
   );
@@ -163,6 +187,63 @@ export const ScanRepositoryBannerConnected = () => {
     }
     return t("filesTree.scanBanner.progressElapsed", { elapsed });
   };
+
+  const resolveMissingTrackedTopLevelPaths = useCallback(async (): Promise<
+    string[]
+  > => {
+    const isInView = createIsTopLevelPathInView(
+      activeViewRules,
+      outOfViewPaths
+    );
+    if (!isInView || !repositoryPath || !repositoryId) return [];
+    if (!revisionLocal || revisionLocal === ZERO_HASH) return [];
+    let entries = trackedTopLevelEntries;
+    if (!entries) {
+      const action = await dispatch(
+        filesTreeListTrackedChildren({
+          hashId: revisionLocal,
+          repositoryPath,
+          repository: repositoryId,
+          revision: revisionLocal,
+          path: "",
+          parentNodeId: 0,
+        })
+      );
+      if (!filesTreeListTrackedChildren.fulfilled.match(action)) return [];
+      entries = action.payload;
+    }
+    return collectMissingTrackedTopLevelPaths(
+      filesTreeNodes ?? [],
+      entries.map((entry) => entry.name),
+      isInView
+    );
+  }, [
+    activeViewRules,
+    dispatch,
+    filesTreeNodes,
+    outOfViewPaths,
+    repositoryId,
+    repositoryPath,
+    revisionLocal,
+    trackedTopLevelEntries,
+  ]);
+
+  const collectRemaining = useCallback(
+    async (coveredPaths: string[]): Promise<string[] | undefined> => {
+      if (isResolvingCoverageRef.current) return undefined;
+      isResolvingCoverageRef.current = true;
+      try {
+        return collectRemainingScanPaths(
+          filesTreeNodes ?? [],
+          coveredPaths,
+          await resolveMissingTrackedTopLevelPaths()
+        );
+      } finally {
+        isResolvingCoverageRef.current = false;
+      }
+    },
+    [filesTreeNodes, resolveMissingTrackedTopLevelPaths]
+  );
 
   const dispatchScopedScan = useCallback(
     (
@@ -218,41 +299,42 @@ export const ScanRepositoryBannerConnected = () => {
   );
 
   const dispatchScopedScanFromTree = useCallback(
-    (reason: "user" | "user-folder") => {
-      const nodes = filesTreeNodes ?? [];
-      const relativePaths = collectScanScopePaths(nodes);
-      dispatchScopedScan(
-        reason,
-        relativePaths,
-        collectRemainingScanPaths(nodes, relativePaths)
-      );
+    async (reason: "user" | "user-folder") => {
+      const relativePaths = collectScanScopePaths(filesTreeNodes ?? []);
+      if (relativePaths.length === 0) {
+        dispatchScopedScan(reason, relativePaths);
+        return;
+      }
+      const remaining = await collectRemaining(relativePaths);
+      if (remaining === undefined) return;
+      dispatchScopedScan(reason, relativePaths, remaining);
     },
-    [dispatchScopedScan, filesTreeNodes]
+    [collectRemaining, dispatchScopedScan, filesTreeNodes]
   );
 
-  const handleScan = useCallback(() => {
+  const handleScan = useCallback(async () => {
     if (!repositoryPath || !repositoryId) {
       return;
     }
     if (requiresScopedScan) {
       if (unscannedChanges?.folderRelativePath) {
+        const { folderPath, folderRelativePath } = unscannedChanges;
+        const remaining = await collectRemaining([folderRelativePath]);
+        if (remaining === undefined) return;
         void dispatch(
           loreRepositoryScan({
             reason: "user",
             repositoryPath,
             repositoryId,
-            folderPath: unscannedChanges.folderPath,
-            folderRelativePath: unscannedChanges.folderRelativePath,
-            remainingFolderRelativePaths: collectRemainingScanPaths(
-              filesTreeNodes ?? [],
-              [unscannedChanges.folderRelativePath]
-            ),
+            folderPath,
+            folderRelativePath,
+            remainingFolderRelativePaths: remaining,
             showProgress: true,
           })
         );
         return;
       }
-      dispatchScopedScanFromTree("user");
+      await dispatchScopedScanFromTree("user");
       return;
     }
     void dispatch(
@@ -264,19 +346,25 @@ export const ScanRepositoryBannerConnected = () => {
       })
     );
   }, [
+    collectRemaining,
     dispatch,
     dispatchScopedScanFromTree,
-    filesTreeNodes,
     repositoryId,
     repositoryPath,
     requiresScopedScan,
     unscannedChanges,
   ]);
 
-  const handleScanChanges = useCallback(() => {
+  const handleScanChanges = useCallback(async () => {
     if (!repositoryPath || !repositoryId || !unscannedChanges) return;
     const { folderPath, folderRelativePath } = unscannedChanges;
     if (folderRelativePath) {
+      let remainingProp = {};
+      if (lastScannedAt === undefined) {
+        const remaining = await collectRemaining([folderRelativePath]);
+        if (remaining === undefined) return;
+        remainingProp = { remainingFolderRelativePaths: remaining };
+      }
       void dispatch(
         loreRepositoryScan({
           reason: "user-folder",
@@ -284,14 +372,7 @@ export const ScanRepositoryBannerConnected = () => {
           repositoryId,
           folderPath,
           folderRelativePath,
-          ...(lastScannedAt === undefined
-            ? {
-                remainingFolderRelativePaths: collectRemainingScanPaths(
-                  filesTreeNodes ?? [],
-                  [folderRelativePath]
-                ),
-              }
-            : {}),
+          ...remainingProp,
           showProgress: true,
         })
       );
@@ -304,7 +385,7 @@ export const ScanRepositoryBannerConnected = () => {
     // Overflow widened to the repo root: on a large repo, scope to loaded
     // folders in the tree instead of walking the entire repository.
     if (requiresScopedScan) {
-      dispatchScopedScanFromTree("user-folder");
+      await dispatchScopedScanFromTree("user-folder");
       return;
     }
     void dispatch(
@@ -316,10 +397,10 @@ export const ScanRepositoryBannerConnected = () => {
       })
     );
   }, [
+    collectRemaining,
     dispatch,
     dispatchScopedScan,
     dispatchScopedScanFromTree,
-    filesTreeNodes,
     lastScannedAt,
     remainingScanPaths,
     repositoryId,

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScanRepositoryBannerConnected } from "../ScanRepositoryBannerConnected";
@@ -33,8 +33,11 @@ vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => {
     currentRepositoryScanStartedAtSelector: tag("scanStartedAt"),
     currentRepositoryScanStateSelector: tag("scanState"),
     currentRepositoryUnscannedChangesSelector: tag("unscannedChanges"),
+    lastLoadedRepositoryActiveViewRulesSelector: tag("activeViewRules"),
     lastLoadedRepositoryIdSelector: tag("repositoryId"),
+    lastLoadedRepositoryOutOfViewPathsSelector: tag("outOfViewPaths"),
     lastLoadedRepositoryRepositoryPathSelector: tag("repositoryPath"),
+    lastLoadedRepositoryRevisionLocalSelector: tag("revisionLocal"),
   };
 });
 
@@ -118,13 +121,13 @@ describe("ScanRepositoryBannerConnected — Stop", () => {
     expect(loreCancelMock).not.toHaveBeenCalled();
   });
 
-  it("starts a scan and cancels nothing when not scanning", () => {
+  it("starts a scan and cancels nothing when not scanning", async () => {
     setState({ scanState: "unscanned", scanCommandId: undefined });
     render(<ScanRepositoryBannerConnected />);
 
     fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
 
-    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(dispatchMock).toHaveBeenCalledTimes(1));
     expect(loreCancelMock).not.toHaveBeenCalled();
   });
 });
@@ -162,7 +165,7 @@ describe("ScanRepositoryBannerConnected — unscanned watcher changes", () => {
     });
   });
 
-  it("scopes root-level overflow Scan now on a large repo instead of scanning the full repo", () => {
+  it("scopes root-level overflow Scan now on a large repo instead of scanning the full repo", async () => {
     setState({
       scanState: "scanned",
       scanCommandId: undefined,
@@ -194,23 +197,25 @@ describe("ScanRepositoryBannerConnected — unscanned watcher changes", () => {
 
     fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
 
-    expect(dispatchMock).toHaveBeenCalledWith({
-      type: "lore/repositoryScan",
-      arg: {
-        reason: "user-folder",
-        repositoryPath: "/repo",
-        repositoryId: "repo-1",
-        folderPaths: ["/repo/Content", "/repo/Source"],
-        folderRelativePaths: ["Content", "Source"],
-        remainingFolderRelativePaths: [],
-        showProgress: true,
-      },
-    });
+    await waitFor(() =>
+      expect(dispatchMock).toHaveBeenCalledWith({
+        type: "lore/repositoryScan",
+        arg: {
+          reason: "user-folder",
+          repositoryPath: "/repo",
+          repositoryId: "repo-1",
+          folderPaths: ["/repo/Content", "/repo/Source"],
+          folderRelativePaths: ["Content", "Source"],
+          remainingFolderRelativePaths: [],
+          showProgress: true,
+        },
+      })
+    );
   });
 });
 
 describe("ScanRepositoryBannerConnected — large-repo scoping, progress/ETA, and folder cancel", () => {
-  it("scopes Scan now to loaded folders on large repos and never starts an unscoped scan", () => {
+  it("scopes Scan now to loaded folders on large repos and never starts an unscoped scan", async () => {
     setState({
       scanState: "unscanned",
       scanCommandId: undefined,
@@ -230,18 +235,20 @@ describe("ScanRepositoryBannerConnected — large-repo scoping, progress/ETA, an
 
     fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
 
-    expect(dispatchMock).toHaveBeenCalledWith({
-      type: "lore/repositoryScan",
-      arg: {
-        reason: "user",
-        repositoryPath: "/repo",
-        repositoryId: "repo-1",
-        folderPath: "/repo/Engine",
-        folderRelativePath: "Engine",
-        remainingFolderRelativePaths: [],
-        showProgress: true,
-      },
-    });
+    await waitFor(() =>
+      expect(dispatchMock).toHaveBeenCalledWith({
+        type: "lore/repositoryScan",
+        arg: {
+          reason: "user",
+          repositoryPath: "/repo",
+          repositoryId: "repo-1",
+          folderPath: "/repo/Engine",
+          folderRelativePath: "Engine",
+          remainingFolderRelativePaths: [],
+          showProgress: true,
+        },
+      })
+    );
   });
 
   it("shows guidance banner instead of running an unscoped scan when no folders are loaded on an uncounted repo", () => {

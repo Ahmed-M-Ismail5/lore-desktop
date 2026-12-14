@@ -4,8 +4,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  collectMissingTrackedTopLevelPaths,
   collectRemainingScanPaths,
   collectScanScopePaths,
+  createIsTopLevelPathInView,
   formatScanDuration,
   scanScopeKey,
 } from "../scanScope";
@@ -80,6 +82,94 @@ describe("collectRemainingScanPaths", () => {
     const nodes = [dir("Content", []), dir("Source", [])];
 
     expect(collectRemainingScanPaths(nodes, ["Content", "Source"])).toEqual([]);
+  });
+});
+
+describe("collectRemainingScanPaths with tracked folders missing on disk", () => {
+  it("keeps a tracked top-level folder missing on disk in the remaining folders", () => {
+    const nodes = [dir("Content", []), dir("Source")];
+
+    expect(collectRemainingScanPaths(nodes, ["Content"], ["Deleted"])).toEqual([
+      "Source",
+      "Deleted",
+    ]);
+  });
+});
+
+describe("collectMissingTrackedTopLevelPaths", () => {
+  const inView = () => true;
+
+  it("returns tracked names with no top-level node on disk", () => {
+    const nodes = [
+      dir("Content", []),
+      { ...dir("SubRepo"), isNestedRepository: true },
+      file("README.md"),
+    ];
+
+    expect(
+      collectMissingTrackedTopLevelPaths(
+        nodes,
+        ["Content", "Deleted", "SubRepo", "README.md", "Gone.txt"],
+        inView
+      )
+    ).toEqual(["Deleted", "Gone.txt"]);
+  });
+
+  it("returns nothing when every tracked entry exists on disk", () => {
+    const nodes = [dir("Content", []), dir("Source")];
+
+    expect(
+      collectMissingTrackedTopLevelPaths(nodes, ["Content", "Source"], inView)
+    ).toEqual([]);
+  });
+
+  it("drops tracked entries outside the view", () => {
+    expect(
+      collectMissingTrackedTopLevelPaths(
+        [],
+        ["Deleted", "Excluded"],
+        (path) => path !== "Excluded"
+      )
+    ).toEqual(["Deleted"]);
+  });
+
+  it("handles prototype-named entries", () => {
+    expect(
+      collectMissingTrackedTopLevelPaths([], ["toString", "__proto__"], inView)
+    ).toEqual(["toString", "__proto__"]);
+  });
+});
+
+describe("createIsTopLevelPathInView", () => {
+  it("is undefined until the view file has been read", () => {
+    expect(createIsTopLevelPathInView(undefined, [])).toBeUndefined();
+  });
+
+  it("includes everything but outOfViewPaths without a view", () => {
+    const isInView = createIsTopLevelPathInView([], ["Excluded"]);
+
+    expect(isInView?.("Content")).toBe(true);
+    expect(isInView?.("Excluded")).toBe(false);
+  });
+
+  it("is undefined when a missing view file is contradicted by outOfViewPaths", () => {
+    expect(createIsTopLevelPathInView(null, ["Excluded"])).toBeUndefined();
+    expect(createIsTopLevelPathInView(null, [])?.("Content")).toBe(true);
+  });
+
+  it("follows tree-shaped view rules, keeping folders with an in-view descendant", () => {
+    const isInView = createIsTopLevelPathInView(
+      ["/Excluded", "/Partial", "!/Partial/Kept"],
+      []
+    );
+
+    expect(isInView?.("Content")).toBe(true);
+    expect(isInView?.("Excluded")).toBe(false);
+    expect(isInView?.("Partial")).toBe(true);
+  });
+
+  it("is undefined for rules it cannot resolve per folder", () => {
+    expect(createIsTopLevelPathInView(["*.tmp"], [])).toBeUndefined();
   });
 });
 

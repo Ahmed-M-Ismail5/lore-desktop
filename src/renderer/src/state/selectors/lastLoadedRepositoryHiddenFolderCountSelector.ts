@@ -18,42 +18,46 @@ import { lastLoadedRepositoryOutOfViewPathsSelector } from "./lastLoadedReposito
 
 import type { FsNode } from "@shared/fs";
 
-function findNodeType(
+function collectNodeTypes(
   nodes: readonly FsNode[],
-  path: string
-): FsNode["type"] | undefined {
+  into: Map<string, FsNode["type"]>
+): Map<string, FsNode["type"]> {
   for (const node of nodes) {
-    if (node.relativePath === path) return node.type;
-    if (node.children) {
-      const found = findNodeType(node.children, path);
-      if (found) return found;
-    }
+    if (!into.has(node.relativePath)) into.set(node.relativePath, node.type);
+    if (node.children) collectNodeTypes(node.children, into);
   }
-  return undefined;
+  return into;
 }
 
 // A descendant of another excluded path is already covered by hiding that
 // ancestor — only the topmost entry per branch should add to the count.
-function isBoundaryPath(
-  path: string,
-  outOfViewPaths: readonly string[]
-): boolean {
-  return !outOfViewPaths.some(
-    (other) => other !== path && path.startsWith(`${other}/`)
-  );
+function isBoundaryPath(path: string, excluded: ReadonlySet<string>): boolean {
+  for (
+    let slash = path.lastIndexOf("/");
+    slash > 0;
+    slash = path.lastIndexOf("/", slash - 1)
+  ) {
+    if (excluded.has(path.slice(0, slash))) return false;
+  }
+  return true;
 }
 
+export const hiddenFolderBoundaryPathsSelector = createSelector(
+  [lastLoadedRepositoryOutOfViewPathsSelector],
+  (outOfViewPaths) => {
+    const excluded = new Set(outOfViewPaths);
+    return outOfViewPaths.filter((path) => isBoundaryPath(path, excluded));
+  }
+);
+
 export const lastLoadedRepositoryHiddenFolderCountSelector = createSelector(
-  [
-    lastLoadedRepositoryOutOfViewPathsSelector,
-    lastLoadedRepositoryFileTreeSelector,
-  ],
-  (outOfViewPaths, tree) => {
+  [hiddenFolderBoundaryPathsSelector, lastLoadedRepositoryFileTreeSelector],
+  (boundaryPaths, tree) => {
+    if (boundaryPaths.length === 0) return 0;
+    const types = collectNodeTypes(tree, new Map());
     let count = 0;
-    for (const path of outOfViewPaths) {
-      if (!isBoundaryPath(path, outOfViewPaths)) continue;
-      if (findNodeType(tree, path) === "file") continue;
-      count += 1;
+    for (const path of boundaryPaths) {
+      if (types.get(path) !== "file") count += 1;
     }
     return count;
   }

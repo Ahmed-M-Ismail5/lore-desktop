@@ -3,17 +3,21 @@
 
 import { describe, expect, it } from "vitest";
 
-import { lastLoadedRepositoryHiddenFolderCountSelector } from "../lastLoadedRepositoryHiddenFolderCountSelector";
+import {
+  hiddenFolderBoundaryPathsSelector,
+  lastLoadedRepositoryHiddenFolderCountSelector,
+} from "../lastLoadedRepositoryHiddenFolderCountSelector";
 
 import type { FsNode } from "@shared/fs";
 
-// resultFunc is the pure combiner createSelector wraps — exercised directly
-// so the fixture is (outOfViewPaths, tree), not a full RootState.
-const countHiddenFolders =
-  lastLoadedRepositoryHiddenFolderCountSelector.resultFunc as (
-    outOfViewPaths: readonly string[],
-    tree: readonly FsNode[]
-  ) => number;
+const countHiddenFolders = (
+  outOfViewPaths: readonly string[],
+  tree: readonly FsNode[]
+): number =>
+  lastLoadedRepositoryHiddenFolderCountSelector.resultFunc(
+    hiddenFolderBoundaryPathsSelector.resultFunc(outOfViewPaths),
+    tree
+  );
 
 const dir = (relativePath: string, children?: FsNode[]): FsNode => ({
   name: relativePath.split("/").pop()!,
@@ -67,4 +71,65 @@ describe("lastLoadedRepositoryHiddenFolderCountSelector", () => {
   it("counts a sparse-deleted path alongside a still-present excluded folder", () => {
     expect(countHiddenFolders(["Plugins", "Content"], [dir("Source")])).toBe(2);
   });
+
+  it("does not count a path nested several levels under an excluded ancestor", () => {
+    expect(
+      countHiddenFolders(
+        ["Game/Content", "Game/Content/Maps/Arena", "Game/ContentExtra"],
+        []
+      )
+    ).toBe(2);
+  });
+
+  it("matches the pairwise definition on mixed nested paths", () => {
+    const paths = [
+      "A",
+      "A/b",
+      "A/b/c.txt",
+      "B/x",
+      "B/x/y",
+      "B/xy",
+      "C/file.ini",
+      "D",
+      "D",
+      "E/f/g",
+    ];
+    const tree = [
+      dir("A", [dir("A/b", [file("A/b/c.txt")])]),
+      dir("C", [file("C/file.ini")]),
+      dir("E", [dir("E/f", [file("E/f/g")])]),
+    ];
+    const typeOf = (
+      nodes: readonly FsNode[],
+      p: string
+    ): string | undefined => {
+      for (const node of nodes) {
+        if (node.relativePath === p) return node.type;
+        const found = node.children && typeOf(node.children, p);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const expected = paths.filter(
+      (p) =>
+        !paths.some((o) => o !== p && p.startsWith(`${o}/`)) &&
+        typeOf(tree, p) !== "file"
+    ).length;
+    expect(countHiddenFolders(paths, tree)).toBe(expected);
+  });
+
+  it("stays linear at the size a full scan of a large repository reports", () => {
+    const paths: string[] = [];
+    const tree: FsNode[] = [];
+    for (let d = 0; d < 700; d++) {
+      const folder = `Game/Plugins/P${d}`;
+      const children: FsNode[] = [];
+      for (let f = 0; f < 100; f++) {
+        paths.push(`${folder}/f${f}.uasset`);
+        children.push(file(`${folder}/f${f}.uasset`));
+      }
+      tree.push(dir(folder, children));
+    }
+    expect(countHiddenFolders(paths, tree)).toBe(0);
+  }, 10_000);
 });

@@ -26,11 +26,13 @@ import {
   lastLoadedRepositoryRepositoryPathSelector,
   lastLoadedRepositoryRevisionLocalSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { buildRevealablePaths } from "@renderer/utils/buildRevealablePaths";
 import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -50,21 +52,7 @@ import type { FsNode } from "@shared/fs";
 const ZERO_HASH =
   "0000000000000000000000000000000000000000000000000000000000000000";
 
-// A directory's tracked level is only worth fetching if it might actually
-// reveal sparse-excluded content: either it's excluded itself, or some
-// exclusion is nested under it (a "mixed" directory, materialized on disk,
-// whose nodeId is still needed to learn a deeper exclusion's own nodeId).
-// Without this, every tracked-node-id-bearing folder qualifies — which,
-// since the root tracked listing covers the whole revision, is every
-// folder in the repo once the toggle is on.
-function mightRevealExcludedContent(
-  path: string,
-  outOfViewPaths: readonly string[]
-): boolean {
-  return outOfViewPaths.some(
-    (excluded) => excluded === path || excluded.startsWith(`${path}/`)
-  );
-}
+const EMPTY_REVEALABLE_PATHS: ReadonlySet<string> = new Set();
 
 export interface IFilesTreeConnectedProps {
   scrollElement?: HTMLElement | null;
@@ -92,6 +80,13 @@ export const FilesTreeConnected = ({
   );
   const outOfViewPaths = useAppSelector(
     lastLoadedRepositoryOutOfViewPathsSelector
+  );
+  const revealablePaths = useMemo(
+    () =>
+      showOutOfView
+        ? buildRevealablePaths(outOfViewPaths)
+        : EMPTY_REVEALABLE_PATHS,
+    [showOutOfView, outOfViewPaths]
   );
   const isVirtualizedRepository = useAppSelector(
     lastLoadedRepositoryIsVirtualizedSelector
@@ -206,7 +201,7 @@ export const FilesTreeConnected = ({
           node.trackedNodeId !== undefined &&
           trackedChildrenForRevision?.[node.relativePath] === undefined &&
           !failedTrackedPathsRef.current[`${hashId}:${node.relativePath}`] &&
-          mightRevealExcludedContent(node.relativePath, outOfViewPaths)
+          revealablePaths.has(node.relativePath)
         ) {
           fetchTrackedChildren(node.relativePath, node.trackedNodeId);
         }
@@ -219,7 +214,7 @@ export const FilesTreeConnected = ({
     hashId,
     filesTree,
     trackedChildrenForRevision,
-    outOfViewPaths,
+    revealablePaths,
     fetchTrackedChildren,
   ]);
 
@@ -315,7 +310,7 @@ export const FilesTreeConnected = ({
         showOutOfView &&
         node.trackedNodeId !== undefined &&
         trackedChildrenForRevision?.[node.relativePath] === undefined &&
-        mightRevealExcludedContent(node.relativePath, outOfViewPaths)
+        revealablePaths.has(node.relativePath)
       ) {
         fetchTrackedChildren(node.relativePath, node.trackedNodeId, operation);
       }
@@ -325,7 +320,7 @@ export const FilesTreeConnected = ({
       dispatch,
       showOutOfView,
       trackedChildrenForRevision,
-      outOfViewPaths,
+      revealablePaths,
       fetchTrackedChildren,
     ]
   );

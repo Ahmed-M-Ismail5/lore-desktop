@@ -9,7 +9,6 @@ import {
   Tooltip,
   XMarkIcon,
   themeVars,
-  zIndexes,
 } from "@epicgames/eds-react";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { LONG_RUNNING_THRESHOLD_MS } from "@renderer/state/middlewares/longRunningOperationsMiddleware";
@@ -36,11 +35,8 @@ import type {
 } from "@renderer/utils/syncProgress";
 import type { TFunction } from "i18next";
 
-const containerStyle: CssProps = {
-  position: "absolute",
-  right: 0,
-  bottom: 0,
-  zIndex: zIndexes.snackbar,
+// Positioned by BottomOverlayDock.
+export const toastContainerStyle: CssProps = {
   display: "flex",
   flexDirection: "column-reverse",
 };
@@ -234,7 +230,7 @@ export const BackgroundProcessesToastConnected = () => {
 
   // Rows aren't named `process`: Emotion's array-css transform reads process.env.
   return isExpanded ? (
-    <div css={containerStyle}>
+    <div css={toastContainerStyle}>
       {processes.map((row) => {
         const { progress } = row;
         const isFailed = row.status === ProcessStatus.FAILED;

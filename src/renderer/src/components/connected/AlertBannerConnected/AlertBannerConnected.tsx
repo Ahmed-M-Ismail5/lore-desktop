@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { AlertBanner, themeVars, zIndexes } from "@epicgames/eds-react";
+import { AlertBanner, themeVars } from "@epicgames/eds-react";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { removeAlertBanner } from "@renderer/state/slices/alertBannersSlice";
 import { spacing } from "@renderer/theme/spacing";
@@ -12,23 +12,28 @@ import type { CssProps } from "@renderer/theme/styles";
 
 const FADE_DURATION_MS = 200;
 
-const containerStyle: CssProps = {
-  position: "absolute",
-  left: "50%",
-  transform: "translate(-50%)",
-  bottom: 0,
-  zIndex: zIndexes.snackbar,
+// Positioned by BottomOverlayDock; minWidth lets long messages wrap in its slot.
+export const alertBannerContainerStyle: CssProps = {
   display: "flex",
   flexDirection: "column-reverse",
+  minWidth: 0,
 };
 
-const bannerStyle: CssProps = {
+export const bannerStyle: CssProps = {
   marginBottom: themeVars.size.dimension[8],
   // Balance the left inset against the absolutely-positioned close button.
   paddingLeft: spacing(4),
+  // EDS gives the banner's content row no min-width, so an unbroken path or
+  // token would hold it wider than the dock slot instead of wrapping.
+  overflowWrap: "anywhere",
+  "& > *": {
+    minWidth: 0,
+  },
 };
 
-const fadeStyle: CssProps = {
+export const fadeStyle: CssProps = {
+  minWidth: 0,
+  maxWidth: "100%",
   transition: `opacity ${FADE_DURATION_MS}ms ease-in-out`,
 };
 
@@ -82,8 +87,10 @@ const AlertBannerItem = memo(function AlertBannerItem({
 export const AlertBannerConnected = () => {
   const alerts = useAppSelector((state) => state.alertBanners.alerts);
 
+  if (alerts.length === 0) return null;
+
   return (
-    <div css={containerStyle}>
+    <div css={alertBannerContainerStyle}>
       {alerts.map((alert) => (
         <AlertBannerItem key={alert.id} alert={alert} />
       ))}

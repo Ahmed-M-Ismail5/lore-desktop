@@ -10,6 +10,7 @@ import { Provider } from "react-redux";
 import { unstable_HistoryRouter as Router } from "react-router-dom";
 
 import { App } from "./App";
+import { BottomOverlayDock } from "./components/BottomOverlayDock";
 import { AlertBannerConnected } from "./components/connected/AlertBannerConnected";
 import { AppShellConnected } from "./components/connected/AppShellConnected";
 import { BackgroundProcessesToastConnected } from "./components/connected/BackgroundProcessesToastConnected";
@@ -61,8 +62,10 @@ createRoot(rootElement).render(
         <ConfirmationDialogConnected />
         <LocalChangesBlockedDialogConnected />
         <UefnUnsupportedDialogConnected />
-        <BackgroundProcessesToastConnected />
-        <AlertBannerConnected />
+        <BottomOverlayDock
+          banner={<AlertBannerConnected />}
+          toast={<BackgroundProcessesToastConnected />}
+        />
         <UpdatesModalConnected />
         <PluginsScreenConnected />
         <InstallPluginModalConnected />

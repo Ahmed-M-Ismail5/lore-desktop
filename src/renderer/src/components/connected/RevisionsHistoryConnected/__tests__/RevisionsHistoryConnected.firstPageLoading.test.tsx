@@ -18,7 +18,7 @@ import revisionsReducer, {
 import submitFlowReducer from "@renderer/state/slices/submitFlowSlice";
 import usersReducer from "@renderer/state/slices/usersSlice";
 import i18n from "@renderer/utils/i18n";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { act } from "react";
 import { I18nextProvider } from "react-i18next";
 import { Provider } from "react-redux";
@@ -142,6 +142,11 @@ describe("RevisionsHistoryConnected first-page loading", () => {
     renderList(store);
 
     expect(screen.getByRole("status").textContent).toBe("Loading revisions…");
+    expect(
+      within(screen.getByRole("status")).getByRole("progressbar", {
+        name: "Loading revisions…",
+      })
+    ).toBeTruthy();
     expect(
       store.getState().revisions.pendingFirstPageReads[
         `${REPO_ID}:${OLD_BRANCH}`

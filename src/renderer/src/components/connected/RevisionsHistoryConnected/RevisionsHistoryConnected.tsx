@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { Text } from "@epicgames/eds-react";
+import { ProgressIndicator, Text } from "@epicgames/eds-react";
 import { RevisionHistoryItem } from "@renderer/components/RevisionHistoryItem";
 import {
   REVISION_COLUMNS_NARROW,
@@ -103,6 +103,13 @@ const revisionItemRowStyle: CssProps = {
 };
 const switchingPlaceholderStyle: CssProps = {
   padding: spacing(2, 0),
+};
+
+const loadingPlaceholderStyle: CssProps = {
+  ...switchingPlaceholderStyle,
+  display: "flex",
+  alignItems: "center",
+  gap: spacing(1.5),
 };
 
 export interface IRevisionsHistoryConnectedProps {
@@ -468,7 +475,11 @@ export const RevisionsHistoryConnected = ({
             {isLoadingFirstPage &&
               !isSwitchingBranch &&
               revisions.length === 0 && (
-                <div role="status" css={switchingPlaceholderStyle}>
+                <div role="status" css={loadingPlaceholderStyle}>
+                  <ProgressIndicator
+                    variant="circular"
+                    aria-label={t("revisions.loading")}
+                  />
                   <Text variant="listMD" color="secondary">
                     {t("revisions.loading")}
                   </Text>

@@ -222,6 +222,10 @@ describe("RevisionsGraphConnected viewing a branch pans to its head", () => {
     advance(1);
 
     expect(animatedPans(fitNodesInViewport)).toEqual(["r3"]);
+    expect(fitNodesInViewport).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "r3" }),
+      { animate: true }
+    );
     expect(pulse).toHaveBeenCalledTimes(1);
   });
 

@@ -58,6 +58,7 @@ const rightPanCursor = css`
 
 export interface IFitToViewportOptions {
   animate?: boolean;
+  resetScale?: boolean;
 }
 
 export interface IUseViewportCallbacks {
@@ -84,6 +85,7 @@ export const useViewport = (
   const rmbZoomActiveRef = useRef(false);
   const panFrameRef = useRef<number | null>(null);
   const silentTransformRef = useRef(false);
+  const holdSettledScaleRef = useRef(false);
   const settlePanRef = useRef<((completed?: boolean) => void) | null>(null);
   const cancelPan = useCallback(() => {
     if (panFrameRef.current !== null) {
@@ -220,6 +222,7 @@ export const useViewport = (
         })
         // Separate namespace so this doesn't replace the "end" handler above.
         .on("end.dateAxis", (e: D3ZoomEvent<HTMLDivElement, unknown>) => {
+          if (holdSettledScaleRef.current) return;
           const k = e.transform.k;
           setSettledScale((prev) => (prev === k ? prev : k));
         });
@@ -328,7 +331,8 @@ export const useViewport = (
 
       const container = containerRef.current;
       const startTransform = zoomTransform(container);
-      const targetScale = options?.animate ? startTransform.k : BASE_SCALE;
+      const targetScale =
+        options?.animate && !options.resetScale ? startTransform.k : BASE_SCALE;
       const transformX = containerWidth / 2 - point.x * targetScale;
       const transformY = containerHeight / 2 - point.y * targetScale;
 
@@ -364,10 +368,20 @@ export const useViewport = (
           const settle = (completed = false) => {
             panFrameRef.current = null;
             settlePanRef.current = null;
+            if (holdSettledScaleRef.current) {
+              holdSettledScaleRef.current = false;
+              const k = zoomTransform(container).k;
+              setSettledScale((prev) => (prev === k ? prev : k));
+            }
             resolve(completed);
           };
           settlePanRef.current = settle;
+          holdSettledScaleRef.current = !!options.resetScale;
           const startTime = performance.now();
+          const startCentreX =
+            (containerWidth / 2 - startTransform.x) / startTransform.k;
+          const startCentreY =
+            (containerHeight / 2 - startTransform.y) / startTransform.k;
           const step = (now: number) => {
             const zoomBehavior = zoomRef.current;
             if (!zoomBehavior) {
@@ -379,6 +393,23 @@ export const useViewport = (
             if (t >= 1) {
               zoomBehavior.transform(sel, transform);
               settle(true);
+              return;
+            }
+            if (options.resetScale) {
+              const k =
+                startTransform.k + (targetScale - startTransform.k) * eased;
+              const centreX = startCentreX + (point.x - startCentreX) * eased;
+              const centreY = startCentreY + (point.y - startCentreY) * eased;
+              zoomBehavior.transform(
+                sel,
+                zoomIdentity
+                  .translate(
+                    containerWidth / 2 - centreX * k,
+                    containerHeight / 2 - centreY * k
+                  )
+                  .scale(k)
+              );
+              panFrameRef.current = requestAnimationFrame(step);
               return;
             }
             zoomBehavior.transform(

@@ -347,7 +347,7 @@ describe("RevisionsGraphConnected branch pulse", () => {
 
     expect(fitNodesInViewport).toHaveBeenLastCalledWith(
       expect.objectContaining({ id: "r2" }),
-      { animate: true }
+      { animate: true, resetScale: true }
     );
     expect(pulse).not.toHaveBeenCalled();
     expect(store.getState().revisionsSlice.branchPulse).toBeNull();

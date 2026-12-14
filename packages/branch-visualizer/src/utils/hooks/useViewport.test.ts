@@ -7,6 +7,7 @@
 import { renderHook, act } from "@testing-library/react";
 
 import { useViewport } from "./useViewport";
+import { BASE_SCALE } from "../graph/constants";
 
 import type { IGraphBounds } from "./useViewport";
 
@@ -660,15 +661,13 @@ describe("useViewport", () => {
     };
 
     const startPan = (
-      result: ReturnType<typeof mountWithContainer>["result"]
+      result: ReturnType<typeof mountWithContainer>["result"],
+      options: { animate: boolean; resetScale?: boolean } = { animate: true }
     ) => {
       let settled = false;
       let pan: Promise<boolean> = Promise.resolve(true);
       act(() => {
-        pan = result.current.fitToViewport(
-          { x: 100, y: 50 },
-          { animate: true }
-        );
+        pan = result.current.fitToViewport({ x: 100, y: 50 }, options);
         void pan.then(() => {
           settled = true;
         });
@@ -714,6 +713,69 @@ describe("useViewport", () => {
       expect(result.current.viewport).toEqual(target);
       expect(frames.length).toBe(2);
       expect(isSettled()).toBe(true);
+    });
+
+    it("with resetScale the scale glides from the current zoom to the default while the point glides to the centre, and the last frame lands exactly", async () => {
+      const { result } = mountWithContainer();
+      act(() => {
+        result.current.zoomOut();
+      });
+      const startScale = result.current.viewport.scale;
+      expect(startScale).toBeLessThan(BASE_SCALE);
+
+      const { pan } = startPan(result, { animate: true, resetScale: true });
+
+      act(() => frames[0](1160));
+      expect(result.current.viewport.scale).toBeGreaterThan(startScale);
+      expect(result.current.viewport.scale).toBeLessThan(BASE_SCALE);
+
+      act(() => frames[1](1320));
+      await act(() => pan);
+      await expect(pan).resolves.toBe(true);
+      expect(result.current.viewport).toEqual({
+        x: 400 - 100 * BASE_SCALE,
+        y: 300 - 50 * BASE_SCALE,
+        scale: BASE_SCALE,
+      });
+    });
+
+    it("holds settledScale during a resetScale fit", async () => {
+      const { result } = mountWithContainer();
+      act(() => {
+        result.current.zoomOut();
+      });
+      const startScale = result.current.viewport.scale;
+      expect(result.current.settledScale).toBe(startScale);
+
+      const { pan } = startPan(result, { animate: true, resetScale: true });
+      act(() => frames[0](1160));
+      expect(result.current.viewport.scale).not.toBe(startScale);
+      expect(result.current.settledScale).toBe(startScale);
+
+      act(() => frames[1](1320));
+      await act(() => pan);
+      expect(result.current.settledScale).toBe(BASE_SCALE);
+    });
+
+    it("a cancelled resetScale fit leaves settledScale at the scale the viewport was left at", async () => {
+      const { result } = mountWithContainer();
+      act(() => {
+        result.current.zoomOut();
+      });
+      const startScale = result.current.viewport.scale;
+
+      const { pan } = startPan(result, { animate: true, resetScale: true });
+      act(() => frames[0](1160));
+      const midScale = result.current.viewport.scale;
+      expect(midScale).not.toBe(startScale);
+
+      act(() => {
+        void result.current.fitToViewport(null);
+      });
+      await act(() => pan);
+      await expect(pan).resolves.toBe(false);
+      expect(result.current.viewport.scale).toBe(midScale);
+      expect(result.current.settledScale).toBe(midScale);
     });
 
     it("a wheel gesture during the pan cancels the pending frame and settles the pan", async () => {

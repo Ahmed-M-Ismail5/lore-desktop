@@ -288,6 +288,7 @@ describe("RevisionsGraphConnected focus request", () => {
     expect(fit).toHaveBeenCalledTimes(1);
     expect(fit).toHaveBeenCalledWith(expect.objectContaining({ id: "r2" }), {
       animate: true,
+      resetScale: true,
     });
     expect(pulse).not.toHaveBeenCalled();
 
@@ -296,6 +297,44 @@ describe("RevisionsGraphConnected focus request", () => {
 
     expect(pulse).toHaveBeenCalledTimes(1);
     expect(pulse).toHaveBeenCalledWith("b1");
+  });
+
+  it("a focus on a revision in view at another zoom pans to reset the zoom and pulses once the pan settles", async () => {
+    const { store } = makeStore();
+    const { fit, settles } = deferredPans();
+    const { controller } = renderGraph({
+      store,
+      fitNodesInViewport: fit,
+      viewport: { ...IN_VIEW, scale: 0.5 },
+    });
+    const pulse = vi.spyOn(controller, "pulse");
+    fit.mockClear();
+    settles.length = 0;
+
+    request(store, "b1", null);
+
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(fit).toHaveBeenCalledWith(expect.objectContaining({ id: "r2" }), {
+      animate: true,
+      resetScale: true,
+    });
+    expect(pulse).not.toHaveBeenCalled();
+
+    settles[0]();
+    await flush();
+
+    expect(pulse).toHaveBeenCalledWith("b1");
+  });
+
+  it("a revision focus in view at the default zoom does not pan", () => {
+    const { store } = makeStore();
+    const fit = vi.fn();
+    renderGraph({ store, fitNodesInViewport: fit, viewport: IN_VIEW });
+    fit.mockClear();
+
+    request(store, "b1", "r2");
+
+    expect(fit).not.toHaveBeenCalled();
   });
 
   it("a revision focus selects the revision and its lane without pulsing, and does nothing visible when the node is in view", () => {
@@ -337,6 +376,7 @@ describe("RevisionsGraphConnected focus request", () => {
 
     expect(fit).toHaveBeenCalledWith(expect.objectContaining({ id: "r1" }), {
       animate: true,
+      resetScale: true,
     });
     expect(selection(store).selectedRevisionId).toBe("r1");
 
@@ -422,7 +462,7 @@ describe("RevisionsGraphConnected focus request", () => {
     expect(fit).toHaveBeenCalledTimes(1);
     expect(fit).toHaveBeenCalledWith(
       expect.objectContaining({ id: "label:b5" }),
-      { animate: true }
+      { animate: true, resetScale: true }
     );
     expect(pulse).not.toHaveBeenCalled();
 
@@ -538,6 +578,7 @@ describe("RevisionsGraphConnected focus request", () => {
     expect(fit).toHaveBeenCalledTimes(1);
     expect(fit).toHaveBeenCalledWith(expect.objectContaining({ id: "r3" }), {
       animate: true,
+      resetScale: true,
     });
   });
 
@@ -627,7 +668,7 @@ describe("RevisionsGraphConnected focus request", () => {
 
       expect(
         fit.mock.calls.map(([node, options]) => [node.id, options])
-      ).toEqual([["r3", { animate: true }]]);
+      ).toEqual([["r3", { animate: true, resetScale: true }]]);
     });
 
     it("without a focus the late refit to the personal tip still happens", () => {
@@ -781,7 +822,7 @@ describe("RevisionsGraphConnected focus request", () => {
 
         expect(fit).toHaveBeenCalledWith(
           expect.objectContaining({ id: "r9" }),
-          { animate: true }
+          { animate: true, resetScale: true }
         );
         expect(selection(store).selectedBranchId).toBe("b9");
       });

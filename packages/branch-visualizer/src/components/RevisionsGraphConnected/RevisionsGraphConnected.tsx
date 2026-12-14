@@ -472,10 +472,15 @@ export const RevisionsGraphConnected = ({
   }, [selectedBranchId, selectedRevisionId, stopFocusMotion]);
 
   const trackPan = useCallback(
-    (seq: number, node: TGraphNode, pulseBranchId: string | null) => {
+    (
+      seq: number,
+      node: TGraphNode,
+      pulseBranchId: string | null,
+      options: IFitToViewportOptions = { animate: true }
+    ) => {
       const pan = { seq, hostPulse: null as string | null };
       focusPanRef.current = pan;
-      void Promise.resolve(fitNodesInViewport(node, { animate: true })).then(
+      void Promise.resolve(fitNodesInViewport(node, options)).then(
         (completed) => {
           if (focusPanRef.current !== pan) return;
           focusPanRef.current = null;
@@ -704,13 +709,17 @@ export const RevisionsGraphConnected = ({
 
     if (
       initialFitServesFocus ||
-      isNodeInView(node, viewport, viewportDimensions)
+      (viewport.scale === BASE_SCALE &&
+        isNodeInView(node, viewport, viewportDimensions))
     ) {
       if (pulse) branchStateController?.pulse(branchId);
       return;
     }
 
-    trackPan(seq, node, pulse ? branchId : null);
+    trackPan(seq, node, pulse ? branchId : null, {
+      animate: true,
+      resetScale: true,
+    });
   }, [
     focusRequest,
     focusResolution,

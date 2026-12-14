@@ -345,7 +345,7 @@ describe("RevisionsGraphConnected label click", () => {
     });
     expect(fitNodesInViewport).toHaveBeenCalledWith(
       expect.objectContaining({ id: "r2" }),
-      { animate: true }
+      { animate: true, resetScale: true }
     );
     fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
     await act(async () => {

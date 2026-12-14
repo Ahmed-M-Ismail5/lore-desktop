@@ -11,6 +11,7 @@ import {
   ARRIVAL_FLUSH_INTERVAL_MS,
   DATED_FETCH_CAP,
   INITIAL_LOAD_REVISION_COUNT,
+  PROGRESSIVE_STEP_MIN_MS,
 } from "../../utils/graph/constants";
 import {
   getRevisionFetchTelemetry,
@@ -196,6 +197,36 @@ const createPlatformPayload = (
 // store writes they produce.
 const drainBranchArrivals = () => {
   vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);
+};
+
+const answerTipWalks = (
+  ipcProvider: ReturnType<typeof createMockIpcProvider>,
+  timestamp: number
+) => {
+  for (const call of [...ipcProvider.sendCalls]) {
+    if (
+      call.commandName !== (LoreCommands.REVISION_HISTORY as string) ||
+      (call.args as { Length?: number }).Length !== 1
+    ) {
+      continue;
+    }
+    ipcProvider.triggerCallback(
+      createLorePayload(call.commandId, LoreEventTag.REVISION_HISTORY_ENTRY, {
+        revision: (call.args as { Revision: string }).Revision,
+        revisionNumber: 1,
+        parent: ["tip-parent", ""],
+      })
+    );
+    ipcProvider.triggerCallback(
+      createLorePayload(call.commandId, LoreEventTag.METADATA, {
+        key: "timestamp",
+        value: { tag: 0, tagName: "number", data: String(timestamp) },
+      })
+    );
+    ipcProvider.triggerCallback(
+      createLorePayload(call.commandId, LoreEventTag.COMPLETE, {})
+    );
+  }
 };
 
 const seedCutoffThrough = (
@@ -730,7 +761,7 @@ describe("ipcMiddleware", () => {
         expect(revisionHistoryPayloads()[0]).toMatchObject({ length: 100 });
 
         dispatchMock.mockClear();
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
 
         const payloads = revisionHistoryPayloads();
         expect(payloads.length).toBeGreaterThanOrEqual(1);
@@ -1732,7 +1763,9 @@ describe("ipcMiddleware", () => {
         const firstCommandId = ipcProvider.sendCalls[0].commandId;
 
         ipcProvider.triggerCallback(
-          createLorePayload(firstCommandId, LoreEventTag.COMPLETE, { status: 1 })
+          createLorePayload(firstCommandId, LoreEventTag.COMPLETE, {
+            status: 1,
+          })
         );
 
         void middleware(userInfoRequested({ userIds: ["user-1"] }));
@@ -2915,9 +2948,7 @@ describe("ipcMiddleware", () => {
         );
       });
 
-      it.each([
-        ["COMPLETE", LoreEventTag.COMPLETE],
-      ])(
+      it.each([["COMPLETE", LoreEventTag.COMPLETE]])(
         "Should dispatch deleteBranch when the disambiguation BRANCH_INFO terminates with %s and no data event (branch no longer listed)",
         (_name, terminalTag) => {
           mockedState.branchesSlice = {
@@ -4547,13 +4578,13 @@ describe("ipcMiddleware", () => {
       it("walks the hidden parent again from the merge parent when the first bounded walk returned nothing", () => {
         const middleware = resolveHiddenParent();
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
 
         expect(progressiveSends().map((call) => call.args)).toEqual([
           expect.objectContaining({
             Revision: "parent-rev",
             Local: true,
-            date: CUTOFF - 500,
+            date: CUTOFF - PROGRESSIVE_STEP_MIN_MS,
             Length: 2147483647,
             only_branch: true,
           }),
@@ -4578,11 +4609,14 @@ describe("ipcMiddleware", () => {
           },
         };
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
 
         const [chunk] = progressiveSends();
         expect(chunk.args).toEqual(
-          expect.objectContaining({ Revision: "a-older", date: CUTOFF - 500 })
+          expect.objectContaining({
+            Revision: "a-older",
+            date: CUTOFF - PROGRESSIVE_STEP_MIN_MS,
+          })
         );
 
         ipcProvider.triggerCallback(
@@ -4637,7 +4671,7 @@ describe("ipcMiddleware", () => {
           },
         };
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
 
         expect(progressiveSends()).toEqual([]);
       });
@@ -4649,13 +4683,13 @@ describe("ipcMiddleware", () => {
           revealedArchivedBranchIds: ["archived-feature"],
         };
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
 
         expect(progressiveSends().map((call) => call.args)).toEqual([
           expect.objectContaining({
             Revision: "archived-tip",
             Remote: true,
-            date: CUTOFF - 500,
+            date: CUTOFF - PROGRESSIVE_STEP_MIN_MS,
           }),
         ]);
       });
@@ -4687,7 +4721,7 @@ describe("ipcMiddleware", () => {
           },
         };
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
 
         expect(
           progressiveSends().map(
@@ -4696,10 +4730,10 @@ describe("ipcMiddleware", () => {
         ).toEqual(["parent-2"]);
       });
 
-      it("resets the window after a hidden-parent round that added revisions and doubles it after an empty one", () => {
+      it("widens the step after a hidden-parent round that added one revision and again after an empty one", () => {
         const middleware = resolveHiddenParent();
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
         const [first] = progressiveSends();
         ipcProvider.triggerCallback(
           createLorePayload(
@@ -4721,10 +4755,12 @@ describe("ipcMiddleware", () => {
         );
         ipcProvider.sendCalls.length = 0;
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
         const [second] = progressiveSends();
         expect(second.args).toEqual(
-          expect.objectContaining({ date: CUTOFF - 500 })
+          expect.objectContaining({
+            date: CUTOFF - 4 * PROGRESSIVE_STEP_MIN_MS,
+          })
         );
         ipcProvider.triggerCallback(
           createLorePayload(second.commandId, LoreEventTag.COMPLETE, {
@@ -4733,9 +4769,11 @@ describe("ipcMiddleware", () => {
         );
         ipcProvider.sendCalls.length = 0;
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
         expect(progressiveSends()[0].args).toEqual(
-          expect.objectContaining({ date: CUTOFF - 1000 })
+          expect.objectContaining({
+            date: CUTOFF - 16 * PROGRESSIVE_STEP_MIN_MS,
+          })
         );
       });
     });
@@ -4853,7 +4891,7 @@ describe("ipcMiddleware", () => {
         });
       });
 
-      it("Should release held branches on current branch COMPLETE with the cutoff date and the dated length cap", () => {
+      it("Should ask a held branch for its tip and walk it to the cutoff with the dated length cap when the tip is newer", () => {
         const middleware =
           createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
         void middleware(branchListRequested());
@@ -4892,9 +4930,15 @@ describe("ipcMiddleware", () => {
           1700000000
         );
 
+        expect(revisionHistorySends()[1].args).toMatchObject({
+          Revision: "abc123",
+          Length: 1,
+        });
+        answerTipWalks(ipcProvider, 1700000001);
+
         const sends = revisionHistorySends();
-        expect(sends).toHaveLength(2);
-        expect(sends[1].args).toMatchObject({
+        expect(sends).toHaveLength(3);
+        expect(sends[2].args).toMatchObject({
           Branch: "branch-other",
           date: 1700000000,
           Length: DATED_FETCH_CAP,
@@ -4952,6 +4996,7 @@ describe("ipcMiddleware", () => {
           })
         );
         vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);
+        answerTipWalks(ipcProvider, 1700000001);
 
         const revHistoryDispatches = dispatchMock.mock.calls.filter(
           (call: unknown[]) =>
@@ -5011,15 +5056,16 @@ describe("ipcMiddleware", () => {
           )
         );
 
+        answerTipWalks(ipcProvider, 1700000001);
+
         const sends = revisionHistorySends();
-        expect(sends).toHaveLength(2);
-        expect(sends[1].args).toMatchObject({
+        expect(sends).toHaveLength(3);
+        expect(sends[2].args).toMatchObject({
           Branch: "branch-other",
           Length: DATED_FETCH_CAP,
         });
-        expect((sends[1].args as Record<string, unknown>).date).toBeUndefined();
+        expect((sends[2].args as Record<string, unknown>).date).toBeUndefined();
       });
-
     });
 
     describe("progressive load visibility gating", () => {
@@ -5067,7 +5113,7 @@ describe("ipcMiddleware", () => {
           }
         });
 
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
+        void middleware(progressiveLoadRequested());
 
         const sent = ipcProvider.sendCalls.filter(
           (c) => c.commandName === (LoreCommands.REVISION_HISTORY as string)
@@ -5077,6 +5123,13 @@ describe("ipcMiddleware", () => {
 
         // Complete every round command with no entries: an empty round.
         for (const cmd of sent) {
+          ipcProvider.triggerCallback(
+            createLorePayload(cmd.commandId, LoreEventTag.COMPLETE, {
+              status: 0,
+            })
+          );
+        }
+        for (const cmd of ipcProvider.sendCalls.slice(sent.length)) {
           ipcProvider.triggerCallback(
             createLorePayload(cmd.commandId, LoreEventTag.COMPLETE, {
               status: 0,
@@ -5100,7 +5153,7 @@ describe("ipcMiddleware", () => {
         };
       };
 
-      it("empty round while visible doubles and re-requests", () => {
+      it("empty round while visible re-requests", () => {
         mockedState = stateWithCutoff(true);
         const { retries } = runEmptyRound();
         expect(retries).toBe(1);
@@ -5114,8 +5167,16 @@ describe("ipcMiddleware", () => {
       });
     });
 
-    describe("progressiveLoadRequested payload", () => {
-      it("Should compute next cutoff using payload.visibleSpan when provided", () => {
+    describe("first progressive step", () => {
+      const firstRoundDate = (initialTimeSpan: number, revisionsLoaded = 0) => {
+        const loaded: Record<string, unknown> = {};
+        for (let i = 0; i < revisionsLoaded; i++) {
+          loaded[`r${i}`] = {
+            revision: `r${i}`,
+            parent: [],
+            metadata: { branch: "b1", timestamp: 1_000_000 + i },
+          };
+        }
         mockedState = createMockState({
           branchesSlice: {
             ...(createMockState().branchesSlice as Record<string, unknown>),
@@ -5140,56 +5201,8 @@ describe("ipcMiddleware", () => {
           revisionsSlice: {
             ...(createMockState().revisionsSlice as Record<string, unknown>),
             currentCutoffDate: 1_000_000,
-            initialTimeSpan: 100,
-          },
-        });
-
-        const middleware =
-          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
-        void middleware(progressiveLoadRequested({ visibleSpan: 500 }));
-
-        const revHistoryDispatches = dispatchMock.mock.calls.filter(
-          (call: unknown[]) =>
-            (call[0] as { type: string }).type ===
-            "revisions/revisionHistoryRequested"
-        );
-        expect(revHistoryDispatches.length).toBeGreaterThanOrEqual(1);
-        // cutoff = currentCutoffDate - span * chunkMultiplier(1) = 1_000_000 - 500 = 999_500
-        expect(
-          (
-            revHistoryDispatches[0][0] as {
-              payload: Record<string, unknown>;
-            }
-          ).payload.date
-        ).toBe(999_500);
-      });
-
-      it("Should fall back to initialTimeSpan when payload is absent", () => {
-        mockedState = createMockState({
-          branchesSlice: {
-            ...(createMockState().branchesSlice as Record<string, unknown>),
-            list: {
-              local: [
-                {
-                  location: LoreBranchLocation.LOCAL,
-                  id: "b1",
-                  name: "main",
-                  category: "default",
-                  latest: "rev-latest",
-                  stack: [],
-                  creator: "u1",
-                  created: 0,
-                  isCurrent: true,
-                },
-              ],
-              remote: [],
-            },
-            currentBranchId: "b1",
-          },
-          revisionsSlice: {
-            ...(createMockState().revisionsSlice as Record<string, unknown>),
-            currentCutoffDate: 1_000_000,
-            initialTimeSpan: 200,
+            initialTimeSpan,
+            list: { local: { b1: loaded }, remote: {} },
           },
         });
 
@@ -5197,20 +5210,24 @@ describe("ipcMiddleware", () => {
           createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
         void middleware(progressiveLoadRequested());
 
-        const revHistoryDispatches = dispatchMock.mock.calls.filter(
+        const [firstWalk] = dispatchMock.mock.calls.filter(
           (call: unknown[]) =>
             (call[0] as { type: string }).type ===
             "revisions/revisionHistoryRequested"
         );
-        expect(revHistoryDispatches.length).toBeGreaterThanOrEqual(1);
-        // cutoff = 1_000_000 - 200 = 999_800
-        expect(
-          (
-            revHistoryDispatches[0][0] as {
-              payload: Record<string, unknown>;
-            }
-          ).payload.date
-        ).toBe(999_800);
+        return (firstWalk[0] as { payload: { date: number } }).payload.date;
+      };
+
+      it("is the time span of the current branch's first batch", () => {
+        expect(firstRoundDate(200_000)).toBe(800_000);
+      });
+
+      it("shrinks so that a round aims at the target number of revisions when startup loaded more across all branches", () => {
+        expect(firstRoundDate(800_000, 400)).toBe(800_000);
+      });
+
+      it("is never shorter than the minimum step", () => {
+        expect(firstRoundDate(200)).toBe(1_000_000 - PROGRESSIVE_STEP_MIN_MS);
       });
     });
 
@@ -5455,7 +5472,7 @@ describe("ipcMiddleware", () => {
         expect(round1.remote).toHaveLength(1);
         expect(round1.remote[0].args).toMatchObject({
           Revision: "rev-d",
-          date: 999_970,
+          date: 940_000,
         });
         completeWalk(round1.remote[0].commandId, [
           { revision: "rev-d", parent: "rev-c", timestamp: 999_990 },
@@ -5471,7 +5488,7 @@ describe("ipcMiddleware", () => {
         expect(round2.remote).toHaveLength(1);
         expect(round2.remote[0].args).toMatchObject({
           Revision: "rev-c",
-          date: 999_940,
+          date: 700_000,
         });
         completeWalk(round2.remote[0].commandId, [
           { revision: "rev-b", parent: "rev-a", timestamp: 999_960 },
@@ -5488,7 +5505,7 @@ describe("ipcMiddleware", () => {
         expect(revisionHistorySends()).toHaveLength(0);
       });
 
-      it("treats an unproductive round as exhausted and widens the next window", () => {
+      it("asks for the tip after an unproductive round on an unloaded copy and then requests the next round", () => {
         seedBranch({
           localTip: "rev-a",
           remoteTip: "rev-d",
@@ -5507,10 +5524,16 @@ describe("ipcMiddleware", () => {
 
         void middleware(progressiveLoadRequested());
         const round1 = sendsByLocation();
+        ipcProvider.sendCalls.length = 0;
         completeWalk(round1.remote[0].commandId, []);
 
+        const [tipWalk] = revisionHistorySends();
+        expect(tipWalk.args).toMatchObject({ Revision: "rev-d", Length: 1 });
+        expect(progressiveRequests()).toHaveLength(0);
+        completeWalk(tipWalk.commandId, []);
+
         expect(progressiveRequests()).toHaveLength(1);
-        expect(revisions().currentCutoffDate).toBe(999_970);
+        expect(revisions().currentCutoffDate).toBe(940_000);
       });
 
       it("does not count a round productive when the walk only re-files a revision the other bucket already holds", () => {
@@ -6044,15 +6067,13 @@ describe("ipcMiddleware", () => {
         );
 
         completeCurrent(revisionHistorySends()[0].commandId, 1700000000);
+        answerTipWalks(ipcProvider, 1700000001);
 
         const otherWalks = revisionHistorySends().filter(
           (c) => (c.args as { Branch?: string }).Branch === "branch-other"
         );
         expect(otherWalks).toHaveLength(1);
-        expect(otherWalks[0].args).toMatchObject({
-          date: 1700000000,
-          Length: DATED_FETCH_CAP,
-        });
+        expect(otherWalks[0].args).toMatchObject({ date: 1700000000 });
       });
     });
   });
@@ -6268,6 +6289,8 @@ describe("ipcMiddleware", () => {
       ipcProvider.triggerCallback(
         createLorePayload(currentSend.commandId, LoreEventTag.COMPLETE, {})
       );
+
+      answerTipWalks(ipcProvider, 1700000001);
 
       const featureSends = historySends().filter(
         (c) => (c.args as Record<string, unknown>).Branch === "feature"
@@ -7229,6 +7252,41 @@ describe("ipcMiddleware", () => {
           branchId: "branch-1",
           onlyLocal: true,
           length: 25,
+        }),
+      ]);
+    });
+
+    it("does not trust a tip reply that arrives while hidden, then requests the branch's first walk when the graph shows", () => {
+      const middleware = createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
+      ipcProvider.triggerCallback(
+        createLorePayload("cmd-bl", LoreEventTag.BRANCH_LIST_ENTRY, {
+          location: LoreBranchLocation.LOCAL,
+          id: "branch-1",
+          name: "branch-1",
+          category: "default",
+          latest: "tip-1",
+          stack: [],
+          creator: "user-1",
+          created: 0,
+          isCurrent: false,
+        })
+      );
+
+      hide();
+      answerTipWalks(ipcProvider, 5);
+      drainBranchArrivals();
+
+      expect(loadedDispatches()).toHaveLength(0);
+      expect(revisionHistoryRequests()).toHaveLength(0);
+
+      void middleware(setGraphVisibility(true) as never);
+
+      expect(revisionHistoryRequests()).toEqual([
+        revisionHistoryRequested({
+          branchId: "branch-1",
+          onlyLocal: true,
+          onlyRemote: false,
+          length: DATED_FETCH_CAP,
         }),
       ]);
     });

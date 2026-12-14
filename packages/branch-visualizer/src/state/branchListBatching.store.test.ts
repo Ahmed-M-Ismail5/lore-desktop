@@ -88,7 +88,31 @@ const createHarness = () => {
     });
     lore(commandId, LoreEventTag.COMPLETE, {});
   };
-  return { store, lore, walkFor, completeWalk };
+  const answerTip = (branchId: string, timestamp: number) => {
+    const tip = sent.find(
+      (call) =>
+        call.commandName === LoreCommands.REVISION_HISTORY &&
+        (call.args as { Revision?: string }).Revision === `tip-${branchId}`
+    );
+    if (!tip) throw new Error(`no tip walk sent for ${branchId}`);
+    lore(tip.commandId, LoreEventTag.REVISION_HISTORY_ENTRY, {
+      revision: `tip-${branchId}`,
+      revisionNumber: 1,
+      parent: ["", ""],
+    });
+    lore(tip.commandId, LoreEventTag.METADATA, {
+      key: "timestamp",
+      value: { tag: 0, tagName: "number", data: String(timestamp) },
+    });
+    lore(tip.commandId, LoreEventTag.COMPLETE, {});
+  };
+  const hasWalkFor = (branchId: string) =>
+    sent.some(
+      (call) =>
+        call.commandName === LoreCommands.REVISION_HISTORY &&
+        (call.args as { Branch?: string }).Branch === branchId
+    );
+  return { store, lore, walkFor, completeWalk, answerTip, hasWalkFor };
 };
 
 describe("branch list batches through the real store", () => {
@@ -136,8 +160,9 @@ describe("branch list batches through the real store", () => {
     });
   });
 
-  it("keeps the loading gate closed until every copy's walk has settled, with the current branch arriving last", () => {
-    const { store, lore, completeWalk } = createHarness();
+  it("keeps the loading gate closed until every copy has settled: a walk to the cutoff for a tip newer than it, the tip alone for an older one", () => {
+    const { store, lore, completeWalk, answerTip, hasWalkFor } =
+      createHarness();
     store.dispatch(branchListRequested({ remoteBranchesEnabled: true }));
 
     for (const branch of [
@@ -160,8 +185,8 @@ describe("branch list batches through the real store", () => {
     expect(store.getState().branchesSlice.currentBranchId).toBe("current");
     expect(selectAllBranchRevisionsLoaded(store.getState())).toBe(false);
 
-    // The current branch's COMPLETE is not buffered: it sets the cutoff and
-    // releases the other walks.
+    // The current branch's COMPLETE is not buffered: it sets the cutoff the
+    // other copies' tips are compared with.
     completeWalk("current", 1000);
     expect(store.getState().revisionsSlice.revisionsLoaded.remote).toEqual({
       a: false,
@@ -169,8 +194,12 @@ describe("branch list batches through the real store", () => {
       current: true,
     });
 
+    answerTip("a", 2000);
+    answerTip("b", 500);
+    expect(hasWalkFor("b")).toBe(false);
+    expect(selectAllBranchRevisionsLoaded(store.getState())).toBe(false);
+
     completeWalk("a", 2000);
-    completeWalk("b", 3000);
     expect(selectAllBranchRevisionsLoaded(store.getState())).toBe(false);
 
     vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);

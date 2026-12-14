@@ -3,9 +3,7 @@
 
 import { createAction } from "@reduxjs/toolkit";
 
-export type ProgressiveLoadPayload = { visibleSpan: number } | undefined;
-
-export const progressiveLoadRequested = createAction<ProgressiveLoadPayload>(
+export const progressiveLoadRequested = createAction(
   "revisions/progressiveLoadRequested"
 );
 

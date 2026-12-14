@@ -825,32 +825,7 @@ export const RevisionsGraphConnected = ({
       return;
     }
 
-    let oldest = Infinity;
-    let newest = -Infinity;
-    for (const nodeId of culledGraph.visibleNodeIds) {
-      const node = graphStructure.nodes[nodeId];
-      if (node?.type !== GraphNodeType.REVISION) continue;
-      const ts = node.revision.metadata.timestamp;
-      if (ts && ts < oldest) oldest = ts;
-      if (ts && ts > newest) newest = ts;
-    }
-    const visibleSpan =
-      oldest < Infinity && newest > -Infinity ? newest - oldest : null;
-
-    const spanLabel =
-      visibleSpan === null
-        ? "null"
-        : visibleSpan < 3_600_000
-          ? `${(visibleSpan / 60_000).toFixed(0)}m`
-          : visibleSpan < 86_400_000
-            ? `${(visibleSpan / 3_600_000).toFixed(1)}h`
-            : `${(visibleSpan / 86_400_000).toFixed(1)}d`;
-    console.log(`[progressiveLoad] triggered with visibleSpan ${spanLabel}`);
-    dispatch(
-      progressiveLoadRequested(
-        visibleSpan !== null ? { visibleSpan } : undefined
-      )
-    );
+    dispatch(progressiveLoadRequested());
   }, [
     visibilityBounds.minX,
     loadedRevisionXBounds,
@@ -858,8 +833,6 @@ export const RevisionsGraphConnected = ({
     graphVisible,
     allBranchesFullyLoaded,
     allRevisionsLoaded,
-    culledGraph.visibleNodeIds,
-    graphStructure.nodes,
     dispatch,
   ]);
 

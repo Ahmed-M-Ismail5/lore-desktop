@@ -28,7 +28,6 @@ import {
 import {
   indexBranchCopies,
   isCopyComplete,
-  isRemoteCopyCoveredByLocal,
   locationKey,
   walkStartForCopy,
 } from "../../utils/branchCopyWalk";
@@ -45,11 +44,19 @@ import { isEmptyArchivedBranch } from "../../utils/isEmptyArchivedBranch";
 import { isEmptyOrZeros } from "../../utils/isEmptyOrZeros";
 import { isPersonal } from "../../utils/isPersonal";
 import {
+  firstProgressiveStep,
+  scaleProgressiveStep,
+} from "../../utils/progressiveStep";
+import {
   recordBranchListEnded,
   recordRevisionFetchCompleted,
   recordRevisionFetchStarted,
   resetRevisionFetchTelemetry,
 } from "../../utils/revisionFetchTelemetry";
+import {
+  newestBound,
+  unfinishedCopyWalks,
+} from "../../utils/unfinishedCopyWalks";
 import { unresolvedUserName } from "../../utils/unresolvedUserName";
 import {
   branchArchiveResolutionPending,
@@ -77,6 +84,7 @@ import {
   userInfoRequested,
 } from "../actions/userInfo";
 import { selectRevealedArchivedBranchIds } from "../selectors/selectRevealedArchivedBranchIds";
+import { selectRevisionsById } from "../selectors/selectRevisions";
 import {
   archivedBranchCleared,
   archivedBranchInfoReceived,
@@ -111,6 +119,7 @@ import type {
 } from "./parentWalkCategory";
 import type { RevisionHistoryPayload } from "./walkBounding";
 import type { RevisionFetchShape } from "../../utils/revisionFetchTelemetry";
+import type { IUnfinishedCopyWalk } from "../../utils/unfinishedCopyWalks";
 import type {
   IRevisionMetadata,
   RevisionHistoryRequestedType,
@@ -222,14 +231,22 @@ const firstLoadRequests: Record<string, IFirstLoadRequest> =
 let deferredFirstLoads: IFirstLoadRequest[] = [];
 let arrivalFlushTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
-let progressiveLoadHadNewRevisions = false;
-let chunkMultiplier = 1;
+let progressiveRevisionsAdded = 0;
+let progressiveStep: number | null = null;
 // Caller-supplied length for this load cycle's two initial per-branch revision
 // walks.
 let configuredRevisionBatchSize: number | null = null;
 let isProgressiveDispatch = false;
 let isParentResolutionDispatch = false;
 let isPersonalParentWalkDispatch = false;
+
+interface ITipWalk {
+  branchId: string;
+  location: LoreBranchLocation;
+  revisionId: string;
+  timestamp?: number;
+  isProgressive?: boolean;
+}
 
 interface IParentRevisionProbe {
   parentRevisionId: string;
@@ -304,6 +321,77 @@ export const createIPCMiddleware =
     });
     const handleFocusRevision = createFocusRevisionHandler();
 
+    const unloadedRevisionTimestamps: Record<string, number> =
+      Object.create(null);
+    const tipWalks: Record<string, ITipWalk> = Object.create(null);
+    let tipsAwaitingCutoff: ITipWalk[] = [];
+    const tipsAfterEmptyWalk: Record<string, ITipWalk> = Object.create(null);
+    let tipIfWalkIsEmpty: ITipWalk | null = null;
+
+    const sendTipWalk = (tip: ITipWalk, isProgressive: boolean) => {
+      const commandId = correlationId();
+      tipWalks[commandId] = { ...tip, isProgressive };
+      if (isProgressive) progressiveCommandIds.add(commandId);
+      ipcProvider.send(commandId, LoreCommands.REVISION_HISTORY, {
+        Revision: tip.revisionId,
+        Remote: tip.location === LoreBranchLocation.REMOTE,
+        Local: tip.location === LoreBranchLocation.LOCAL,
+        Length: 1,
+        only_branch: true,
+      });
+    };
+
+    const settleInitialTip = (tip: ITipWalk) => {
+      const firstWalk: RevisionHistoryPayload = {
+        branchId: tip.branchId,
+        onlyLocal: tip.location === LoreBranchLocation.LOCAL,
+        onlyRemote: tip.location === LoreBranchLocation.REMOTE,
+        length: DATED_FETCH_CAP,
+      };
+      if (!storeApi.getState().revisionsSlice.graphVisible) {
+        deferredFirstLoads.push({ args: firstWalk, isCurrent: false });
+        return;
+      }
+      if (awaitingCurrentBranchCutoff) {
+        tipsAwaitingCutoff.push(tip);
+        return;
+      }
+      const key = locationKey(tip.location);
+      const isFirstLoadUnderWay =
+        storeApi.getState().revisionsSlice.revisionsLoaded[key]?.[
+          tip.branchId
+        ] ||
+        Object.values(firstLoadRequests).some(
+          ({ args }) =>
+            args.branchId === tip.branchId &&
+            !!args.onlyLocal === firstWalk.onlyLocal
+        );
+      if (isFirstLoadUnderWay) return;
+      const timestamp = unloadedRevisionTimestamps[tip.revisionId];
+      if (
+        timestamp === undefined ||
+        cutoffDate === null ||
+        timestamp >= cutoffDate
+      ) {
+        storeApi.dispatch(
+          revisionHistoryRequested(boundWalk(firstWalk, cutoffDate))
+        );
+        return;
+      }
+      bufferedBranchArrivals.push({
+        batch: [],
+        location: tip.location,
+        branchId: tip.branchId,
+        deferred: false,
+      });
+      if (arrivalFlushTimeoutId === null) {
+        arrivalFlushTimeoutId = setTimeout(
+          flushBranchArrivals,
+          ARRIVAL_FLUSH_INTERVAL_MS
+        );
+      }
+    };
+
     const releaseHeldWalks = () => {
       awaitingCurrentBranchCutoff = false;
       for (const { payload, isParentResolution } of heldWalkQueue.release()) {
@@ -313,6 +401,9 @@ export const createIPCMiddleware =
         );
         isParentResolutionDispatch = false;
       }
+      const tips = tipsAwaitingCutoff;
+      tipsAwaitingCutoff = [];
+      for (const tip of tips) settleInitialTip(tip);
     };
 
     const dispatchParentWalks = (
@@ -382,7 +473,8 @@ export const createIPCMiddleware =
     const dispatchInitialCopyWalk = (
       branchId: string,
       location: LoreBranchLocation,
-      isCurrent: boolean
+      isCurrent: boolean,
+      latest?: string
     ) => {
       if (isCurrent && !currentBranchCommandId) {
         currentBranchEntrySeen = true;
@@ -407,6 +499,8 @@ export const createIPCMiddleware =
             onlyBranch: true,
           })
         );
+      } else if (latest && !isEmptyOrZeros(latest)) {
+        sendTipWalk({ branchId, location, revisionId: latest }, false);
       } else {
         const datedEntryWalk: RevisionHistoryPayload = {
           branchId,
@@ -687,9 +781,42 @@ export const createIPCMiddleware =
       createBatchCoalescer<LoreBranchListEntryEventData>((entries) => {
         storeApi.dispatch(loreBranchListEntries(entries));
         for (const entry of entries) {
-          dispatchInitialCopyWalk(entry.id, entry.location, entry.isCurrent);
+          dispatchInitialCopyWalk(
+            entry.id,
+            entry.location,
+            entry.isCurrent,
+            entry.latest
+          );
         }
       }, ARRIVAL_FLUSH_INTERVAL_MS);
+
+    const finishProgressiveCommand = (commandId: string) => {
+      progressiveCommandIds.delete(commandId);
+      if (progressiveCommandIds.size > 0) return;
+      if (pendingProgressiveCutoff !== null) {
+        cutoffDate = pendingProgressiveCutoff;
+        storeApi.dispatch(setCurrentCutoffDate(pendingProgressiveCutoff));
+        pendingProgressiveCutoff = null;
+      }
+
+      const revisionsAdded = progressiveRevisionsAdded;
+      progressiveRevisionsAdded = 0;
+      if (progressiveStep !== null) {
+        progressiveStep = scaleProgressiveStep(progressiveStep, revisionsAdded);
+      }
+      if (
+        revisionsAdded === 0 &&
+        cutoffDate !== null &&
+        cutoffDate > 0 &&
+        // Hidden graph: stand down instead of retrying with walks nobody is
+        // watching; the visibility effect resumes on show.
+        storeApi.getState().revisionsSlice.graphVisible
+      ) {
+        storeApi.dispatch(progressiveLoadRequested());
+      } else {
+        storeApi.dispatch(setProgressiveLoadStatus("idle"));
+      }
+    };
 
     ipcProvider.on((payload: IpcCallbackPayload) => {
       // Every other event may read the list (BRANCH_LIST_END does), so the
@@ -880,6 +1007,27 @@ export const createIPCMiddleware =
             }
             pendingUserInfoRequests.delete(payload.commandId);
           }
+        }
+        const tip = tipWalks[payload.commandId];
+        if (tip) {
+          if (
+            payload.event.tag === LoreEventTag.METADATA &&
+            payload.event.data.key === "timestamp"
+          ) {
+            tip.timestamp = Number(payload.event.data.value.data);
+          }
+          if (payload.event.tag === LoreEventTag.COMPLETE) {
+            delete tipWalks[payload.commandId];
+            if (tip.timestamp) {
+              unloadedRevisionTimestamps[tip.revisionId] = tip.timestamp;
+            }
+            if (tip.isProgressive) {
+              finishProgressiveCommand(payload.commandId);
+            } else {
+              settleInitialTip(tip);
+            }
+          }
+          return;
         }
         const probe = parentRevisionProbes[payload.commandId];
         if (probe) {
@@ -1101,54 +1249,28 @@ export const createIPCMiddleware =
                       isParentResolution: true,
                     })
                   );
-                  if (entries.some(({ event }) => !known[event.revision])) {
-                    progressiveLoadHadNewRevisions = true;
-                  }
+                  progressiveRevisionsAdded += entries.filter(
+                    ({ event }) => !known[event.revision]
+                  ).length;
                 }
               } else if (branchId) {
                 const loaded = storeApi.getState().revisionsSlice.list;
-                const addsRevisions = batch.some(
+                progressiveRevisionsAdded += batch.filter(
                   ({ event, metadata }) =>
                     !!metadata.branch &&
                     !loaded.local[metadata.branch]?.[event.revision] &&
                     !loaded.remote[metadata.branch]?.[event.revision]
-                );
+                ).length;
                 storeApi.dispatch(loreRevisionHistoryBatch({ entries: batch }));
-                if (addsRevisions) {
-                  progressiveLoadHadNewRevisions = true;
-                }
               }
             }
+            const tipAfterEmptyWalk = tipsAfterEmptyWalk[payload.commandId];
+            delete tipsAfterEmptyWalk[payload.commandId];
+            if (tipAfterEmptyWalk && !batch?.length) {
+              sendTipWalk(tipAfterEmptyWalk, isProgressiveCommand);
+            }
             if (isProgressiveCommand) {
-              progressiveCommandIds.delete(payload.commandId);
-              if (progressiveCommandIds.size === 0) {
-                if (pendingProgressiveCutoff !== null) {
-                  cutoffDate = pendingProgressiveCutoff;
-                  storeApi.dispatch(
-                    setCurrentCutoffDate(pendingProgressiveCutoff)
-                  );
-                  pendingProgressiveCutoff = null;
-                }
-
-                if (progressiveLoadHadNewRevisions) {
-                  chunkMultiplier = 1;
-                  progressiveLoadHadNewRevisions = false;
-                  storeApi.dispatch(setProgressiveLoadStatus("idle"));
-                } else if (
-                  cutoffDate !== null &&
-                  cutoffDate > 0 &&
-                  // Hidden graph: stand down instead of doubling into walks
-                  // nobody is watching; the visibility effect resumes on show.
-                  storeApi.getState().revisionsSlice.graphVisible
-                ) {
-                  chunkMultiplier *= 2;
-                  progressiveLoadHadNewRevisions = false;
-                  storeApi.dispatch(progressiveLoadRequested());
-                } else {
-                  progressiveLoadHadNewRevisions = false;
-                  storeApi.dispatch(setProgressiveLoadStatus("idle"));
-                }
-              }
+              finishProgressiveCommand(payload.commandId);
             }
 
             recordRevisionFetchCompleted(payload.commandId);
@@ -1296,8 +1418,18 @@ export const createIPCMiddleware =
         for (const commandId of Object.keys(parentRevisionProbes)) {
           delete parentRevisionProbes[commandId];
         }
-        progressiveLoadHadNewRevisions = false;
-        chunkMultiplier = 1;
+        for (const commandId of Object.keys(tipWalks)) {
+          delete tipWalks[commandId];
+        }
+        for (const commandId of Object.keys(tipsAfterEmptyWalk)) {
+          delete tipsAfterEmptyWalk[commandId];
+        }
+        for (const revisionId of Object.keys(unloadedRevisionTimestamps)) {
+          delete unloadedRevisionTimestamps[revisionId];
+        }
+        tipsAwaitingCutoff = [];
+        progressiveRevisionsAdded = 0;
+        progressiveStep = null;
         isProgressiveDispatch = false;
         isParentResolutionDispatch = false;
         isPersonalParentWalkDispatch = false;
@@ -1387,6 +1519,9 @@ export const createIPCMiddleware =
         if (isProgressiveDispatch) {
           progressiveCommandIds.add(commandId);
         }
+        if (tipIfWalkIsEmpty) {
+          tipsAfterEmptyWalk[commandId] = tipIfWalkIsEmpty;
+        }
         if (isParentResolutionDispatch) {
           parentResolutionCommandIds.add(commandId);
         }
@@ -1459,16 +1594,12 @@ export const createIPCMiddleware =
       } else if (progressiveLoadRequested.match(action)) {
         const state = storeApi.getState();
         const { initialTimeSpan, currentCutoffDate } = state.revisionsSlice;
-        const span = action.payload?.visibleSpan ?? initialTimeSpan;
-        if (!span || currentCutoffDate === null) return;
-
-        const nextCutoffDate = currentCutoffDate - span * chunkMultiplier;
-        if (nextCutoffDate <= 0) {
-          storeApi.dispatch(setProgressiveLoadStatus("idle"));
-          return;
-        }
-        storeApi.dispatch(setProgressiveLoadStatus("loading"));
-        pendingProgressiveCutoff = nextCutoffDate;
+        if (currentCutoffDate === null) return;
+        progressiveStep ??= firstProgressiveStep(
+          initialTimeSpan,
+          Object.keys(selectRevisionsById(state)).length
+        );
+        const step = progressiveStep;
 
         const revisions = state.revisionsSlice.list;
         const branchList = state.branchesSlice.list;
@@ -1508,6 +1639,30 @@ export const createIPCMiddleware =
           parentResolutionRevisions:
             state.revisionsSlice.parentResolutionRevisions,
         });
+
+        const unfinished = unfinishedCopyWalks(
+          revisions,
+          copies,
+          localCopiesById,
+          unloadedRevisionTimestamps
+        );
+        let nextCutoffDate = currentCutoffDate - step;
+        const isInWindow = ({ bound }: IUnfinishedCopyWalk) =>
+          bound === undefined || bound >= nextCutoffDate;
+        if (
+          hiddenParentWalks.length === 0 &&
+          unfinished.length > 0 &&
+          !unfinished.some(isInWindow)
+        ) {
+          nextCutoffDate = newestBound(unfinished) - step;
+        }
+        if (nextCutoffDate <= 0) {
+          storeApi.dispatch(setProgressiveLoadStatus("idle"));
+          return;
+        }
+        storeApi.dispatch(setProgressiveLoadStatus("loading"));
+        pendingProgressiveCutoff = nextCutoffDate;
+
         isProgressiveDispatch = true;
         isParentResolutionDispatch = true;
         for (const walk of hiddenParentWalks) {
@@ -1516,29 +1671,25 @@ export const createIPCMiddleware =
           );
         }
         isParentResolutionDispatch = false;
-        for (const { copy, location } of copies) {
-          if (isCopyComplete(revisions, location, copy)) continue;
-          if (
-            location === LoreBranchLocation.REMOTE &&
-            isRemoteCopyCoveredByLocal(
-              revisions,
-              localCopiesById[copy.id],
-              copy
-            )
-          ) {
-            continue;
+        for (const walk of unfinished) {
+          if (!isInWindow(walk)) continue;
+          if (walk.needsTip) {
+            tipIfWalkIsEmpty = {
+              branchId: walk.copy.id,
+              location: walk.location,
+              revisionId: walk.start,
+            };
           }
-          const start = walkStartForCopy(revisions, location, copy);
-          if (!start) continue;
           storeApi.dispatch(
             revisionHistoryRequested({
-              branchId: copy.id,
-              revisionId: start,
-              onlyLocal: location === LoreBranchLocation.LOCAL,
-              onlyRemote: location === LoreBranchLocation.REMOTE,
+              branchId: walk.copy.id,
+              revisionId: walk.start,
+              onlyLocal: walk.location === LoreBranchLocation.LOCAL,
+              onlyRemote: walk.location === LoreBranchLocation.REMOTE,
               date: nextCutoffDate,
             })
           );
+          tipIfWalkIsEmpty = null;
         }
         isProgressiveDispatch = false;
 

@@ -200,7 +200,7 @@ export const repositoryMetaMiddleware: Middleware = (
           activate: false,
           background: true,
           noBlock: true,
-          statusArgs: { staged: true, checkDirty: true },
+          statusArgs: { staged: true },
           operation: operationRef,
           operationSettledByCaller: true,
         })

@@ -557,13 +557,14 @@ const repositoriesSlice = createSlice({
           : carriedLastScannedAt !== undefined
             ? "scanned"
             : undefined;
-        // A checkDirty read only re-walks the dirty subset, so the SDK emits
-        // FILTER_EXCLUDE for that subset only — the payload's ignoredPaths is
-        // NOT the full set. Full-replacing would drop the ignore decoration on
-        // every unchanged file; keeping only the previous set would never show
+        // Refresh reads (which carry explicit statusArgs, unlike a fresh open)
+        // do not walk the whole tree, so the SDK emits FILTER_EXCLUDE only for
+        // the paths it touches — the payload's ignoredPaths is NOT the full
+        // set. Full-replacing would drop the ignore decoration on every
+        // unchanged file; keeping only the previous set would never show
         // newly-ignored paths. Merge instead (see mergeIncrementalExcludedPaths).
-        // Full walks (no checkDirty) are authoritative and take the payload.
-        const isIncrementalRead = action.meta.arg.statusArgs?.checkDirty;
+        // Full walks (no statusArgs) are authoritative and take the payload.
+        const isIncrementalRead = Boolean(action.meta.arg.statusArgs);
         const payloadOutOfViewPaths = action.payload.outOfViewPaths;
         const ignoredPaths =
           isIncrementalRead && previous

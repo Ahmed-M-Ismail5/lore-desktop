@@ -9,7 +9,11 @@ import {
 } from "@renderer/observability/operationRefs";
 import { toRepositoryRelativePaths } from "@renderer/utils/toRepositoryRelativePaths";
 
-import { isRepoWideWrite, isScopedWrite } from "./repositoryWriteActions";
+import {
+  isCheckDirtyWrite,
+  isRepoWideWrite,
+  isScopedWrite,
+} from "./repositoryWriteActions";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
@@ -123,18 +127,21 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
           )
         : undefined;
 
+    const needsCheckDirty = isCheckDirtyWrite(action);
+
     // checkDirty re-examines dirty files against disk and clears the now-clean
-    // ones, which a commit/sync leaves behind when it advances the revision with
-    // no fs change for the watcher to see. After a merge, this read's pending
-    // registers it as a merge-gate release candidate in branchesSlice (this
-    // middleware runs post-reducer, so the candidate window is already open).
+    // ones, which commit/sync/reset can leave behind. Other writes use a plain
+    // read so they don't take the exclusive write lock. After a merge, this
+    // read's pending registers it as a merge-gate release candidate in
+    // branchesSlice (this middleware runs post-reducer, so the candidate window
+    // is already open).
     storeApi.dispatch(
       loreLoadRepository({
         path: repository?.repositoryPath || "",
         background: true,
         statusArgs: {
           staged: true,
-          checkDirty: true,
+          ...(needsCheckDirty ? { checkDirty: true } : {}),
           ...(scopedPaths?.length ? { paths: scopedPaths } : {}),
         },
         operation: toOperationRef(

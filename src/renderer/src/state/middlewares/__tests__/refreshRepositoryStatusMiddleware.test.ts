@@ -18,6 +18,7 @@ import { loreBranchMergeResolve } from "../../actions/loreBranchMergeResolve";
 import { loreBranchMergeResolveMine } from "../../actions/loreBranchMergeResolveMine";
 import { loreBranchMergeResolveTheirs } from "../../actions/loreBranchMergeResolveTheirs";
 import { loreBranchSwitch } from "../../actions/loreBranchSwitch";
+import { loreFileReset } from "../../actions/loreFileReset";
 import { loreFileStage } from "../../actions/loreFileStage";
 import { loreFileUnstage } from "../../actions/loreFileUnstage";
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
@@ -101,6 +102,58 @@ describe("refreshRepositoryStatusMiddleware", () => {
       path: "/repo",
       background: true,
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
+    });
+  });
+
+  it("re-checks dirty files after a reset, scoped to the reset paths", () => {
+    const { storeApi } = makeStoreApi();
+    const next = vi.fn((a) => a);
+    const invoke = refreshRepositoryStatusMiddleware(storeApi)(next);
+
+    const action = loreFileReset.fulfilled(undefined, "req-reset", {
+      repositoryPath: "/repo",
+      repositoryId: "repo-1",
+      paths: ["/repo/src/a.txt", "/repo/b.txt"],
+    });
+    invoke(action);
+
+    expect(loreLoadRepository).toHaveBeenCalledWith({
+      path: "/repo",
+      background: true,
+      statusArgs: {
+        staged: true,
+        checkDirty: true,
+        paths: ["src/a.txt", "b.txt"],
+      },
+      operation: expect.any(String),
+    });
+  });
+
+  it("re-checks dirty files after a rejected reset, scoped to the reset paths", () => {
+    const { storeApi } = makeStoreApi();
+    const next = vi.fn((a) => a);
+    const invoke = refreshRepositoryStatusMiddleware(storeApi)(next);
+
+    const action = loreFileReset.rejected(
+      new Error("partial failure"),
+      "req-reset-fail",
+      {
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+        paths: ["/repo/src/a.txt", "/repo/b.txt"],
+      }
+    );
+    invoke(action);
+
+    expect(loreLoadRepository).toHaveBeenCalledWith({
+      path: "/repo",
+      background: true,
+      statusArgs: {
+        staged: true,
+        checkDirty: true,
+        paths: ["src/a.txt", "b.txt"],
+      },
       operation: expect.any(String),
     });
   });
@@ -207,7 +260,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
     const scopedArgs = (paths: string[]) => ({
       path: REPO,
       background: true,
-      statusArgs: { staged: true, checkDirty: true, paths },
+      statusArgs: { staged: true, paths },
       operation: expect.any(String),
     });
 
@@ -311,7 +364,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         expect(loreLoadRepository).toHaveBeenCalledWith({
           path: REPO,
           background: true,
-          statusArgs: { staged: true, checkDirty: true },
+          statusArgs: { staged: true },
           operation: expect.any(String),
         });
       }
@@ -341,7 +394,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
-        statusArgs: { staged: true, checkDirty: true },
+        statusArgs: { staged: true },
         operation: expect.any(String),
       });
     });
@@ -359,7 +412,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenLastCalledWith({
         path: REPO,
         background: true,
-        statusArgs: { staged: true, checkDirty: true, paths: ["a.txt"] },
+        statusArgs: { staged: true, paths: ["a.txt"] },
         operation: expect.any(String),
       });
     });
@@ -378,7 +431,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
-        statusArgs: { staged: true, checkDirty: true },
+        statusArgs: { staged: true },
         operation: expect.any(String),
       });
     });
@@ -478,7 +531,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
-        statusArgs: { staged: true, checkDirty: true, paths: ["a.txt"] },
+        statusArgs: { staged: true, paths: ["a.txt"] },
         operation: expect.any(String),
       });
     });
@@ -542,7 +595,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenLastCalledWith({
         path: REPO,
         background: true,
-        statusArgs: { staged: true, checkDirty: true, paths: ["a.txt"] },
+        statusArgs: { staged: true, paths: ["a.txt"] },
         operation: expect.any(String),
       });
     });
@@ -589,14 +642,16 @@ describe("refreshRepositoryStatusMiddleware", () => {
     const error = new Error("boom");
     const base = { repositoryPath: "/repo", repositoryId: "repo-1" };
 
-    const expectRepoWideRefresh = (action: unknown) => {
+    const expectRepoWideRefresh = (action: unknown, checkDirty = false) => {
       const { storeApi } = makeStoreApi();
       refreshRepositoryStatusMiddleware(storeApi)(vi.fn((a) => a))(action);
 
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
         background: true,
-        statusArgs: { staged: true, checkDirty: true },
+        statusArgs: checkDirty
+          ? { staged: true, checkDirty: true }
+          : { staged: true },
         operation: expect.any(String),
       });
     };
@@ -608,7 +663,10 @@ describe("refreshRepositoryStatusMiddleware", () => {
     });
 
     it("refreshes after a failed sync", () => {
-      expectRepoWideRefresh(loreRevisionSync.rejected(error, "req", base));
+      expectRepoWideRefresh(
+        loreRevisionSync.rejected(error, "req", base),
+        true
+      );
     });
 
     it("refreshes after a failed merge abort", () => {
@@ -617,7 +675,8 @@ describe("refreshRepositoryStatusMiddleware", () => {
 
     it("refreshes after a failed commit", () => {
       expectRepoWideRefresh(
-        loreRevisionCommit.rejected(error, "req", { ...base, message: "msg" })
+        loreRevisionCommit.rejected(error, "req", { ...base, message: "msg" }),
+        true
       );
     });
 

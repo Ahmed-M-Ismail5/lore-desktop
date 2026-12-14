@@ -547,6 +547,54 @@ describe("repositoriesSlice", () => {
     });
   });
 
+  it("preserves prior ignoredPaths on an incremental plain-status refresh (statusArgs without checkDirty)", () => {
+    const priorIgnored = ["node_modules", "dist"];
+    const existingRepo = {
+      id: "repo-1",
+      repositoryPath: REPO_PATH,
+      statusRevision: { branch: "main" },
+      statusFiles: [],
+      ignoredPaths: priorIgnored,
+      outOfViewPaths: ["Engine"],
+    } as SliceRepository;
+
+    const stateWithRepo = {
+      ...initialState,
+      list: { [REPO_KEY]: existingRepo },
+      lastLoadedRepositoryHash: REPO_KEY,
+    };
+
+    const payload = {
+      id: "repo-1",
+      repositoryPath: REPO_PATH,
+      statusRevision: { branch: "main" },
+      statusFiles: [],
+      ignoredPaths: [],
+      outOfViewPaths: [],
+    } as SliceRepository;
+
+    const action = loreLoadRepository.fulfilled(payload, "req-1", {
+      path: "my-repo-path",
+      statusArgs: { staged: true },
+    });
+
+    test(stateWithRepo, action, {
+      list: {
+        [REPO_KEY]: {
+          ...payload,
+          isFavorite: undefined,
+          ignoredPaths: priorIgnored,
+          outOfViewPaths: ["Engine"],
+          fileCount: undefined,
+        },
+      },
+      lastLoadedRepositoryHash: REPO_KEY,
+      repositoryLoadError: null,
+      currentUserOrgName: null,
+      repoLastUpdated: {},
+    });
+  });
+
   it("replaces ignoredPaths from the payload on a full (non-checkDirty) loreLoadRepository.fulfilled", () => {
     const existingRepo = {
       id: "repo-1",

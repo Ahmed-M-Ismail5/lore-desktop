@@ -753,7 +753,7 @@ export const repositoryFsMiddleware: Middleware =
       }
       if (!suppressedFsBatch) return result;
 
-      // Flush once a repo-wide checkDirty read settles — the shape of the
+      // Flush once a repo-wide refresh read settles — the shape of the
       // authoritative post-operation refresh. Flushing on the terminal action
       // instead would race that read (supersede it or join it and get status
       // computed before the flush's markDirty landed).
@@ -766,7 +766,11 @@ export const repositoryFsMiddleware: Middleware =
         const { statusArgs } = (
           action as ReturnType<typeof loreLoadRepository.fulfilled>
         ).meta.arg;
-        if (statusArgs?.checkDirty && !statusArgs.paths?.length) {
+        if (
+          statusArgs &&
+          !statusArgs.paths?.length &&
+          (statusArgs.staged || statusArgs.checkDirty)
+        ) {
           void flushSuppressedBatch();
         }
         return result;

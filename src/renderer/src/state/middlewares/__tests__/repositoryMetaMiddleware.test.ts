@@ -161,7 +161,7 @@ describe("repositoryMetaMiddleware", () => {
       activate: false,
       background: true,
       noBlock: true,
-      statusArgs: { staged: true, checkDirty: true },
+      statusArgs: { staged: true },
       operation: expect.any(String),
       operationSettledByCaller: true,
     });
@@ -294,7 +294,7 @@ describe("repositoryMetaMiddleware", () => {
         activate: false,
         background: true,
         noBlock: true,
-        statusArgs: { staged: true, checkDirty: true },
+        statusArgs: { staged: true },
         operation: expect.any(String),
         operationSettledByCaller: true,
       });
@@ -351,7 +351,7 @@ describe("repositoryMetaMiddleware", () => {
         activate: false,
         background: true,
         noBlock: true,
-        statusArgs: { staged: true, checkDirty: true },
+        statusArgs: { staged: true },
         operation: expect.any(String),
         operationSettledByCaller: true,
       });
@@ -393,7 +393,7 @@ describe("repositoryMetaMiddleware", () => {
         activate: false,
         background: true,
         noBlock: true,
-        statusArgs: { staged: true, checkDirty: true },
+        statusArgs: { staged: true },
         operation: expect.any(String),
         operationSettledByCaller: true,
       });

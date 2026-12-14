@@ -142,10 +142,11 @@ export const scanRepositoryMiddleware: Middleware = (
       repository.statusFiles
     ).hasConflict;
 
-    // Fresh open passes no statusArgs; refresh reloads pass { staged, checkDirty }.
+    // Fresh open passes no statusArgs; refresh reloads pass statusArgs.
     const isFreshOpen = !fulfilled.meta.arg.statusArgs;
     // A new scan would take over scanCommandId and discard the running one's
-    // result; the refresh's checkDirty already covers edits made meanwhile.
+    // result; edits made meanwhile reach the file watcher, whose refresh keeps
+    // checkDirty.
     const scanInFlight = repository.scanCommandId !== undefined;
 
     // Known fileCount from a previous load: skip counting. The threshold check
@@ -170,7 +171,8 @@ export const scanRepositoryMiddleware: Middleware = (
       ) {
         // Small repo: scan on a fresh open to pick up edits/new files made while
         // the repo was closed. Refresh reloads skip (already "scanned") so the
-        // commit button doesn't flip off mid-flow; checkDirty covers live edits.
+        // commit button doesn't flip off mid-flow; the file watcher's checkDirty
+        // refresh covers live edits.
         // Skipped while a conflict is present (scan would strip flagConflict);
         // a later conflict-free open picks up the auto-scan.
         dispatchScan(

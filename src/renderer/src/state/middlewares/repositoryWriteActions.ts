@@ -17,12 +17,26 @@ import { loreMarkDirty } from "../actions/loreMarkDirty";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
 
+// Writes whose post-write refresh must pass checkDirty so dirty flags on files
+// that now match the tracked revision are cleared (e.g. a commit or sync leaves
+// working-tree files unchanged on disk, and a reset restores them).
+export const isCheckDirtyWrite = isAnyOf(
+  loreFileReset.fulfilled,
+  loreFileReset.rejected,
+  loreRevisionCommit.fulfilled,
+  loreRevisionCommit.rejected,
+  loreRevisionSync.fulfilled,
+  loreRevisionSync.rejected
+);
+
 // Writes confined to known paths, so their refresh only has to cover those.
 // The resolve rejections stay because a failed resolve can leave partially
 // written content on disk. They are unreachable while resolve is dispatched only
 // from inside loreRevisionCommit, and kept for the planned resolve-from-panel
 // call site (ref 21443).
 export const isScopedWrite = isAnyOf(
+  loreFileReset.fulfilled,
+  loreFileReset.rejected,
   loreFileStage.fulfilled,
   loreFileUnstage.fulfilled,
 
@@ -38,17 +52,16 @@ export const isScopedWrite = isAnyOf(
 
 // Repo-wide by nature — no path to scope to.
 //
-// loreFileReset is absent by design: it mutates the working tree, so the fs
-// watcher fires and repositoryFsMiddleware already issues the read. branchSwitch
-// IS here despite also mutating the tree, because it changes the current branch
-// and the resulting status is needed before the watcher's debounce elapses.
+// branchSwitch is here despite also mutating the tree, because it changes the
+// current branch and the resulting status is needed before the watcher's
+// debounce elapses.
 //
 // Every one of these keeps its rejection, deliberately rather than by
 // inheritance. Failure is exactly when the watchers are least able to cover for
 // us: repositoryFsMiddleware buffers fs batches while an operation flag is set
-// (flushing them only after a repo-wide checkDirty read settles — the read
-// these rejections produce), and repositoryMetaMiddleware bails out on the
-// same flags. A write that dies mid-checkout therefore lands in a window where
+// (flushing them only after a repo-wide refresh read settles — the read these
+// rejections produce), and repositoryMetaMiddleware bails out on the same
+// flags. A write that dies mid-checkout therefore lands in a window where
 // neither watcher will issue the read on its own.
 //
 // Listing the rejections avoids having to establish that each SDK call is
@@ -91,6 +104,5 @@ export const isRepoWideWrite = isAnyOf(
 export const isRepositoryWrite = isAnyOf(
   isScopedWrite,
   isRepoWideWrite,
-  loreFileReset.fulfilled,
   loreMarkDirty.fulfilled
 );

@@ -657,7 +657,28 @@ describe("repositoryFsMiddleware", () => {
       await vi.waitFor(() => expect(loreMarkDirty).toHaveBeenCalled());
     });
 
-    it("does not flush on scoped or non-checkDirty read completions", async () => {
+    it("also flushes on a repo-wide plain refresh read (e.g. branch switch/merge)", async () => {
+      const flags = { isSwitchingBranch: true };
+      const { storeApi } = makeStoreApi(flags);
+      const { fsCallback, handler } = install(storeApi);
+
+      await fsCallback()(null, aChange);
+      flags.isSwitchingBranch = false;
+
+      handler({
+        type: "lore/loadRepository/fulfilled",
+        meta: { arg: { statusArgs: { staged: true } } },
+      });
+
+      await vi.waitFor(() =>
+        expect(loreMarkDirty).toHaveBeenCalledWith({
+          repositoryPath: "/repo",
+          paths: ["/repo/a.txt"],
+        })
+      );
+    });
+
+    it("does not flush on scoped or fresh-open read completions", async () => {
       const flags = { isCommitting: true };
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
@@ -667,7 +688,15 @@ describe("repositoryFsMiddleware", () => {
 
       handler({
         type: "lore/loadRepository/fulfilled",
-        meta: { arg: { statusArgs: { staged: true } } },
+        meta: { arg: {} },
+      });
+      handler({
+        type: "lore/loadRepository/fulfilled",
+        meta: {
+          arg: {
+            statusArgs: { staged: true, paths: ["/a.txt"] },
+          },
+        },
       });
       handler({
         type: "lore/loadRepository/fulfilled",
@@ -1363,6 +1392,11 @@ describe("repositoryFsMiddleware", () => {
 
       await overflowCallback()(null, "/repo/Content");
       expect(loreRepositoryScan).not.toHaveBeenCalled();
+      expect(loreLoadRepository).toHaveBeenCalledWith({
+        path: "/repo",
+        statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
+      });
 
       handler(repoWideReadSettled);
       expect(loreRepositoryScan).not.toHaveBeenCalled();

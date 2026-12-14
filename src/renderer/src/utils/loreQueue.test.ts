@@ -924,3 +924,182 @@ describe("enqueueLoreCall queue activity", () => {
     expect(ids()).toEqual([]);
   });
 });
+
+describe("enqueueLoreCall waiting index", () => {
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  let repoCounter = 0;
+  const uniqueRepo = () => `/repos/index-${++repoCounter}`;
+
+  it("starts foreground before background and keeps enqueue order within a scope", async () => {
+    const scope = uniqueRepo();
+    const order: string[] = [];
+    const run = (label: string, priority: "foreground" | "background") =>
+      enqueueLoreCall(
+        uniqueKey(label),
+        async () => {
+          order.push(label);
+          return label;
+        },
+        { scope, priority }
+      );
+    const all = [
+      run("bg1", "background"),
+      run("fg1", "foreground"),
+      run("fg2", "foreground"),
+    ];
+    await Promise.all(all);
+    expect(order).toEqual(["fg1", "fg2", "bg1"]);
+  });
+
+  it("does not let a saturated scope hold back another scope", async () => {
+    const busy = uniqueRepo();
+    const idle = uniqueRepo();
+    const blockers = Array.from({ length: MAX_CONCURRENT_PER_SCOPE }, () =>
+      makeDeferred<string>()
+    );
+    for (const b of blockers) {
+      void enqueueLoreCall(uniqueKey("block"), () => b.promise, {
+        scope: busy,
+      });
+    }
+    const waitingFn = vi.fn(async () => "w");
+    const idleFn = vi.fn(async () => "i");
+    const waiting = enqueueLoreCall(uniqueKey("w"), waitingFn, {
+      scope: busy,
+    });
+    const other = enqueueLoreCall(uniqueKey("i"), idleFn, { scope: idle });
+    await other;
+    expect(idleFn).toHaveBeenCalledTimes(1);
+    expect(waitingFn).not.toHaveBeenCalled();
+    blockers[0].resolve("x");
+    await waiting;
+    expect(waitingFn).toHaveBeenCalledTimes(1);
+    for (const b of blockers) b.resolve("x");
+  });
+
+  it("drops a queued call on abort without running it", async () => {
+    const scope = uniqueRepo();
+    const blockers = Array.from({ length: MAX_CONCURRENT_PER_SCOPE }, () =>
+      makeDeferred<string>()
+    );
+    for (const b of blockers) {
+      void enqueueLoreCall(uniqueKey("block"), () => b.promise, { scope });
+    }
+    const controller = new AbortController();
+    const fn = vi.fn(async () => "never");
+    const aborted = enqueueLoreCall(uniqueKey("abort"), fn, {
+      scope,
+      signal: controller.signal,
+    });
+    const tail = vi.fn(async () => "tail");
+    const next = enqueueLoreCall(uniqueKey("tail"), tail, { scope });
+    await flush();
+    controller.abort();
+    await expect(aborted).rejects.toMatchObject({ name: "AbortError" });
+    blockers[0].resolve("x");
+    await next;
+    expect(fn).not.toHaveBeenCalled();
+    expect(tail).toHaveBeenCalledTimes(1);
+    for (const b of blockers) b.resolve("x");
+  });
+
+  it("lets the earliest enqueued call own a key shared across scopes", async () => {
+    const [scopeA, scopeB] = [uniqueRepo(), uniqueRepo()];
+    const key = uniqueKey("shared");
+    const first = vi.fn(async () => "b0");
+    const fromA = vi.fn(async () => "A");
+    const fromB = vi.fn(async () => "B");
+    const p0 = enqueueLoreCall(uniqueKey("b0"), first, { scope: scopeB });
+    const pA = enqueueLoreCall(key, fromA, { scope: scopeA });
+    const pB = enqueueLoreCall(key, fromB, { scope: scopeB, force: false });
+    await expect(Promise.all([p0, pA, pB])).resolves.toEqual(["b0", "A", "A"]);
+    expect(fromA).toHaveBeenCalledTimes(1);
+    expect(fromB).not.toHaveBeenCalled();
+  });
+
+  it("lets an earlier scoped call win over a later unscoped duplicate", async () => {
+    const scope = uniqueRepo();
+    const key = uniqueKey("shared");
+    const scoped = vi.fn(async () => "scoped");
+    const unscoped = vi.fn(async () => "unscoped");
+    const p1 = enqueueLoreCall(key, scoped, { scope });
+    const p2 = enqueueLoreCall(key, unscoped);
+    await expect(Promise.all([p1, p2])).resolves.toEqual(["scoped", "scoped"]);
+    expect(unscoped).not.toHaveBeenCalled();
+  });
+
+  it("keeps surviving calls running while aborts churn the buckets", async () => {
+    const scope = uniqueRepo();
+    const blockers = Array.from({ length: MAX_CONCURRENT_PER_SCOPE }, () =>
+      makeDeferred<string>()
+    );
+    for (const b of blockers) {
+      void enqueueLoreCall(uniqueKey("block"), () => b.promise, { scope });
+    }
+    for (let round = 0; round < 3; round++) {
+      const calls = Array.from({ length: 100 }, (_, i) => {
+        const controller = new AbortController();
+        const fn = vi.fn(async () => i);
+        const promise = enqueueLoreCall(uniqueKey("churn"), fn, {
+          scope,
+          signal: controller.signal,
+        });
+        return { controller, fn, promise, isAborted: i % 3 !== 1 };
+      });
+      await flush();
+      const head = calls.filter((c) => c.isAborted).slice(0, 10);
+      const rest = calls.filter((c) => c.isAborted).slice(10);
+      for (const c of [...rest.reverse(), ...head]) c.controller.abort();
+      for (const b of blockers) b.resolve("x");
+      for (const c of calls) {
+        if (c.isAborted) {
+          await expect(c.promise).rejects.toMatchObject({ name: "AbortError" });
+          expect(c.fn).not.toHaveBeenCalled();
+        } else {
+          await c.promise;
+          expect(c.fn).toHaveBeenCalledTimes(1);
+        }
+      }
+      blockers.forEach((_, i) => (blockers[i] = makeDeferred<string>()));
+      for (const b of blockers) {
+        void enqueueLoreCall(uniqueKey("block"), () => b.promise, { scope });
+      }
+    }
+    for (const b of blockers) b.resolve("x");
+  });
+
+  it("drains thousands of queued calls across repositories as they settle one at a time", async () => {
+    const repos = Array.from({ length: 20 }, () => uniqueRepo());
+    const perRepo = 500;
+    const active: Array<() => void> = [];
+    const promises: Array<Promise<string>> = [];
+    for (let i = 0; i < perRepo; i++) {
+      for (const scope of repos) {
+        promises.push(
+          enqueueLoreCall(
+            uniqueKey("bulk"),
+            () =>
+              new Promise<string>((resolve) => {
+                active.push(() => resolve("ok"));
+              }),
+            { scope }
+          )
+        );
+      }
+    }
+    const total = promises.length;
+    const started = performance.now();
+    for (let done = 0; done < total; done++) {
+      for (let spin = 0; active.length === 0 && spin < 50; spin++) {
+        await Promise.resolve();
+      }
+      expect(active.length).toBeGreaterThan(0);
+      active.shift()!();
+      await flush();
+    }
+    await Promise.all(promises);
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+});

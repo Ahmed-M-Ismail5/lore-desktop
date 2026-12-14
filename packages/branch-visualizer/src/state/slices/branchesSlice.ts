@@ -181,7 +181,7 @@ const branchesSlice = createSlice({
         }
       }
     },
-    deleteBranch: (state, action: PayloadAction<string>) => {
+    branchArchived: (state, action: PayloadAction<string>) => {
       const branchId = action.payload;
       state.list.local = state.list.local.filter((b) => b.id !== branchId);
       state.list.remote = state.list.remote.filter((b) => b.id !== branchId);
@@ -357,7 +357,7 @@ export const {
   loreBranchListEntries,
   setCurrentBranchId,
   loreBranchInfo,
-  deleteBranch,
+  branchArchived,
   branchCopyConfirmed,
   archivedBranchInfoReceived,
   archivedBranchCleared,

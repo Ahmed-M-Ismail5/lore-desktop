@@ -12,16 +12,21 @@ import {
 } from "../../actions/branchList";
 import {
   archivedBranchInfoReceived,
-  deleteBranch,
+  branchArchived,
 } from "../../slices/branchesSlice";
 import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 
 import type { PlatformEventHandler } from "./types";
 import type { PlatformEvent } from "../../../types/platformEvents";
 
-export const handleBranchDeleted: PlatformEventHandler = (event, storeApi) => {
+export const handleBranchArchived: PlatformEventHandler = (event, storeApi) => {
   const platformEvent = event as PlatformEvent;
-  if (platformEvent.tagName !== PlatformEventTag.BRANCH_DELETED) return;
+  if (
+    platformEvent.tagName !== PlatformEventTag.BRANCH_ARCHIVED &&
+    platformEvent.tagName !== PlatformEventTag.BRANCH_DELETED
+  ) {
+    return;
+  }
 
   const state = storeApi.getState();
   const { branchId } = platformEvent.data;
@@ -35,7 +40,7 @@ export const handleBranchDeleted: PlatformEventHandler = (event, storeApi) => {
   }
 
   if (isPersonal(entry)) {
-    storeApi.dispatch(deleteBranch(branchId));
+    storeApi.dispatch(branchArchived(branchId));
     return;
   }
 
@@ -50,28 +55,28 @@ export const handleBranchDeleted: PlatformEventHandler = (event, storeApi) => {
       (b) => b.stack[0]?.branch === branchId
     );
 
-  const deletedRevisionIds = new Set<string>([
+  const archivedRevisionIds = new Set<string>([
     ...Object.keys(state.revisionsSlice.list.local[branchId] ?? {}),
     ...Object.keys(state.revisionsSlice.list.remote[branchId] ?? {}),
   ]);
-  const isMergeReferenceToDeleted = (revision: {
+  const isMergeReferenceToArchived = (revision: {
     parent?: string[];
     metadata?: { branch?: string };
   }): boolean => {
     if (revision.metadata?.branch === branchId) return false;
     const mergeParent = revision.parent?.[1];
-    return !!mergeParent && deletedRevisionIds.has(mergeParent);
+    return !!mergeParent && archivedRevisionIds.has(mergeParent);
   };
   // Hosts that merge through a personal branch land those revisions in `parentResolutionRevisions`, not `list.local/remote`.
   const hasMergeReference =
-    deletedRevisionIds.size > 0 &&
+    archivedRevisionIds.size > 0 &&
     ((["local", "remote"] as const).some((location) =>
       Object.values(state.revisionsSlice.list[location]).some((byBranch) =>
-        Object.values(byBranch).some(isMergeReferenceToDeleted)
+        Object.values(byBranch).some(isMergeReferenceToArchived)
       )
     ) ||
       Object.values(state.revisionsSlice.parentResolutionRevisions).some(
-        isMergeReferenceToDeleted
+        isMergeReferenceToArchived
       ));
 
   if (isLocalOnlyMode(state)) {
@@ -89,11 +94,11 @@ export const handleBranchDeleted: PlatformEventHandler = (event, storeApi) => {
   if (hasChildren || hasMergeReference) {
     storeApi.dispatch(archivedBranchInfoReceived(entry));
     storeApi.dispatch(branchCategoryResolved(branchId));
-    storeApi.dispatch(deleteBranch(branchId));
+    storeApi.dispatch(branchArchived(branchId));
     return;
   }
 
-  // Defer deleteBranch until BRANCH_INFO reveals whether the user has a local copy.
+  // Defer branchArchived until BRANCH_INFO reveals whether the user has a local copy.
   storeApi.dispatch(branchArchiveResolutionPending(branchId));
   storeApi.dispatch(branchInfoRequested(branchId));
 };

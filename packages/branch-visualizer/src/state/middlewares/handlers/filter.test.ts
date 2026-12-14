@@ -20,7 +20,7 @@ describe("handleFilter", () => {
   it("Should return early when event tagName does not match FILTER", () => {
     const storeApi = createMockStoreApi();
     const wrongEvent = {
-      tagName: PlatformEventTag.BRANCH_DELETED,
+      tagName: PlatformEventTag.BRANCH_ARCHIVED,
       data: { branchId: "branch-1" },
     };
 

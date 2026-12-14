@@ -426,7 +426,7 @@ describe("HostIpcProvider", () => {
         B({ id: "r", latest: "0000000", location: "remote" }),
       ];
 
-      it("emits no branchDeleted or branchCreated when the list is delivered before the flag", async () => {
+      it("emits no branchArchived or branchCreated when the list is delivered before the flag", async () => {
         const { handlers, synthesized, flush } = setup();
         handlers["repository.remoteBranchesEnabled"](true as never);
         handlers["repository.branches"](both as never);

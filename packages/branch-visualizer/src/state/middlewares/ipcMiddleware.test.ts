@@ -42,7 +42,7 @@ import {
 } from "../actions/userInfo";
 import { selectAllBranchesFullyLoaded } from "../selectors/selectAllBranchesFullyLoaded";
 import {
-  deleteBranch,
+  branchArchived,
   hiddenArchivedParentRegistered,
   loreBranchListEntries,
 } from "../slices/branchesSlice";
@@ -1077,7 +1077,7 @@ describe("ipcMiddleware", () => {
           createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
 
         void middleware(branchInfoRequested("branch-1"));
-        void middleware(deleteBranch("branch-1"));
+        void middleware(branchArchived("branch-1"));
 
         ipcProvider.triggerCallback(
           createLorePayload("cmd-1", LoreEventTag.BRANCH_INFO, {
@@ -2486,7 +2486,7 @@ describe("ipcMiddleware", () => {
           })
         );
         expect(dispatchMock).not.toHaveBeenCalledWith(
-          expect.objectContaining({ type: "branchesSlice/deleteBranch" })
+          expect.objectContaining({ type: "branchesSlice/branchArchived" })
         );
       });
 
@@ -2514,7 +2514,7 @@ describe("ipcMiddleware", () => {
           })
         );
         expect(dispatchMock).not.toHaveBeenCalledWith(
-          expect.objectContaining({ type: "branchesSlice/deleteBranch" })
+          expect.objectContaining({ type: "branchesSlice/branchArchived" })
         );
       });
 
@@ -2543,7 +2543,7 @@ describe("ipcMiddleware", () => {
           })
         );
         expect(dispatchMock).not.toHaveBeenCalledWith(
-          expect.objectContaining({ type: "branchesSlice/deleteBranch" })
+          expect.objectContaining({ type: "branchesSlice/branchArchived" })
         );
       });
 
@@ -2582,7 +2582,7 @@ describe("ipcMiddleware", () => {
         expect(dispatchMock).toHaveBeenCalledWith(
           branchCategoryResolved("empty")
         );
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("empty"));
+        expect(dispatchMock).toHaveBeenCalledWith(branchArchived("empty"));
       });
 
       it("Should register as archived for empty-with-children case", () => {
@@ -2631,7 +2631,9 @@ describe("ipcMiddleware", () => {
         expect(dispatchMock).toHaveBeenCalledWith(
           branchCategoryResolved("empty-parent")
         );
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("empty-parent"));
+        expect(dispatchMock).toHaveBeenCalledWith(
+          branchArchived("empty-parent")
+        );
       });
 
       it("Should run full smooth-archive triple on confirmed remote archive, recording the remote copy", () => {
@@ -2662,7 +2664,7 @@ describe("ipcMiddleware", () => {
           })
         );
         expect(dispatchMock).toHaveBeenCalledWith(branchCategoryResolved("a"));
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).toHaveBeenCalledWith(branchArchived("a"));
         expect(dispatchMock).not.toHaveBeenCalledWith(
           expect.objectContaining({
             type: "branchesSlice/setCurrentBranchId",
@@ -2800,7 +2802,7 @@ describe("ipcMiddleware", () => {
         });
       });
 
-      it("Should NOT dispatch remoteArchiveDetectionResolved when Path 3 archives (deleteBranch matcher clears pending)", () => {
+      it("Should NOT dispatch remoteArchiveDetectionResolved when Path 3 archives (branchArchived matcher clears pending)", () => {
         mockedState.branchesSlice = {
           ...(mockedState.branchesSlice as Record<string, unknown>),
           list: { local: [localEntry({ id: "a" })], remote: [] },
@@ -2815,7 +2817,7 @@ describe("ipcMiddleware", () => {
         dispatchMock.mockClear();
         sendBranchInfo("cmd-info", { id: "a" });
 
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).toHaveBeenCalledWith(branchArchived("a"));
         expect(dispatchMock).not.toHaveBeenCalledWith(
           expect.objectContaining({
             type: "branches/remoteArchiveDetectionResolved",
@@ -2823,7 +2825,7 @@ describe("ipcMiddleware", () => {
         );
       });
 
-      it("Should register archive + dispatch deleteBranch when disambiguation response has non-zero latest AND archived=false (user has local copy, not locally archived)", () => {
+      it("Should register archive + dispatch branchArchived when disambiguation response has non-zero latest AND archived=false (user has local copy, not locally archived)", () => {
         mockedState.branchesSlice = {
           ...(mockedState.branchesSlice as Record<string, unknown>),
           list: { local: [localEntry({ id: "a" })], remote: [] },
@@ -2859,10 +2861,10 @@ describe("ipcMiddleware", () => {
           })
         );
         expect(dispatchMock).toHaveBeenCalledWith(branchCategoryResolved("a"));
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).toHaveBeenCalledWith(branchArchived("a"));
       });
 
-      it("Should dispatch only deleteBranch when disambiguation response has non-zero latest AND archived=true (own-archive of committed branch)", () => {
+      it("Should dispatch only branchArchived when disambiguation response has non-zero latest AND archived=true (own-archive of committed branch)", () => {
         mockedState.branchesSlice = {
           ...(mockedState.branchesSlice as Record<string, unknown>),
           list: { local: [localEntry({ id: "a" })], remote: [] },
@@ -2881,7 +2883,7 @@ describe("ipcMiddleware", () => {
           archived: true,
         });
 
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).toHaveBeenCalledWith(branchArchived("a"));
         expect(dispatchMock).not.toHaveBeenCalledWith(
           expect.objectContaining({
             type: "branchesSlice/archivedBranchInfoReceived",
@@ -2892,7 +2894,7 @@ describe("ipcMiddleware", () => {
         );
       });
 
-      it("Should dispatch only deleteBranch when disambiguation response has zero latest AND archived=true (defensive edge case)", () => {
+      it("Should dispatch only branchArchived when disambiguation response has zero latest AND archived=true (defensive edge case)", () => {
         mockedState.branchesSlice = {
           ...(mockedState.branchesSlice as Record<string, unknown>),
           list: { local: [localEntry({ id: "a" })], remote: [] },
@@ -2911,7 +2913,7 @@ describe("ipcMiddleware", () => {
           archived: true,
         });
 
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).toHaveBeenCalledWith(branchArchived("a"));
         expect(dispatchMock).not.toHaveBeenCalledWith(
           expect.objectContaining({
             type: "branchesSlice/archivedBranchInfoReceived",
@@ -2919,7 +2921,7 @@ describe("ipcMiddleware", () => {
         );
       });
 
-      it("Should dispatch only deleteBranch when disambiguation response has zero latest (user never had local copy)", () => {
+      it("Should dispatch only branchArchived when disambiguation response has zero latest (user never had local copy)", () => {
         mockedState.branchesSlice = {
           ...(mockedState.branchesSlice as Record<string, unknown>),
           list: { local: [localEntry({ id: "a" })], remote: [] },
@@ -2937,7 +2939,7 @@ describe("ipcMiddleware", () => {
           latestRemote: "0000000000000000000000000000000000000000",
         });
 
-        expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).toHaveBeenCalledWith(branchArchived("a"));
         expect(dispatchMock).not.toHaveBeenCalledWith(
           expect.objectContaining({
             type: "branchesSlice/archivedBranchInfoReceived",
@@ -2949,7 +2951,7 @@ describe("ipcMiddleware", () => {
       });
 
       it.each([["COMPLETE", LoreEventTag.COMPLETE]])(
-        "Should dispatch deleteBranch when the disambiguation BRANCH_INFO terminates with %s and no data event (branch no longer listed)",
+        "Should dispatch branchArchived when the disambiguation BRANCH_INFO terminates with %s and no data event (branch no longer listed)",
         (_name, terminalTag) => {
           mockedState.branchesSlice = {
             ...(mockedState.branchesSlice as Record<string, unknown>),
@@ -2967,7 +2969,7 @@ describe("ipcMiddleware", () => {
             createLorePayload(commandId, terminalTag, { status: 0 })
           );
 
-          expect(dispatchMock).toHaveBeenCalledWith(deleteBranch("a"));
+          expect(dispatchMock).toHaveBeenCalledWith(branchArchived("a"));
           expect(dispatchMock).not.toHaveBeenCalledWith(
             expect.objectContaining({
               type: "branchesSlice/archivedBranchInfoReceived",
@@ -2976,7 +2978,7 @@ describe("ipcMiddleware", () => {
         }
       );
 
-      it("Should not dispatch a second deleteBranch on COMPLETE after the disambiguation data event resolved it", () => {
+      it("Should not dispatch a second branchArchived on COMPLETE after the disambiguation data event resolved it", () => {
         const middleware =
           createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
         void middleware(branchArchiveResolutionPending("a"));
@@ -2992,7 +2994,7 @@ describe("ipcMiddleware", () => {
           createLorePayload(commandId, LoreEventTag.COMPLETE, { status: 0 })
         );
 
-        expect(dispatchMock).not.toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).not.toHaveBeenCalledWith(branchArchived("a"));
       });
 
       it("Should route a restore BRANCH_INFO through the restore path once a data-less disambiguation has resolved", () => {
@@ -3006,9 +3008,9 @@ describe("ipcMiddleware", () => {
             status: 0,
           })
         );
-        // The real store routes the dispatched deleteBranch back through the
+        // The real store routes the dispatched branchArchived back through the
         // middleware, which clears the pending sets.
-        void middleware(deleteBranch("a"));
+        void middleware(branchArchived("a"));
 
         void middleware(branchMarkedRestorationPending("a"));
         void middleware(branchInfoRequested("a"));
@@ -3028,7 +3030,7 @@ describe("ipcMiddleware", () => {
             type: "branchesSlice/archivedBranchInfoReceived",
           })
         );
-        expect(dispatchMock).not.toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).not.toHaveBeenCalledWith(branchArchived("a"));
       });
 
       it("Should not treat disambiguation as remote-archive detection (they use different pending sets)", () => {
@@ -3077,7 +3079,7 @@ describe("ipcMiddleware", () => {
             type: "branchesSlice/archivedBranchInfoReceived",
           })
         );
-        expect(dispatchMock).not.toHaveBeenCalledWith(deleteBranch("a"));
+        expect(dispatchMock).not.toHaveBeenCalledWith(branchArchived("a"));
       });
 
       it("Should not affect Path 2 detection routing (regression guard)", () => {

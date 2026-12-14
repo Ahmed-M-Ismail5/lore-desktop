@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { handleBranchArchived } from "./branchArchived";
 import { handleBranchCommitted } from "./branchCommitted";
 import { handleBranchCreated } from "./branchCreated";
-import { handleBranchDeleted } from "./branchDeleted";
 import { handleBranchPushed } from "./branchPushed";
 import { handleBranchSwitched } from "./branchSwitched";
 import { handleBranchSynced } from "./branchSynced";
@@ -26,7 +26,8 @@ export const platformEventHandlers: Record<
   [PlatformEventTag.BRANCH_CREATED]: handleBranchCreated,
   [PlatformEventTag.BRANCH_COMMITTED]: handleBranchCommitted,
   [PlatformEventTag.BRANCH_PUSHED]: handleBranchPushed,
-  [PlatformEventTag.BRANCH_DELETED]: handleBranchDeleted,
+  [PlatformEventTag.BRANCH_ARCHIVED]: handleBranchArchived,
+  [PlatformEventTag.BRANCH_DELETED]: handleBranchArchived,
   [PlatformEventTag.BRANCH_SYNCED]: handleBranchSynced,
   [PlatformEventTag.REWOUND_STATE_CHANGED]: handleRewoundStateChanged,
   [PlatformEventTag.LANGUAGE_CHANGED]: handleLanguageChanged,

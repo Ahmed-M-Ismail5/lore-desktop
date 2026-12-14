@@ -10,7 +10,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { RevisionsGraphConnected } from "./RevisionsGraphConnected";
 import {
   archivedBranchInfoReceived,
-  deleteBranch,
+  branchArchived,
   hideArchivedBranches,
   loreBranchListEntry,
   viewedBranchChanged,
@@ -345,7 +345,7 @@ describe("RevisionsGraphConnected branch menu viewBranch", () => {
     fireEvent.contextMenu(labelHitTarget(container, "feature"));
     const context = last();
     act(() => {
-      store.dispatch(deleteBranch("b3"));
+      store.dispatch(branchArchived("b3"));
     });
 
     act(() => context.viewBranch());

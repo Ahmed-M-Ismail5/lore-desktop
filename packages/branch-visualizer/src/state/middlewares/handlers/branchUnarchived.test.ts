@@ -13,7 +13,7 @@ describe("handleBranchUnarchived", () => {
     const storeApi = createMockStoreApi();
 
     handleBranchUnarchived(
-      { tagName: PlatformEventTag.BRANCH_DELETED, data: { branchId: "b-1" } },
+      { tagName: PlatformEventTag.BRANCH_ARCHIVED, data: { branchId: "b-1" } },
       storeApi
     );
 

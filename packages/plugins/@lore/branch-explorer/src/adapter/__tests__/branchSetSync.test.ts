@@ -103,7 +103,7 @@ describe("branchSetSync", () => {
     ]);
     sync.sync([B({ id: "main", isCurrent: true })]);
 
-    expect(tagsOf(emitted)).toEqual(["branchDeleted"]);
+    expect(tagsOf(emitted)).toEqual(["branchArchived"]);
   });
 
   it("emits branchCreated exactly once for an added branch", () => {
@@ -117,14 +117,14 @@ describe("branchSetSync", () => {
     expect(parse(emitted[0]).data.branchId).toBe("b");
   });
 
-  it("emits branchDeleted exactly once for a removed branch", () => {
+  it("emits branchArchived exactly once for a removed branch", () => {
     const { emitted, sync } = setup();
     sync.sync([
       B({ id: "a", latest: "0000000" }),
       B({ id: "b", latest: "0000000" }),
     ]);
     sync.sync([B({ id: "a", latest: "0000000" })]);
-    expect(tagsOf(emitted)).toEqual(["branchDeleted"]);
+    expect(tagsOf(emitted)).toEqual(["branchArchived"]);
     expect(parse(emitted[0]).data.branchId).toBe("b");
   });
 

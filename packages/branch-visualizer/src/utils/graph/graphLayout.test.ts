@@ -3844,7 +3844,7 @@ describe("universal branch labels", () => {
     });
 
     it("draws the dashed lineage edge to a child of a just-archived branch whose revisions were deleted", () => {
-      // deleteBranch also drops the branch's revisions, so the fork hop must
+      // branchArchived also drops the branch's revisions, so the fork hop must
       // come from stack + archivedBranches, which it does not touch.
       const child = makeBranch({
         id: "C",

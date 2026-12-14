@@ -20,7 +20,7 @@ export const handleEditorArchiveBranch = (
 
   setTimeout(() => {
     sendPlatformEvent(correlationId, {
-      tagName: PlatformEventTag.BRANCH_DELETED,
+      tagName: PlatformEventTag.BRANCH_ARCHIVED,
       data: { branchId },
     });
   }, SIMULATED_ENGINE_DELAY_MS);

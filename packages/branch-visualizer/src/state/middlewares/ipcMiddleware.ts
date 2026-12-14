@@ -88,7 +88,7 @@ import { selectRevisionsById } from "../selectors/selectRevisions";
 import {
   archivedBranchCleared,
   archivedBranchInfoReceived,
-  deleteBranch,
+  branchArchived,
   hiddenArchivedParentRegistered,
   loreBranchInfo,
   loreBranchListBegin,
@@ -159,7 +159,7 @@ const pendingBranchInfoRequests: Set<string> = new Set();
 
 const branchesWithKnownCategory: Set<string> = new Set();
 
-// Archive detection has three paths. Path 1: the live `branchDeleted` event.
+// Archive detection has three paths. Path 1: the live `branchArchived` event.
 // Path 2: the merge-parent chain, where a missing parent's BRANCH_INFO reports
 // an archived branch. Path 3: the cold-start probe, a BRANCH_INFO for every
 // branch present only in the local list to learn whether the remote archived it.
@@ -672,7 +672,7 @@ export const createIPCMiddleware =
             })
           );
           storeApi.dispatch(branchCategoryResolved(branchId));
-          storeApi.dispatch(deleteBranch(branchId));
+          storeApi.dispatch(branchArchived(branchId));
         } else {
           storeApi.dispatch(remoteArchiveDetectionResolved(branchId));
         }
@@ -698,7 +698,7 @@ export const createIPCMiddleware =
           storeApi.dispatch(archivedBranchInfoReceived(synthesizedEntry));
           storeApi.dispatch(branchCategoryResolved(branchId));
         }
-        storeApi.dispatch(deleteBranch(branchId));
+        storeApi.dispatch(branchArchived(branchId));
         return;
       }
 
@@ -981,7 +981,7 @@ export const createIPCMiddleware =
             // No branch info means no local copy survives: same outcome as
             // the data path's no-local-revision case.
             if (archiveResolutionPendingIds.has(archiveResolutionBranchId)) {
-              storeApi.dispatch(deleteBranch(archiveResolutionBranchId));
+              storeApi.dispatch(branchArchived(archiveResolutionBranchId));
             }
           }
           const branchInfoBranchId =
@@ -1318,7 +1318,10 @@ export const createIPCMiddleware =
           return;
         }
 
-        if (platformEvent.tagName === PlatformEventTag.BRANCH_DELETED) {
+        if (
+          platformEvent.tagName === PlatformEventTag.BRANCH_ARCHIVED ||
+          platformEvent.tagName === PlatformEventTag.BRANCH_DELETED
+        ) {
           parentResolutionBatches.flush();
         }
 
@@ -1326,6 +1329,7 @@ export const createIPCMiddleware =
           platformEvent.tagName === PlatformEventTag.BRANCH_CREATED ||
           platformEvent.tagName === PlatformEventTag.BRANCH_COMMITTED ||
           platformEvent.tagName === PlatformEventTag.BRANCH_PUSHED ||
+          platformEvent.tagName === PlatformEventTag.BRANCH_ARCHIVED ||
           platformEvent.tagName === PlatformEventTag.BRANCH_DELETED
         ) {
           localOnly.markStale(platformEvent.data.branchId);
@@ -1352,7 +1356,7 @@ export const createIPCMiddleware =
         handleFocusRevision.cancel();
       }
 
-      if (deleteBranch.match(action)) {
+      if (branchArchived.match(action)) {
         pendingBranchInfoRequests.delete(action.payload);
         remoteArchiveDetectionIds.delete(action.payload);
         archiveResolutionPendingIds.delete(action.payload);

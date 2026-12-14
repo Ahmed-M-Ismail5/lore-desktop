@@ -6,6 +6,8 @@ export enum PlatformEventTag {
   BRANCH_CREATED = "branchCreated",
   BRANCH_COMMITTED = "branchCommitted",
   BRANCH_PUSHED = "branchPushed",
+  BRANCH_ARCHIVED = "branchArchived",
+  // TODO: Drop once the editor sends branchArchived (ref 27238)
   BRANCH_DELETED = "branchDeleted",
   BRANCH_SYNCED = "branchSynced",
   REWOUND_STATE_CHANGED = "rewoundStateChanged",
@@ -50,7 +52,7 @@ export interface IBranchPushedData {
   revisionId: string;
 }
 
-export interface IBranchDeletedData {
+export interface IBranchArchivedData {
   branchId: string;
 }
 
@@ -106,8 +108,10 @@ export type PlatformEvent =
       data: IBranchPushedData;
     }
   | {
-      tagName: PlatformEventTag.BRANCH_DELETED;
-      data: IBranchDeletedData;
+      tagName:
+        | PlatformEventTag.BRANCH_ARCHIVED
+        | PlatformEventTag.BRANCH_DELETED;
+      data: IBranchArchivedData;
     }
   | {
       tagName: PlatformEventTag.BRANCH_SYNCED;
@@ -165,6 +169,7 @@ export function parsePlatformEventJSON(
           typeof data.revisionId === "string"
           ? parsed
           : null;
+      case PlatformEventTag.BRANCH_ARCHIVED:
       case PlatformEventTag.BRANCH_DELETED:
         return typeof data.branchId === "string" ? parsed : null;
       case PlatformEventTag.BRANCH_SYNCED:

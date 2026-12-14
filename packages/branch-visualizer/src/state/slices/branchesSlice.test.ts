@@ -5,7 +5,7 @@ import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 
 import branchesSlice, {
   archivedBranchInfoReceived,
-  deleteBranch,
+  branchArchived,
   hideArchivedBranches,
   revealArchivedBranches,
   setCurrentBranchId,
@@ -446,7 +446,7 @@ describe("branchesSlice", () => {
     });
   });
 
-  describe("deleteBranch", () => {
+  describe("branchArchived", () => {
     it("Should remove branch from local list", () => {
       const entry = createMockBranchListEntry({
         id: "branch-to-delete",
@@ -461,7 +461,7 @@ describe("branchesSlice", () => {
         },
       };
 
-      branchesSliceTester(stateWithBranch, deleteBranch("branch-to-delete"), {
+      branchesSliceTester(stateWithBranch, branchArchived("branch-to-delete"), {
         ...initialState,
         list: {
           local: [],
@@ -484,7 +484,7 @@ describe("branchesSlice", () => {
         },
       };
 
-      branchesSliceTester(stateWithBranch, deleteBranch("branch-to-delete"), {
+      branchesSliceTester(stateWithBranch, branchArchived("branch-to-delete"), {
         ...initialState,
         list: {
           local: [],
@@ -511,7 +511,7 @@ describe("branchesSlice", () => {
         },
       };
 
-      branchesSliceTester(stateWithBranch, deleteBranch("branch-to-delete"), {
+      branchesSliceTester(stateWithBranch, branchArchived("branch-to-delete"), {
         ...initialState,
         list: {
           local: [],
@@ -534,13 +534,17 @@ describe("branchesSlice", () => {
         },
       };
 
-      branchesSliceTester(stateWithBranches, deleteBranch("branch-to-delete"), {
-        ...initialState,
-        list: {
-          local: [otherBranch],
-          remote: [],
-        },
-      });
+      branchesSliceTester(
+        stateWithBranches,
+        branchArchived("branch-to-delete"),
+        {
+          ...initialState,
+          list: {
+            local: [otherBranch],
+            remote: [],
+          },
+        }
+      );
     });
   });
 
@@ -1170,7 +1174,7 @@ describe("branchesSlice", () => {
       );
       const afterDelete = branchesSlice(
         afterDetection,
-        deleteBranch("branch-1")
+        branchArchived("branch-1")
       );
       const result = branchesSlice(
         afterDelete,
@@ -1195,7 +1199,7 @@ describe("branchesSlice", () => {
         afterLocalList,
         archivedBranchInfoReceived(localEntry)
       );
-      const result = branchesSlice(afterDetection, deleteBranch("branch-1"));
+      const result = branchesSlice(afterDetection, branchArchived("branch-1"));
 
       expect(result.revealedArchivedBranchIds).toEqual(["branch-1"]);
       expect(result.pendingVisibleArchivedBranchIds).toEqual([]);
@@ -1427,11 +1431,15 @@ describe("viewedBranchId", () => {
 
   it("is cleared when that branch is deleted and kept for another", () => {
     const state = { ...initialState, viewedBranchId: "b1" };
-    expect(branchesSlice(state, deleteBranch("b1")).viewedBranchId).toBeNull();
-    expect(branchesSlice(state, deleteBranch("b2")).viewedBranchId).toBe("b1");
+    expect(
+      branchesSlice(state, branchArchived("b1")).viewedBranchId
+    ).toBeNull();
+    expect(branchesSlice(state, branchArchived("b2")).viewedBranchId).toBe(
+      "b1"
+    );
   });
 
-  it("deleteBranch keeps the viewed branch when it leaves an archive marker behind: the listed copy turned out to be archived", () => {
+  it("branchArchived keeps the viewed branch when it leaves an archive marker behind: the listed copy turned out to be archived", () => {
     const state = {
       ...initialState,
       viewedBranchId: "b1",
@@ -1439,7 +1447,9 @@ describe("viewedBranchId", () => {
         b1: { id: "b1" } as IInitialStateType["archivedBranches"][string],
       },
     };
-    expect(branchesSlice(state, deleteBranch("b1")).viewedBranchId).toBe("b1");
+    expect(branchesSlice(state, branchArchived("b1")).viewedBranchId).toBe(
+      "b1"
+    );
   });
 
   it("is cleared when hideArchivedBranches names it and kept otherwise", () => {

@@ -25,7 +25,7 @@ import {
   archivedBranchCleared,
   archivedBranchInfoReceived,
   branchCopyConfirmed,
-  deleteBranch,
+  branchArchived,
   hiddenArchivedParentRegistered,
   loreBranchInfo,
   revealArchivedBranches,
@@ -182,9 +182,7 @@ describe("local-only BRANCH_INFO records", () => {
     ipc.trigger(lore(commandId, LoreEventTag.COMPLETE, { status: 0 }));
   };
   const fail = (commandId: string, errorType: number) => {
-    ipc.trigger(
-      lore(commandId, LoreEventTag.COMPLETE, { status: errorType })
-    );
+    ipc.trigger(lore(commandId, LoreEventTag.COMPLETE, { status: errorType }));
   };
   const localEnd = () => {
     ipc.trigger(
@@ -335,7 +333,7 @@ describe("local-only BRANCH_INFO records", () => {
       expect(marker[0].payload.location).toBe(LoreBranchLocation.REMOTE);
       expect(marker[0].payload.latest).toBe("feature-remote-head");
       expect(types()).toContain(branchCategoryResolved.type);
-      expect(types()).toContain(deleteBranch.type);
+      expect(types()).toContain(branchArchived.type);
     });
 
     it("archived personal copy on the remote only releases", () => {
@@ -398,14 +396,14 @@ describe("local-only BRANCH_INFO records", () => {
       reply(first, info("feature", { latest: ZEROS, archived: true }));
 
       expect(types()).not.toContain(archivedBranchInfoReceived.type);
-      expect(types()).not.toContain(deleteBranch.type);
+      expect(types()).not.toContain(branchArchived.type);
     });
 
     it("a delete during the check routes through archive resolution, and the re-sent check is cancelled by the delete", () => {
       localEnd();
       const first = lastSendFor("feature", true).commandId;
       ipc.trigger(
-        platform(PlatformEventTag.BRANCH_DELETED, { branchId: "feature" })
+        platform(PlatformEventTag.BRANCH_ARCHIVED, { branchId: "feature" })
       );
       const resolution = lastSendFor("feature", false).commandId;
       reply(first, info("feature", { latest: ZEROS }));
@@ -413,7 +411,7 @@ describe("local-only BRANCH_INFO records", () => {
       expect(resent).not.toBe(first);
 
       reply(resolution, info("feature"));
-      expect(types()).toContain(deleteBranch.type);
+      expect(types()).toContain(branchArchived.type);
       state.branchesSlice.list.local = state.branchesSlice.list.local.filter(
         (b) => b.id !== "feature"
       );
@@ -764,7 +762,7 @@ describe("local-only BRANCH_INFO records", () => {
       const def = lastSendFor("gone", false).commandId;
       const rem = lastSendFor("gone", true).commandId;
       ipc.trigger(
-        platform(PlatformEventTag.BRANCH_DELETED, { branchId: "gone" })
+        platform(PlatformEventTag.BRANCH_ARCHIVED, { branchId: "gone" })
       );
       dispatched.length = 0;
       ipc.sendCalls.length = 0;
@@ -1134,9 +1132,9 @@ describe("local-only BRANCH_INFO records", () => {
       expect(types()).not.toContain(branchCopyConfirmed.type);
     });
 
-    it("branchDeleted for a known non-personal branch writes the marker at the remote head and deletes the lanes", () => {
+    it("branchArchived for a known non-personal branch writes the marker at the remote head and deletes the lanes", () => {
       ipc.trigger(
-        platform(PlatformEventTag.BRANCH_DELETED, { branchId: "feature" })
+        platform(PlatformEventTag.BRANCH_ARCHIVED, { branchId: "feature" })
       );
       expect(branchInfoSends().map((c) => c.args)).toEqual([
         { Branch: "feature" },
@@ -1150,16 +1148,16 @@ describe("local-only BRANCH_INFO records", () => {
         location: LoreBranchLocation.REMOTE,
         latest: "feature-remote-head",
       });
-      expect(types()).toContain(deleteBranch.type);
+      expect(types()).toContain(branchArchived.type);
     });
 
-    it("branchDeleted whose lookup fails only deletes the lanes", () => {
+    it("branchArchived whose lookup fails only deletes the lanes", () => {
       ipc.trigger(
-        platform(PlatformEventTag.BRANCH_DELETED, { branchId: "feature" })
+        platform(PlatformEventTag.BRANCH_ARCHIVED, { branchId: "feature" })
       );
       fail(lastSendFor("feature", false).commandId, LORE_NOT_FOUND);
 
-      expect(types()).toContain(deleteBranch.type);
+      expect(types()).toContain(branchArchived.type);
       expect(types()).not.toContain(archivedBranchInfoReceived.type);
     });
 

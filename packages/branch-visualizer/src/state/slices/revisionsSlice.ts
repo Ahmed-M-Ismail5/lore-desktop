@@ -5,7 +5,7 @@ import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { createSlice } from "@reduxjs/toolkit";
 
 import {
-  deleteBranch,
+  branchArchived,
   loreBranchInfo,
   loreBranchListEntry,
   loreBranchListEntries,
@@ -446,7 +446,7 @@ const revisionsSlice = createSlice({
       .addMatcher(cancelPendingBranchInfo.match, (state, action) => {
         delete state.remoteArchiveDetectionPending[action.payload];
       })
-      .addMatcher(deleteBranch.match, (state, action) => {
+      .addMatcher(branchArchived.match, (state, action) => {
         const branchId = action.payload;
         delete state.list.local[branchId];
         delete state.list.remote[branchId];

@@ -6,7 +6,7 @@
 // list yet) is ignored, so the baseline is the first *complete* list rather
 // than a cold-cache empty one; the baseline itself emits
 // nothing; each later observation diffs against the previous set and emits
-// branchCreated / branchDeleted / branchSwitched, plus per-(branchId,
+// branchCreated / branchArchived / branchSwitched, plus per-(branchId,
 // location) tip advances as branchPushed (remote) / branchCommitted (local).
 //
 // A local tip advance emits branchCommitted only once the new tip is
@@ -25,7 +25,7 @@ import type { Branch, Revision } from "@lore-vcs/desktop-plugins-sdk";
 // inlined as string literals: importing the enum as a value would pull the
 // visualizer's React/EDS runtime (and its CSS) into this pure module.
 const BRANCH_CREATED = "branchCreated";
-const BRANCH_DELETED = "branchDeleted";
+const BRANCH_ARCHIVED = "branchArchived";
 const BRANCH_SWITCHED = "branchSwitched";
 const BRANCH_PUSHED = "branchPushed";
 const BRANCH_COMMITTED = "branchCommitted";
@@ -184,7 +184,7 @@ export function createBranchSetSync(deps: BranchSetSyncDeps): BranchSetSync {
     for (const id of knownBranchIds) {
       if (!ids.has(id)) {
         emitBranchEvent(
-          BRANCH_DELETED,
+          BRANCH_ARCHIVED,
           { branchId: id },
           `sync-branch-deleted-${id}`
         );

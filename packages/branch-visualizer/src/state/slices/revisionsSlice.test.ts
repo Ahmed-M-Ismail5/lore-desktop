@@ -4,7 +4,7 @@
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 
 import {
-  deleteBranch,
+  branchArchived,
   loreBranchInfo,
   loreBranchListEntry,
   branchCopyConfirmed,
@@ -689,7 +689,7 @@ describe("revisionsSlice", () => {
       });
     });
 
-    describe("deleteBranch", () => {
+    describe("branchArchived", () => {
       it("Should symmetrically clear every per-branch field for the deleted branch while leaving other branches untouched", () => {
         const stateWithTwoBranches: IInitialStateType = {
           ...initialState,
@@ -731,7 +731,7 @@ describe("revisionsSlice", () => {
 
         const result = revisionsSlice(
           stateWithTwoBranches,
-          deleteBranch("branch-1")
+          branchArchived("branch-1")
         );
 
         expect(result.list.local["branch-1"]).toBeUndefined();
@@ -1211,12 +1211,15 @@ describe("revisionsSlice", () => {
       });
     });
 
-    it("Should clear a pending entry on deleteBranch (Path 1 race safety net)", () => {
+    it("Should clear a pending entry on branchArchived (Path 1 race safety net)", () => {
       const stateWithPending: IInitialStateType = {
         ...initialState,
         remoteArchiveDetectionPending: { "branch-a": true, "branch-b": true },
       };
-      const result = revisionsSlice(stateWithPending, deleteBranch("branch-a"));
+      const result = revisionsSlice(
+        stateWithPending,
+        branchArchived("branch-a")
+      );
       expect(result.remoteArchiveDetectionPending).toEqual({
         "branch-b": true,
       });
@@ -1334,7 +1337,7 @@ describe("revisionsSlice", () => {
       expect(result.branchRefreshTotal).toBe(0);
     });
 
-    it("Should clear both location keys of the branch on deleteBranch", () => {
+    it("Should clear both location keys of the branch on branchArchived", () => {
       const stateWithPending: IInitialStateType = {
         ...initialState,
         branchRefreshPending: {
@@ -1344,7 +1347,10 @@ describe("revisionsSlice", () => {
         },
         branchRefreshTotal: 3,
       };
-      const result = revisionsSlice(stateWithPending, deleteBranch("branch-a"));
+      const result = revisionsSlice(
+        stateWithPending,
+        branchArchived("branch-a")
+      );
       expect(result.branchRefreshPending).toEqual({ "local:branch-b": true });
     });
 

@@ -13,7 +13,7 @@ import {
 import {
   archivedBranchInfoReceived,
   branchCopyConfirmed,
-  deleteBranch,
+  branchArchived,
   loreBranchInfo,
   revealArchivedBranches,
   setCurrentBranchId,
@@ -303,7 +303,7 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
       latest: info.latestRemote,
       archived: true,
     });
-    storeApi.dispatch(deleteBranch(branchId));
+    storeApi.dispatch(branchArchived(branchId));
   };
 
   const warnMisconfiguredBridge = (branchId: string) => {
@@ -335,7 +335,7 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
     const decidesMarker =
       !isEmptyOrZeros(info.latest) && !info.archived && !isPersonal(info);
     if (waiter.markerForced || decidesMarker) writeMarker(markerFromInfo(info));
-    storeApi.dispatch(deleteBranch(info.id));
+    storeApi.dispatch(branchArchived(info.id));
   };
 
   const settleResolve = (branchId: string, run: IResolveRun) => {
@@ -553,7 +553,7 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
       case "archiveResolution":
         if (waiter.markerForced)
           writeMarker({ ...waiter.entry, archived: true });
-        storeApi.dispatch(deleteBranch(branchId));
+        storeApi.dispatch(branchArchived(branchId));
         return;
       case "resolve": {
         const run = runs[branchId];

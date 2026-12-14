@@ -4,7 +4,7 @@
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { vi } from "vitest";
 
-import { handleBranchDeleted } from "./branchDeleted";
+import { handleBranchArchived } from "./branchArchived";
 import { createMockStoreApi } from "./testUtils.test";
 import { PlatformEventTag } from "../../../types/platformEvents";
 import {
@@ -15,7 +15,7 @@ import {
 } from "../../actions/branchList";
 import {
   archivedBranchInfoReceived,
-  deleteBranch,
+  branchArchived,
 } from "../../slices/branchesSlice";
 
 import type { PlatformEvent } from "../../../types/platformEvents";
@@ -24,8 +24,8 @@ import type {
   LoreRevisionHistoryEntryEventData,
 } from "@lore-vcs/sdk/types/events";
 
-const createBranchDeletedEvent = (branchId: string): PlatformEvent => ({
-  tagName: PlatformEventTag.BRANCH_DELETED,
+const createBranchArchivedEvent = (branchId: string): PlatformEvent => ({
+  tagName: PlatformEventTag.BRANCH_ARCHIVED,
   data: {
     branchId,
   },
@@ -62,28 +62,44 @@ const createRevision = (
     },
   }) as unknown as LoreRevisionHistoryEntryEventData & { metadata: unknown };
 
-describe("handleBranchDeleted", () => {
+describe("handleBranchArchived", () => {
   beforeEach(() => {
     vi.resetAllMocks();
   });
 
-  it("Should return early when event tagName does not match BRANCH_DELETED", () => {
+  it("Should return early when event tagName does not match BRANCH_ARCHIVED", () => {
     const storeApi = createMockStoreApi();
     const wrongEvent = {
       tagName: PlatformEventTag.BRANCH_CREATED,
       data: { branchId: "branch-1" },
     };
 
-    handleBranchDeleted(wrongEvent, storeApi);
+    handleBranchArchived(wrongEvent, storeApi);
 
     expect(storeApi.dispatch).not.toHaveBeenCalled();
   });
 
+  it.each([PlatformEventTag.BRANCH_ARCHIVED, PlatformEventTag.BRANCH_DELETED])(
+    "Should act on a %s event",
+    (tagName) => {
+      const storeApi = createMockStoreApi();
+
+      handleBranchArchived(
+        { tagName, data: { branchId: "non-existent-branch" } },
+        storeApi
+      );
+
+      expect(storeApi.dispatch).toHaveBeenCalledWith(
+        cancelPendingBranchInfo("non-existent-branch")
+      );
+    }
+  );
+
   it("Should dispatch cancelPendingBranchInfo when branch does not exist in state", () => {
     const storeApi = createMockStoreApi();
-    const event = createBranchDeletedEvent("non-existent-branch");
+    const event = createBranchArchivedEvent("non-existent-branch");
 
-    handleBranchDeleted(event, storeApi);
+    handleBranchArchived(event, storeApi);
 
     expect(storeApi.dispatch).toHaveBeenCalledTimes(1);
     expect(storeApi.dispatch).toHaveBeenCalledWith(
@@ -106,7 +122,10 @@ describe("handleBranchDeleted", () => {
       },
     });
 
-    handleBranchDeleted(createBranchDeletedEvent("branch-to-delete"), storeApi);
+    handleBranchArchived(
+      createBranchArchivedEvent("branch-to-delete"),
+      storeApi
+    );
 
     expect(storeApi.dispatch).toHaveBeenCalledTimes(1);
     expect(storeApi.dispatch).toHaveBeenCalledWith(
@@ -114,7 +133,7 @@ describe("handleBranchDeleted", () => {
     );
   });
 
-  it("Should only dispatch deleteBranch for a personal branch (no archived UI surface, no category cache mark, no disambiguation)", () => {
+  it("Should only dispatch branchArchived for a personal branch (no archived UI surface, no category cache mark, no disambiguation)", () => {
     const entry = createBranchEntry({ category: "personal" });
     const storeApi = createMockStoreApi({
       branchesSlice: {
@@ -129,11 +148,14 @@ describe("handleBranchDeleted", () => {
       },
     });
 
-    handleBranchDeleted(createBranchDeletedEvent("branch-to-delete"), storeApi);
+    handleBranchArchived(
+      createBranchArchivedEvent("branch-to-delete"),
+      storeApi
+    );
 
     expect(storeApi.dispatch).toHaveBeenCalledTimes(1);
     expect(storeApi.dispatch).toHaveBeenCalledWith(
-      deleteBranch("branch-to-delete")
+      branchArchived("branch-to-delete")
     );
     expect(storeApi.dispatch).not.toHaveBeenCalledWith(
       branchCategoryResolved("branch-to-delete")
@@ -144,7 +166,7 @@ describe("handleBranchDeleted", () => {
   });
 
   describe("disambiguation path (no children, no merge references)", () => {
-    it("Should dispatch branchArchiveResolutionPending and branchInfoRequested (no synchronous deleteBranch) for a non-personal branch in the local list", () => {
+    it("Should dispatch branchArchiveResolutionPending and branchInfoRequested (no synchronous branchArchived) for a non-personal branch in the local list", () => {
       const entry = createBranchEntry({ location: LoreBranchLocation.LOCAL });
       const storeApi = createMockStoreApi({
         branchesSlice: {
@@ -159,8 +181,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -174,7 +196,7 @@ describe("handleBranchDeleted", () => {
         branchInfoRequested("branch-to-delete")
       );
       expect(storeApi.dispatch).not.toHaveBeenCalledWith(
-        deleteBranch("branch-to-delete")
+        branchArchived("branch-to-delete")
       );
       expect(storeApi.dispatch).not.toHaveBeenCalledWith(
         archivedBranchInfoReceived(entry)
@@ -196,8 +218,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -234,8 +256,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -268,8 +290,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -283,7 +305,7 @@ describe("handleBranchDeleted", () => {
         branchInfoRequested("branch-to-delete")
       );
       expect(storeApi.dispatch).not.toHaveBeenCalledWith(
-        deleteBranch("branch-to-delete")
+        branchArchived("branch-to-delete")
       );
     });
   });
@@ -316,8 +338,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -350,8 +372,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -366,7 +388,7 @@ describe("handleBranchDeleted", () => {
       );
       expect(storeApi.dispatch).toHaveBeenNthCalledWith(
         3,
-        deleteBranch("branch-to-delete")
+        branchArchived("branch-to-delete")
       );
     });
 
@@ -393,8 +415,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -433,8 +455,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -468,8 +490,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -543,8 +565,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -559,7 +581,7 @@ describe("handleBranchDeleted", () => {
       );
       expect(storeApi.dispatch).toHaveBeenNthCalledWith(
         3,
-        deleteBranch("branch-to-delete")
+        branchArchived("branch-to-delete")
       );
       expect(storeApi.dispatch).not.toHaveBeenCalledWith(
         branchArchiveResolutionPending("branch-to-delete")
@@ -628,8 +650,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -704,8 +726,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -791,8 +813,8 @@ describe("handleBranchDeleted", () => {
         },
       });
 
-      handleBranchDeleted(
-        createBranchDeletedEvent("branch-to-delete"),
+      handleBranchArchived(
+        createBranchArchivedEvent("branch-to-delete"),
         storeApi
       );
 
@@ -807,7 +829,7 @@ describe("handleBranchDeleted", () => {
       );
       expect(storeApi.dispatch).toHaveBeenNthCalledWith(
         3,
-        deleteBranch("branch-to-delete")
+        branchArchived("branch-to-delete")
       );
       expect(storeApi.dispatch).not.toHaveBeenCalledWith(
         branchArchiveResolutionPending("branch-to-delete")

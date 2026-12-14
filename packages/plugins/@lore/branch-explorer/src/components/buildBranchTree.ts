@@ -19,6 +19,7 @@
 // BranchSidebar re-runs this on i18n.language change.
 import i18nInstance from "../i18n";
 
+// Keep sameBranchInfo in sync when adding fields: it compares them by name.
 export interface BranchInfo {
   readonly id: string;
   readonly name: string;
@@ -87,18 +88,72 @@ type MutableNode = MutableBranchNode | MutableVirtualNode;
 export function buildBranchTree(
   branches: readonly BranchInfo[],
   usersById: UsersById = Object.create(null),
-  archivedBranches: readonly BranchInfo[] = []
+  archivedBranches: readonly BranchInfo[] = [],
+  previous: readonly BranchTreeNode[] = []
+): readonly BranchTreeNode[] {
+  const language = i18nInstance.language;
+  const labels = branches.map((b) => computeLabel(b, usersById));
+  const last = lastInputs.get(previous);
+  if (
+    last &&
+    last.language === language &&
+    sameBranchList(last.branches, branches, last.labels, labels) &&
+    sameBranchList(last.archived, archivedBranches)
+  ) {
+    return previous;
+  }
+  const tree = build(branches, labels, archivedBranches, previous);
+  lastInputs.set(tree, {
+    branches,
+    archived: archivedBranches,
+    labels,
+    language,
+  });
+  return tree;
+}
+
+interface BuildInputs {
+  readonly branches: readonly BranchInfo[];
+  readonly archived: readonly BranchInfo[];
+  readonly labels: readonly string[];
+  readonly language: string;
+}
+
+// Keyed by the tree they produced, so a no-op emission skips the sort.
+const lastInputs = new WeakMap<readonly BranchTreeNode[], BuildInputs>();
+
+function sameBranchList(
+  a: readonly BranchInfo[],
+  b: readonly BranchInfo[],
+  labelsA?: readonly string[],
+  labelsB?: readonly string[]
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (info, i) =>
+        sameBranchInfo(info, b[i]) && (!labelsA || labelsA[i] === labelsB?.[i])
+    )
+  );
+}
+
+function build(
+  branches: readonly BranchInfo[],
+  labels: readonly string[],
+  archivedBranches: readonly BranchInfo[],
+  previous: readonly BranchTreeNode[]
 ): readonly BranchTreeNode[] {
   const nodesById: Record<string, MutableBranchNode> = Object.create(null);
-  for (const b of branches) {
+  branches.forEach((b, i) => {
+    if (nodesById[b.id]) return;
     nodesById[b.id] = {
       kind: "branch",
       key: b.id,
-      label: computeLabel(b, usersById),
+      label: labels[i],
       branch: b,
       children: [],
     };
-  }
+  });
 
   // Archived tombstones become virtual nodes, keyed by id; ids shadowed by a
   // live branch are skipped. archivedInfoById keeps their lineage for placement.
@@ -119,15 +174,15 @@ export function buildBranchTree(
 
   // Live branches attach to the nearest resolvable ancestor (live or
   // archived), so an orphan nests under its deleted parent's group.
-  for (const b of branches) {
+  for (const node of Object.values(nodesById)) {
     const parent = findNearestAncestorNode(
-      b.ancestors,
-      b.id,
+      node.branch.ancestors,
+      node.key,
       nodesById,
       archivedById
     );
-    if (parent) parent.children.push(nodesById[b.id]);
-    else roots.push(nodesById[b.id]);
+    if (parent) parent.children.push(node);
+    else roots.push(node);
   }
 
   // Archived groups attach by their own tombstone lineage, so chained
@@ -145,7 +200,50 @@ export function buildBranchTree(
 
   const pruned = pruneEmptyVirtual(roots);
   sortRecursive(pruned);
-  return pruned.map(freeze);
+  const previousByKey: Record<string, BranchTreeNode> = Object.create(null);
+  indexByKey(previous, previousByKey);
+  const next = reconcile(pruned, previousByKey);
+  return sameChildren(previous, next) ? previous : next;
+}
+
+function indexByKey(
+  nodes: readonly BranchTreeNode[],
+  out: Record<string, BranchTreeNode>
+): void {
+  for (const n of nodes) {
+    out[n.key] = n;
+    indexByKey(n.children, out);
+  }
+}
+
+function sameStrings(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((v, i) => v === b[i]);
+}
+
+function sameBranchInfo(a: BranchInfo, b: BranchInfo): boolean {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.name === b.name &&
+      a.isCurrent === b.isCurrent &&
+      a.category === b.category &&
+      a.creator === b.creator &&
+      a.latest === b.latest &&
+      a.archived === b.archived &&
+      sameStrings(a.ancestors, b.ancestors))
+  );
+}
+
+function sameChildren(
+  a: readonly BranchTreeNode[],
+  b: readonly BranchTreeNode[]
+): boolean {
+  return a.length === b.length && a.every((n, i) => n === b[i]);
 }
 
 // First ancestor (nearest-first) resolving to a live branch or archived
@@ -186,22 +284,41 @@ function sortRecursive(nodes: MutableNode[]): void {
   for (const n of nodes) sortRecursive(n.children);
 }
 
-function freeze(node: MutableNode): BranchTreeNode {
-  if (node.kind === "virtual") {
+// Reuses the previous node when label, branch fields and (reused) children
+// are unchanged, so memoized rows see the same object across emissions.
+function reconcile(
+  nodes: readonly MutableNode[],
+  previousByKey: Record<string, BranchTreeNode>
+): BranchTreeNode[] {
+  return nodes.map((node) => {
+    const children = reconcile(node.children, previousByKey);
+    const prev = previousByKey[node.key];
+    if (node.kind === "virtual") {
+      if (
+        prev?.kind === "virtual" &&
+        prev.label === node.label &&
+        sameChildren(prev.children, children)
+      ) {
+        return prev;
+      }
+      return { kind: "virtual", key: node.key, label: node.label, children };
+    }
+    if (
+      prev?.kind === "branch" &&
+      prev.label === node.label &&
+      sameBranchInfo(prev.branch, node.branch) &&
+      sameChildren(prev.children, children)
+    ) {
+      return prev;
+    }
     return {
-      kind: "virtual",
+      kind: "branch",
       key: node.key,
       label: node.label,
-      children: node.children.map(freeze),
+      branch: node.branch,
+      children,
     };
-  }
-  return {
-    kind: "branch",
-    key: node.key,
-    label: node.label,
-    branch: node.branch,
-    children: node.children.map(freeze),
-  };
+  });
 }
 
 // Mirrors @lore-vcs/branch-visualizer's isPersonal, which the package doesn't export.

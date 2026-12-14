@@ -100,6 +100,66 @@ describe("BranchSidebar — row re-render isolation", () => {
   });
 });
 
+describe("BranchSidebar — stable rows across branch emissions", () => {
+  it("does not re-render unchanged rows when equal branches are re-emitted", () => {
+    const make = () => [
+      live("alpha"),
+      live("alpha-child", "alpha"),
+      live("beta"),
+    ];
+    const onFocusBranch = vi.fn();
+    const { rerender } = render(
+      <BranchSidebar branches={make()} onFocusBranch={onFocusBranch} />
+    );
+    expect(rowRenders["alpha-child"]).toBe(1);
+
+    rerender(<BranchSidebar branches={make()} onFocusBranch={onFocusBranch} />);
+
+    expect(rowRenders["alpha"]).toBe(1);
+    expect(rowRenders["alpha-child"]).toBe(1);
+    expect(rowRenders["beta"]).toBe(1);
+  });
+
+  it("replaces only the personal branch path when its creator resolves", () => {
+    const personal: BranchInfo = {
+      ...live("p-branch", "alpha"),
+      category: "personal",
+      creator: "u1",
+    };
+    const branches = [live("alpha"), personal, live("beta")];
+    const { rerender } = render(
+      <BranchSidebar branches={branches} usersById={{}} />
+    );
+    expect(rowRenders["p-branch"]).toBe(1);
+
+    rerender(
+      <BranchSidebar branches={branches} usersById={{ u1: { name: "Ann" } }} />
+    );
+
+    expect(screen.getByText("Ann+anch")).toBeTruthy();
+    expect(rowRenders["beta"]).toBe(1);
+  });
+
+  it("re-renders only the row whose branch changed", () => {
+    const onFocusBranch = vi.fn();
+    const { rerender } = render(
+      <BranchSidebar
+        branches={[live("alpha"), live("beta")]}
+        onFocusBranch={onFocusBranch}
+      />
+    );
+    rerender(
+      <BranchSidebar
+        branches={[live("alpha"), { ...live("beta"), isCurrent: true }]}
+        onFocusBranch={onFocusBranch}
+      />
+    );
+
+    expect(rowRenders["alpha"]).toBe(1);
+    expect(rowRenders["beta"]).toBe(2);
+  });
+});
+
 describe("BranchSidebar — archived grouping node (ref 20999)", () => {
   it("groups an orphan under an [Archived] node that is non-interactive", () => {
     const onFocusBranch = vi.fn();
@@ -369,5 +429,127 @@ describe("BranchSidebar — large list virtualization", () => {
     expect(onFocusBranch).toHaveBeenCalledWith(
       expect.objectContaining({ name: "child-178" })
     );
+  });
+
+  function bigTree() {
+    return [
+      live("main"),
+      ...Array.from({ length: 250 }, (_, i) =>
+        live(`child-${String(i).padStart(3, "0")}`, "main")
+      ),
+    ];
+  }
+
+  function mountScroller(revealRequest?: { branchId: string; seq: number }) {
+    const branches = bigTree();
+    const ui = (req?: { branchId: string; seq: number }) => (
+      <div>
+        <BranchSidebar
+          branches={branches}
+          onFocusBranch={vi.fn()}
+          revealRequest={req}
+        />
+      </div>
+    );
+    const view = render(ui(revealRequest));
+    const scroller = view.container.firstElementChild as HTMLDivElement;
+    Object.defineProperty(scroller, "clientHeight", {
+      value: 200,
+      configurable: true,
+    });
+    return {
+      scroller,
+      rerenderWith: (r: typeof revealRequest) => view.rerender(ui(r)),
+    };
+  }
+
+  it("reveals a row inside a collapsed ancestor, expanding it first", () => {
+    const branches: BranchInfo[] = [
+      live("main"),
+      ...Array.from({ length: 120 }, (_, i) => live(`sib-${i}`, "main")),
+      live("mid", "main"),
+      live("deep", "mid"),
+    ];
+    const { rerender } = render(
+      <BranchSidebar branches={branches} onFocusBranch={vi.fn()} />
+    );
+    fireEvent.click(screen.getByLabelText("Collapse main"));
+    expect(screen.queryByText("sib-0")).toBeNull();
+
+    rerender(
+      <BranchSidebar
+        branches={branches}
+        onFocusBranch={vi.fn()}
+        revealRequest={{ branchId: "deep", seq: 1 }}
+      />
+    );
+
+    expect(screen.getByLabelText("Collapse main")).toBeTruthy();
+    expect(screen.getByLabelText("Collapse mid")).toBeTruthy();
+  });
+
+  it("scrolls up to a row above the viewport", () => {
+    const { scroller, rerenderWith } = mountScroller();
+    scroller.scrollTop = 5000;
+    rerenderWith({ branchId: "child-010", seq: 1 });
+
+    // Row index 11, no list offset in jsdom: 4px padding + 11 rows.
+    expect(scroller.scrollTop).toBe(4 + 11 * 28);
+  });
+
+  it("clears a sticky header above the list when scrolling up to a row", () => {
+    const { scroller, rerenderWith } = mountScroller();
+    const list = scroller.querySelector("ul") as HTMLUListElement;
+    Object.defineProperty(list, "offsetTop", { value: 40, configurable: true });
+    scroller.scrollTop = 5000;
+    rerenderWith({ branchId: "child-010", seq: 1 });
+
+    expect(scroller.scrollTop).toBe(4 + 11 * 28);
+  });
+
+  it("mounts far rows and unmounts early rows when the scroller scrolls", () => {
+    const { scroller } = mountScroller();
+    expect(screen.queryByText("child-200")).toBeNull();
+
+    scroller.scrollTop = 5600;
+    act(() => {
+      fireEvent.scroll(scroller);
+    });
+
+    expect(screen.getByText("child-200")).toBeTruthy();
+    expect(screen.queryByText("child-000")).toBeNull();
+  });
+
+  it("does not scroll when the revealed row is already visible", () => {
+    const { scroller, rerenderWith } = mountScroller();
+    scroller.scrollTop = 0;
+    rerenderWith({ branchId: "child-002", seq: 1 });
+
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("serves a reveal request once per seq", () => {
+    const { scroller, rerenderWith } = mountScroller();
+    rerenderWith({ branchId: "child-200", seq: 1 });
+    const served = scroller.scrollTop;
+    scroller.scrollTop = 0;
+
+    rerenderWith({ branchId: "child-200", seq: 1 });
+    expect(scroller.scrollTop).toBe(0);
+
+    rerenderWith({ branchId: "child-200", seq: 2 });
+    expect(scroller.scrollTop).toBe(served);
+  });
+
+  it("windows the list again after collapsing back under the threshold", () => {
+    render(<BranchSidebar branches={bigTree()} onFocusBranch={vi.fn()} />);
+    expect(screen.queryByText("child-249")).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("Collapse main"));
+
+    expect(screen.queryByText("child-000")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Expand main"));
+    expect(screen.queryByText("child-249")).toBeNull();
+    expect(screen.getByText("child-000")).toBeTruthy();
   });
 });

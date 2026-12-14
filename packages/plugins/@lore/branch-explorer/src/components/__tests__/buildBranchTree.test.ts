@@ -306,3 +306,282 @@ describe("buildBranchTree — archived grouping (ref 20999)", () => {
     expect(flatten(tree)).toEqual(["0.branch dup"]);
   });
 });
+
+describe("buildBranchTree — node identity across emissions", () => {
+  it("reuses every node when re-emitted branches are equal by value", () => {
+    const first = buildBranchTree([b("main"), b("a", "main"), b("c", "main")]);
+    const second = buildBranchTree(
+      [b("main"), b("a", "main"), b("c", "main")],
+      {},
+      [],
+      first
+    );
+    expect(second[0]).toBe(first[0]);
+    expect(second[0].children[0]).toBe(first[0].children[0]);
+  });
+
+  it("replaces a changed node and its ancestors only", () => {
+    const first = buildBranchTree([
+      b("main"),
+      b("a", "main"),
+      b("c", "main"),
+      b("other"),
+    ]);
+    const second = buildBranchTree(
+      [b("main"), b("a", "main"), b("c", "main", true), b("other")],
+      {},
+      [],
+      first
+    );
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[0].children[0]).toBe(first[0].children[0]);
+    expect(second[0].children[1]).not.toBe(first[0].children[1]);
+    expect(second[1]).toBe(first[1]);
+  });
+
+  it("replaces a node whose child set changed", () => {
+    const first = buildBranchTree([b("main"), b("a", "main")]);
+    const second = buildBranchTree(
+      [b("main"), b("a", "main"), b("z", "main")],
+      {},
+      [],
+      first
+    );
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[0].children[0]).toBe(first[0].children[0]);
+  });
+
+  it("reuses virtual group nodes when unchanged", () => {
+    const child: BranchInfo = {
+      id: "child",
+      name: "child",
+      isCurrent: false,
+      ancestors: ["gone"],
+    };
+    const gone: BranchInfo = {
+      id: "gone",
+      name: "gone",
+      isCurrent: false,
+      archived: true,
+    };
+    const first = buildBranchTree([child], {}, [gone]);
+    const second = buildBranchTree([{ ...child }], {}, [{ ...gone }], first);
+    expect(second[0]).toBe(first[0]);
+  });
+
+  it("updates label and sibling order on a same-ID rename while keeping unaffected nodes", () => {
+    const first = buildBranchTree([
+      b("main"),
+      { id: "b1", name: "alpha", isCurrent: false, ancestors: ["main"] },
+      { id: "b1-child", name: "leaf", isCurrent: false, ancestors: ["b1"] },
+      b("mike", "main"),
+      b("other"),
+    ]);
+    const second = buildBranchTree(
+      [
+        b("main"),
+        { id: "b1", name: "zulu", isCurrent: false, ancestors: ["main"] },
+        { id: "b1-child", name: "leaf", isCurrent: false, ancestors: ["b1"] },
+        b("mike", "main"),
+        b("other"),
+      ],
+      {},
+      [],
+      first
+    );
+    expect(flatten(second)).toEqual([
+      "0.branch main",
+      "1.branch mike",
+      "1.branch zulu",
+      "2.branch leaf",
+      "0.branch other",
+    ]);
+    expect(second).not.toBe(first);
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[0].children[1]).not.toBe(first[0].children[0]);
+    expect(second[0].children[0]).toBe(first[0].children[1]);
+    expect(second[0].children[1].children[0]).toBe(
+      first[0].children[0].children[0]
+    );
+    expect(second[1]).toBe(first[1]);
+  });
+
+  it("updates topology when an archived parent appears and disappears while keeping unaffected nodes", () => {
+    const makeBranches = (): BranchInfo[] => [
+      b("main"),
+      {
+        id: "child",
+        name: "child",
+        isCurrent: false,
+        ancestors: ["gone", "main"],
+      },
+      b("keep", "main"),
+      b("other"),
+    ];
+    const first = buildBranchTree(makeBranches());
+
+    const withArchived = buildBranchTree(
+      makeBranches(),
+      {},
+      [arch("gone", "main")],
+      first
+    );
+    expect(flatten(withArchived)).toEqual([
+      "0.branch main",
+      "1.virtual [Archived] gone",
+      "2.branch child",
+      "1.branch keep",
+      "0.branch other",
+    ]);
+    expect(withArchived).not.toBe(first);
+    expect(withArchived[0]).not.toBe(first[0]);
+    expect(withArchived[0].children[0].children[0]).toBe(first[0].children[0]);
+    expect(withArchived[0].children[1]).toBe(first[0].children[1]);
+    expect(withArchived[1]).toBe(first[1]);
+
+    const withoutArchived = buildBranchTree(
+      makeBranches(),
+      {},
+      [],
+      withArchived
+    );
+    expect(flatten(withoutArchived)).toEqual([
+      "0.branch main",
+      "1.branch child",
+      "1.branch keep",
+      "0.branch other",
+    ]);
+    expect(withoutArchived).not.toBe(withArchived);
+    expect(withoutArchived[0]).not.toBe(withArchived[0]);
+    expect(withoutArchived[0].children[0]).toBe(
+      withArchived[0].children[0].children[0]
+    );
+    expect(withoutArchived[0].children[1]).toBe(withArchived[0].children[1]);
+    expect(withoutArchived[1]).toBe(withArchived[1]);
+  });
+
+  it("removes a branch and replaces only its ancestors", () => {
+    const first = buildBranchTree([
+      b("main"),
+      b("parent", "main"),
+      b("a", "parent"),
+      b("c", "parent"),
+      b("sibling", "main"),
+      b("other"),
+    ]);
+    const second = buildBranchTree(
+      [
+        b("main"),
+        b("parent", "main"),
+        b("a", "parent"),
+        b("sibling", "main"),
+        b("other"),
+      ],
+      {},
+      [],
+      first
+    );
+    expect(flatten(second)).toEqual([
+      "0.branch main",
+      "1.branch parent",
+      "2.branch a",
+      "1.branch sibling",
+      "0.branch other",
+    ]);
+    expect(second).not.toBe(first);
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[0].children[0]).not.toBe(first[0].children[0]);
+    expect(second[0].children[0].children[0]).toBe(
+      first[0].children[0].children[0]
+    );
+    expect(second[0].children[1]).toBe(first[0].children[1]);
+    expect(second[1]).toBe(first[1]);
+  });
+
+  it("reuses the tree when a reordered emission produces the same sorted order", () => {
+    const first = buildBranchTree([
+      b("main"),
+      b("a", "main"),
+      b("c", "main"),
+      b("other"),
+    ]);
+    const second = buildBranchTree(
+      [b("other"), b("c", "main"), b("a", "main"), b("main")],
+      {},
+      [],
+      first
+    );
+    expect(flatten(second)).toEqual([
+      "0.branch main",
+      "1.branch a",
+      "1.branch c",
+      "0.branch other",
+    ]);
+    expect(second).toBe(first);
+    expect(second[0]).toBe(first[0]);
+    expect(second[0].children[0]).toBe(first[0].children[0]);
+    expect(second[0].children[1]).toBe(first[0].children[1]);
+    expect(second[1]).toBe(first[1]);
+  });
+
+  it("updates order and replaces ancestors when same-label siblings swap in a reordered emission", () => {
+    const dup1: BranchInfo = {
+      id: "id-1",
+      name: "dup",
+      isCurrent: false,
+      ancestors: ["main"],
+    };
+    const dup2: BranchInfo = {
+      id: "id-2",
+      name: "dup",
+      isCurrent: false,
+      ancestors: ["main"],
+    };
+    const first = buildBranchTree([b("main"), dup1, dup2, b("other")]);
+    const second = buildBranchTree(
+      [b("main"), { ...dup2 }, { ...dup1 }, b("other")],
+      {},
+      [],
+      first
+    );
+    expect(second[0].children.map((n) => n.key)).toEqual(["id-2", "id-1"]);
+    expect(second).not.toBe(first);
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[0].children[0]).toBe(first[0].children[1]);
+    expect(second[0].children[1]).toBe(first[0].children[0]);
+    expect(second[1]).toBe(first[1]);
+  });
+});
+
+describe("buildBranchTree — no-op emissions", () => {
+  it("returns the previous root array when nothing changed", () => {
+    const make = () => [b("main"), b("a", "main"), b("c", "main")];
+    const first = buildBranchTree(make());
+    expect(buildBranchTree(make(), undefined, [], first)).toBe(first);
+  });
+
+  it("returns the previous root array for 9000 unchanged branches", () => {
+    const make = () => [
+      b("main"),
+      ...Array.from({ length: 9000 }, (_, i) => b(`br-${i}`, "main")),
+    ];
+    const first = buildBranchTree(make());
+    expect(buildBranchTree(make(), undefined, [], first)).toBe(first);
+  });
+
+  it("builds a new tree when a personal creator resolves", () => {
+    const branches: BranchInfo[] = [
+      b("main"),
+      { ...b("p-branch", "main"), category: "personal", creator: "u1" },
+    ];
+    const first = buildBranchTree(branches, {});
+    const next = buildBranchTree(branches, { u1: { name: "Ann" } }, [], first);
+    expect(next).not.toBe(first);
+    expect(flatten(next)).toContain("1.branch Ann+anch");
+  });
+
+  it("does not attach a duplicated id twice", () => {
+    const tree = buildBranchTree([b("main"), b("a", "main"), b("a", "main")]);
+    expect(flatten(tree)).toEqual(["0.branch main", "1.branch a"]);
+  });
+});

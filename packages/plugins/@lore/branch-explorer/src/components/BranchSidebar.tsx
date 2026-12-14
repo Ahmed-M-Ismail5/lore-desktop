@@ -248,11 +248,21 @@ export function BranchSidebar({
   // buildBranchTree translates the `[Archived]` labels off the plugin's i18n
   // instance, so the language is a real input even though the callback never
   // names it — hence the dep the lint rule can't see.
+  const previousTreeRef = useRef<readonly BranchTreeNode[]>([]);
   const tree = useMemo(
-    () => buildBranchTree(branches, usersById, archivedBranches),
+    () =>
+      buildBranchTree(
+        branches,
+        usersById,
+        archivedBranches,
+        previousTreeRef.current
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [branches, usersById, archivedBranches, i18n.language]
   );
+  useEffect(() => {
+    previousTreeRef.current = tree;
+  }, [tree]);
   const revealedKeys = useMemo(() => currentBranchAncestorKeys(tree), [tree]);
   // Undefined when nothing is synced, which hides the merge item.
   const currentBranchName = useMemo(

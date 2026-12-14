@@ -311,7 +311,7 @@ export function initLoreIPC(
       })
     );
 
-    broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE, args);
+    broadcast(ipcEvent.LORE_INVOKE, args);
     onCommandStart?.(args);
 
     log.info(
@@ -537,7 +537,7 @@ export function initLoreIPC(
           });
         }
       }
-      broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE_END, args);
+      broadcast(ipcEvent.LORE_INVOKE_END, args);
       onCommandEnd?.(args.commandId);
       log.info(
         formatInvokeEnd(args, {

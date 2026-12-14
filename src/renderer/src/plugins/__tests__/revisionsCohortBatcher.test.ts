@@ -23,6 +23,11 @@ import {
   closeReadScope,
   openReadScope,
 } from "../../utils/loreReadCancellation";
+import {
+  __resetRepositoryWritesForTests,
+  beginRepositoryWrite,
+  REPOSITORY_WRITE_INACTIVITY_MS,
+} from "../../utils/repositoryWrites";
 
 import type {
   CohortBatcherDeps,
@@ -1997,5 +2002,87 @@ describe("revisionsCohortBatcher — lock yield windows", () => {
       await vi.advanceTimersByTimeAsync(HISTORY_WALK_LOCK_YIELD_MS);
     }
     await Promise.all([...requests, selected]);
+  });
+});
+
+describe("revisionsCohortBatcher — repository write preemption", () => {
+  afterEach(() => {
+    __resetReadScopesForTests();
+    __resetRepositoryWritesForTests();
+    vi.useRealTimers();
+  });
+
+  it("starts held walks once a write that never settles goes quiet past the deadline", async () => {
+    vi.useFakeTimers();
+    beginRepositoryWrite();
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    dispatchRevisionEntry(store, "b1", "rev-1", "msg", 1, 1700000000000);
+
+    const result = batcher.request("b1", { length: 25 });
+    await vi.advanceTimersByTimeAsync(REPOSITORY_WRITE_INACTIVITY_MS - 1);
+    expect(revisionHistorySpy).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds new walks while a write is in flight and starts them once it settles", async () => {
+    const write = beginRepositoryWrite();
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    dispatchRevisionEntry(store, "b1", "rev-1", "msg", 1, 1700000000000);
+
+    const result = batcher.request("b1", { length: 25 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(revisionHistorySpy).not.toHaveBeenCalled();
+
+    write.end();
+    await result;
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts walks that were queued behind several overlapping writes only after the last one", async () => {
+    const first = beginRepositoryWrite();
+    const second = beginRepositoryWrite();
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    dispatchRevisionEntry(store, "b1", "rev-1", "msg", 1, 1700000000000);
+
+    const result = batcher.request("b1", { length: 25 });
+    first.end();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(revisionHistorySpy).not.toHaveBeenCalled();
+
+    second.end();
+    await result;
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hold a hidden graph's queued walks behind a write", async () => {
+    closeReadScope("branchExplorer");
+    beginRepositoryWrite();
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    dispatchRevisionEntry(store, "b1", "rev-1", "msg", 1, 1700000000000);
+
+    const result = await batcher.request("b1", { length: 25 });
+
+    expect(revisionHistorySpy).not.toHaveBeenCalled();
+    expect(result.revisions.map((r) => r.revision)).toEqual(["rev-1"]);
+  });
+
+  it("stops queued walks once the graph is hidden", async () => {
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const write = beginRepositoryWrite();
+    dispatchRevisionEntry(store, "b1", "rev-1", "msg", 1, 1700000000000);
+
+    const result = batcher.request("b1", { length: 25 });
+    await Promise.resolve();
+    await Promise.resolve();
+    closeReadScope("branchExplorer");
+    write.end();
+    await result;
+
+    expect(revisionHistorySpy).not.toHaveBeenCalled();
   });
 });

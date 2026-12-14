@@ -32,6 +32,14 @@
       + realpath containment) so widening the fetch boundary does NOT
       expand the attack surface beyond what a trusted plugin bundle
       already runs with.
+
+      `worker-src 'self' blob:`: 'self' keeps the Monaco workers Vite emits
+      next to the page. blob: is for the Branch Explorer layout worker: a
+      plugin page is loaded from urc-plugin:, and a worker script must be
+      same-origin with the document, so the plugin fetches its worker bundle
+      and starts it from a blob: URL. It adds no capability that
+      'unsafe-eval' does not already grant, and workers get no preload or
+      Node access.
     -->
     <meta
       http-equiv="Content-Security-Policy"
@@ -41,6 +49,7 @@
       img-src 'self' lore-file: urc-plugin: data: blob:;
       font-src 'self' urc-plugin: data:;
       connect-src 'self' urc-plugin:;
+      worker-src 'self' blob:;
       frame-src 'none';"
     />
   </head>

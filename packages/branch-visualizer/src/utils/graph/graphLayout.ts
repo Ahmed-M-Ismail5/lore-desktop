@@ -4,6 +4,8 @@
 import { GraphNodeType } from "../../types/types";
 import { isDefault } from "../isDefault";
 import { isPersonal } from "../isPersonal";
+import { CurveShape } from "./edgePath";
+import { laneToY } from "./laneToY";
 import {
   ARCHIVE_ICON_Y_OFFSET,
   BASE_SCALE,
@@ -13,9 +15,7 @@ import {
   NODE_DISTANCE,
   NODE_RADIUS,
   PILL_WIDTH,
-} from "./constants";
-import { CurveShape } from "./edgePath";
-import { laneToY } from "./laneToY";
+} from "./layoutConstants";
 
 import type {
   IBranchRenderRecord,

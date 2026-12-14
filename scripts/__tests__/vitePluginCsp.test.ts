@@ -45,6 +45,13 @@ describe("renderer index.html Content-Security-Policy", () => {
     ]);
   });
 
+  // The Branch Explorer layout worker starts from a blob: URL, since its
+  // urc-plugin: script is cross-origin with the page; Monaco needs 'self'.
+  it("allows workers from self and blob: only", () => {
+    const directives = cspDirectives(readFileSync(RENDERER_HTML, "utf8"));
+    expect(directives["worker-src"]).toEqual(["'self'", "blob:"]);
+  });
+
   // The packaged page is a file:// URL, where 'self' matches every local file.
   it("blocks frames", () => {
     const directives = cspDirectives(readFileSync(RENDERER_HTML, "utf8"));

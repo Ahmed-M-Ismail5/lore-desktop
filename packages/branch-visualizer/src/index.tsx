@@ -92,3 +92,8 @@ export {
   setRevisionFetchTelemetryLogger,
   type IRevisionFetchTelemetry,
 } from "./utils/revisionFetchTelemetry";
+export {
+  setGraphLayoutWorkerFactory,
+  type GraphLayoutWorkerFactory,
+  type GraphLayoutWorkerLike,
+} from "./utils/graph/graphLayoutClient";

@@ -60,6 +60,7 @@ const RUNTIME_EXPORT_NAMES = [
   "selectLocale",
   "serializeDebugDump",
   "setDebugState",
+  "setGraphLayoutWorkerFactory",
   "setGraphVisibility",
   "setLanguage",
   "setRevisionFetchTelemetryLogger",

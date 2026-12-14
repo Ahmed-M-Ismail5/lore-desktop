@@ -59,6 +59,18 @@ const closedSurfaces: Record<ReadSurface, boolean> = {
   branchExplorer: false,
 };
 
+let scopeClosedListeners: Array<(surface: ReadSurface) => void> = [];
+
+// Returns an unsubscribe function.
+export function onReadScopeClosed(
+  listener: (surface: ReadSurface) => void
+): () => void {
+  scopeClosedListeners.push(listener);
+  return () => {
+    scopeClosedListeners = scopeClosedListeners.filter((l) => l !== listener);
+  };
+}
+
 // Reads admitted after this belong to the new activation, not the cancelled one.
 export function openReadScope(surface: ReadSurface): void {
   closedSurfaces[surface] = false;
@@ -71,6 +83,7 @@ export function closeReadScope(surface: ReadSurface): void {
   for (const domain of ALL_DOMAINS) {
     cancelReads(domain, (read) => read.surface === surface);
   }
+  for (const listener of scopeClosedListeners) listener(surface);
 }
 
 export function isReadScopeOpen(surface: ReadSurface): boolean {

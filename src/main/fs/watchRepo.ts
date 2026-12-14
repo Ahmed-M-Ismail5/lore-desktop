@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { watch, promises as fsp } from "fs";
-import { dirname, resolve, sep as PATH_SEP } from "path";
+import { readdirSync, watch, promises as fsp } from "fs";
+import { dirname, join, relative, resolve, sep as PATH_SEP } from "path";
 
 import { MAX_PENDING_PATHS, REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 import log from "electron-log";
@@ -161,7 +161,12 @@ export function watchRepo(
     | undefined,
   // Fired instead of onChanges for a burst above MAX_PENDING_PATHS, with the
   // deepest folder holding every changed path. Its contents need a rescan.
-  onOverflow: (folder: string) => void
+  // `unknownContents`: the OS dropped events (nameless overflow), so the folder
+  // only needs its loaded listings refreshed, not a "changed files" prompt.
+  onOverflow: (folder: string, unknownContents: boolean) => void,
+  // True while Desktop's own Lore commands run; their .lore writes overflow
+  // the Windows kernel buffer and must not trigger a tree rescan.
+  isOwnLoreActivity?: () => boolean
 ): WatchRepoHandle {
   const repoAbs = resolve(repositoryPath);
   log.debug(`Watching repository: ${repoAbs}`);
@@ -171,6 +176,8 @@ export function watchRepo(
   const pending = new Set<string>();
   // Set once a burst passes MAX_PENDING_PATHS; pending stays empty until flush.
   let overflowFolder: string | null = null;
+  // Every cause of the pending overflow was a nameless (dropped-events) one.
+  let overflowUnknown = false;
 
   // Static excludes (.urc/.lore) fire a repo-wide meta-change when skipped (a
   // CLI commit touches .lore). Dynamic excludes (.loreignore/.urcignore dirs
@@ -180,8 +187,13 @@ export function watchRepo(
   // thousands of folders, and every watcher event is checked against them.
   let dynamicExcluded = new Set<string>();
 
-  const hasPathPrefix = (p: string, dir: string) =>
-    p === dir || p.startsWith(dir + PATH_SEP);
+  const foldCase = (p: string) =>
+    process.platform === "win32" ? p.toLowerCase() : p;
+  const hasPathPrefix = (p: string, dir: string) => {
+    const folded = foldCase(p);
+    const foldedDir = foldCase(dir);
+    return folded === foldedDir || folded.startsWith(foldedDir + PATH_SEP);
+  };
 
   const isStaticExcluded = (p: string) =>
     staticExcluded.some((dir) => hasPathPrefix(p, dir));
@@ -206,13 +218,15 @@ export function watchRepo(
   };
 
   const flushOverflow = (folder: string) => {
+    const unknownContents = overflowUnknown;
     overflowFolder = null;
+    overflowUnknown = false;
     pending.clear();
     // Everything under the folder is unknown now; the rescan re-establishes it.
     index.delete(folder);
     pruneIndexUnder([folder]);
     log.debug(`Watcher burst overflowed; rescan requested for ${folder}`);
-    onOverflow(folder);
+    onOverflow(folder, unknownContents);
   };
 
   const flush = async () => {
@@ -332,6 +346,7 @@ export function watchRepo(
   const addPending = (full: string) => {
     if (overflowFolder !== null) {
       overflowFolder = commonAncestor(overflowFolder, dirname(full));
+      overflowUnknown = false;
       return;
     }
     pending.add(full);
@@ -340,6 +355,7 @@ export function watchRepo(
     for (const p of pending) folder = commonAncestor(folder, dirname(p));
     // Never wider than the repository, even if a path sits at its root.
     overflowFolder = folder.length < repoAbs.length ? repoAbs : folder;
+    overflowUnknown = false;
     pending.clear();
   };
 
@@ -355,30 +371,58 @@ export function watchRepo(
       })
     : undefined;
 
-  const rescanRepository = () => {
-    overflowFolder = repoAbs;
+  const rescanFolder = (folder: string, unknown: boolean) => {
+    const wasIdle = overflowFolder === null && pending.size === 0;
+    let widened =
+      overflowFolder === null ? folder : commonAncestor(overflowFolder, folder);
+    // Paths already pending sit outside a narrower watcher's folder; the
+    // rescan must still cover them.
+    for (const p of pending) widened = commonAncestor(widened, dirname(p));
+    overflowFolder = widened.length < repoAbs.length ? repoAbs : widened;
+    overflowUnknown = wasIdle ? unknown : overflowUnknown && unknown;
     pending.clear();
     scheduleFlush();
   };
+  const rescanRepository = () => rescanFolder(repoAbs, false);
+
+  const signalMetaChange = (name: string, kind: MetaChangeKind) => {
+    if (!debouncedMetaFlush) return;
+    metaChanges.add(name);
+    pendingMetaKinds.add(kind);
+    debouncedMetaFlush();
+  };
 
   let failedRestarts = 0;
-  const onWatchEvent = (_event: string, fileName: string | null) => {
+  // `fileName` is relative to the repository; null when the OS dropped events.
+  // `scope` is the folder that watcher covers.
+  const onWatchEvent = (
+    _event: string,
+    fileName: string | null,
+    scope: string
+  ) => {
     failedRestarts = 0;
     // Windows sends no name when its change buffer overflows, so anything in
-    // the repository may have changed; rescan it.
+    // the watched folder may have changed. Our own commands overflow it through
+    // .lore index writes: that is a metadata change, not a tree change.
     if (!fileName) {
-      rescanRepository();
+      // A tree folder's overflow is its own: a sync or switch writing many
+      // files overflows it while our command runs, and those files changed.
+      const isMetadataScope = isStaticExcluded(scope);
+      if (isMetadataScope || (scope === repoAbs && isOwnLoreActivity?.())) {
+        signalMetaChange("<overflow>", "other");
+        return;
+      }
+      rescanFolder(scope, true);
       return;
     }
 
     const full = resolve(repoAbs, fileName);
     if (isStaticExcluded(full)) {
       // Metadata dir: repo-wide signal (e.g. CLI commit).
-      if (debouncedMetaFlush) {
-        metaChanges.add(fileName);
-        pendingMetaKinds.add(classifyMetaEntry(staticExcludedRelative(full)));
-        debouncedMetaFlush();
-      }
+      signalMetaChange(
+        fileName,
+        classifyMetaEntry(staticExcludedRelative(full))
+      );
       return;
     }
     if (isDynamicExcluded(full)) return;
@@ -395,7 +439,7 @@ export function watchRepo(
     failedRestarts += 1;
     restartTimer = setTimeout(() => {
       try {
-        watcher = startWatcher();
+        startWatcher();
         // Picks up changes made while nothing was watching.
         rescanRepository();
       } catch (restartErr) {
@@ -405,23 +449,180 @@ export function watchRepo(
     }, WATCH_RESTART_DELAY_MS);
   };
 
-  const startWatcher = (): FSWatcher => {
-    const next = watch(repoAbs, { recursive: true }, onWatchEvent);
-    let failed = false;
+  // Recursive watchers by top-level folder name (Windows split mode only).
+  const topLevelWatchers: Record<string, FSWatcher> = Object.create(null);
+  let splitWatchers: FSWatcher[] = [];
+  let failed = false;
+  // A stale watcher's late error must not restart the current set.
+  let generation = 0;
+
+  const watchFolder = (
+    folder: string,
+    recursive: boolean,
+    // Metadata folders are watched shallowly: Lore's own index writes there
+    // overflow a recursive Windows watcher.
+    onNamed: (name: string) => void = (name) =>
+      onWatchEvent("change", relative(repoAbs, join(folder, name)), folder),
+    // Set for a folder whose failure must not take the other watchers down.
+    onError?: (err: unknown) => void
+  ): FSWatcher => {
+    const startedIn = generation;
+    const next = watch(folder, { recursive }, (_event, name) => {
+      if (closed) return;
+      const fileName = name ? name.toString() : null;
+      if (fileName) {
+        failedRestarts = 0;
+        onNamed(fileName);
+      } else {
+        if (folder === repoAbs && process.platform === "win32") {
+          reconcileTopLevel();
+        }
+        onWatchEvent("rename", null, folder);
+      }
+    });
     // Node stops a watcher after an error, so rescan and watch again.
     next.on("error", (err) => {
-      // Handle only a watcher's first error, and none after close: a repeat
-      // would schedule a second restart and leak a watcher close() can't stop.
-      if (closed || failed) return;
+      if (onError) {
+        if (closed || startedIn !== generation) return;
+        onError(err);
+        return;
+      }
+      // Handle only the first error of a start, and none after close: a repeat
+      // would schedule a second restart and leak watchers close() can't stop.
+      if (closed || failed || startedIn !== generation) return;
       failed = true;
       log.error("Repository watch error:", err);
-      next.close();
+      closeWatchers();
       rescanRepository();
       scheduleRestart();
     });
     return next;
   };
-  let watcher = startWatcher();
+
+  const isMetadataFolderName = (name: string) =>
+    staticExcluded.some(
+      (dir) => foldCase(dir) === foldCase(join(repoAbs, name))
+    );
+
+  const attachTopLevel = (name: string) => {
+    const folder = join(repoAbs, name);
+    if (
+      topLevelWatchers[name] ||
+      isMetadataFolderName(name) ||
+      isDynamicExcluded(folder)
+    ) {
+      return;
+    }
+    try {
+      topLevelWatchers[name] = watchFolder(folder, true, undefined, () =>
+        onTopLevelError(name, folder)
+      );
+    } catch (err) {
+      // Gone again before we could watch it; the root watcher reports that.
+      log.debug(`Skipped watching ${name}:`, err);
+    }
+  };
+
+  const detachTopLevel = (name: string) => {
+    topLevelWatchers[name]?.close();
+    delete topLevelWatchers[name];
+  };
+
+  // Deleting or renaming a top-level folder errors its own watcher on Windows;
+  // only that folder is re-watched, and rescanned if it still exists.
+  const onTopLevelError = (name: string, folder: string) => {
+    detachTopLevel(name);
+    if (failedRestarts >= MAX_WATCH_RESTARTS) return;
+    failedRestarts += 1;
+    const startedIn = generation;
+    setTimeout(() => {
+      if (closed || startedIn !== generation) return;
+      void fsp.lstat(folder).then(
+        (st) => {
+          if (closed || startedIn !== generation || !st.isDirectory()) return;
+          attachTopLevel(name);
+          rescanFolder(folder, false);
+        },
+        () => undefined
+      );
+    }, WATCH_RESTART_DELAY_MS);
+  };
+
+  // A nameless root overflow may have dropped top-level folder creations.
+  const reconcileTopLevel = () => {
+    for (const name of Object.keys(topLevelWatchers)) {
+      if (isDynamicExcluded(join(repoAbs, name))) detachTopLevel(name);
+    }
+    try {
+      for (const entry of readdirSync(repoAbs, { withFileTypes: true })) {
+        if (entry.isDirectory()) attachTopLevel(entry.name);
+      }
+    } catch (err) {
+      log.debug("Top-level reconcile failed:", err);
+    }
+  };
+
+  const onRootEntry = (name: string) => {
+    const first = name.split(/[\\/]/, 1)[0];
+    if (first === name) {
+      // A new or removed top-level entry: attach or drop its recursive watcher.
+      // The check races close() and restarts, so it only acts on its own set.
+      const startedIn = generation;
+      const isCurrent = () => !closed && startedIn === generation;
+      void fsp.lstat(join(repoAbs, name)).then(
+        (st) => {
+          if (isCurrent() && st.isDirectory()) attachTopLevel(name);
+        },
+        () => {
+          if (isCurrent()) detachTopLevel(name);
+        }
+      );
+    }
+    onWatchEvent("rename", name, repoAbs);
+  };
+
+  const closeWatchers = () => {
+    for (const w of splitWatchers) w.close();
+    splitWatchers = [];
+    for (const name of Object.keys(topLevelWatchers)) detachTopLevel(name);
+  };
+
+  // Lore's own writes into .lore overflow the Windows kernel buffer of a
+  // recursive repository-root watcher, so that one never covers .lore. Each
+  // top-level folder is watched on its own; a shallow root watcher sees
+  // top-level entries come and go.
+  // Branch state lives below .lore/mutable/index/, out of the shallow
+  // watchers' sight; outside commits and switches are seen because Lore
+  // replaces .lore/mutable/epoch on every mutable write.
+  const startSplitWatchers = () => {
+    try {
+      splitWatchers.push(watchFolder(repoAbs, false, onRootEntry));
+      reconcileTopLevel();
+    } catch (err) {
+      closeWatchers();
+      throw err;
+    }
+    for (const dir of staticExcluded) {
+      for (const metaDir of [dir, join(dir, "mutable")]) {
+        try {
+          splitWatchers.push(watchFolder(metaDir, false));
+        } catch {
+          // Not every repository has the folder.
+        }
+      }
+    }
+  };
+
+  const startWatcher = () => {
+    failed = false;
+    generation += 1;
+    if (process.platform === "win32") {
+      startSplitWatchers();
+      return;
+    }
+    splitWatchers.push(watchFolder(repoAbs, true));
+  };
+  startWatcher();
 
   const setExcludedPaths = (paths: string[]) => {
     // Replaces the dynamic set only; static excludes are untouched.
@@ -429,6 +630,7 @@ export function watchRepo(
     log.debug(
       `Watcher dynamic exclude set updated: ${dynamicExcluded.size} entries`
     );
+    if (process.platform === "win32" && !closed) reconcileTopLevel();
   };
 
   return {
@@ -438,7 +640,7 @@ export function watchRepo(
       clearTimeout(restartTimer);
       cancelFlush();
       debouncedMetaFlush?.cancel();
-      watcher.close();
+      closeWatchers();
     },
     setExcludedPaths,
   };

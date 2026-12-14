@@ -6,6 +6,10 @@ import { hiResNow } from "@renderer/utils/hiResNow";
 import { subscribeToCommand } from "@renderer/utils/loreEventDispatcher";
 import { isSameRepositoryPath } from "@renderer/utils/loreReadCancellation";
 import { recordCommandHandled } from "@renderer/utils/recordCommandHandled";
+import {
+  beginRepositoryWrite,
+  isRepositoryWriteCall,
+} from "@renderer/utils/repositoryWrites";
 import { WOULD_BLOCK_ERROR_NAME } from "@renderer/utils/wouldBlockError";
 import { parseLoreCancelReason } from "@shared/loreWorker";
 
@@ -130,6 +134,9 @@ export async function awaitLoreInvoke<T>(
     // Every settle path funnels through these, so commandHandled is recorded
     // exactly once whichever path wins.
     let handledRecorded = false;
+    const write = isRepositoryWriteCall(args.loreLibCall)
+      ? beginRepositoryWrite()
+      : undefined;
     const markHandled = (): void => {
       if (handledRecorded) return;
       handledRecorded = true;
@@ -177,6 +184,7 @@ export async function awaitLoreInvoke<T>(
     if (signal) signal.addEventListener("abort", onAbort);
 
     const unsubscribe = subscribeToCommand(args.commandId, (event) => {
+      write?.touch();
       onEvent(event);
       if (settled) return;
 
@@ -257,6 +265,7 @@ export async function awaitLoreInvoke<T>(
         teardown();
         if (settled) return;
         reject(err);
-      });
+      })
+      .finally(() => write?.end());
   });
 }

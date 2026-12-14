@@ -20,7 +20,14 @@ import {
 } from "@renderer/state/actions/loreRevisionHistory";
 import { selectRevisionsForBranch } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
 import { getBranchRevisions } from "@renderer/state/slices/revisionShards";
-import { isReadScopeOpen } from "@renderer/utils/loreReadCancellation";
+import {
+  isReadScopeOpen,
+  onReadScopeClosed,
+} from "@renderer/utils/loreReadCancellation";
+import {
+  hasPendingRepositoryWrite,
+  onRepositoryWritesIdle,
+} from "@renderer/utils/repositoryWrites";
 import { getErrorMessage } from "@shared/loreErrors";
 
 import type { Revision } from "@lore-vcs/desktop-plugins-sdk";
@@ -192,8 +199,31 @@ export function createRevisionsCohortBatcher(
     );
   }
 
+  // A hidden graph still drains its queue: those walks end at once without
+  // reading, and holding them would hang their callers.
+  function writeHoldsWalks(): boolean {
+    return hasPendingRepositoryWrite() && isReadScopeOpen("branchExplorer");
+  }
+
+  let stopWaitingForWrites: (() => void) | null = null;
+  function resumeWhenWritesSettle(): void {
+    if (stopWaitingForWrites) return;
+    stopWaitingForWrites = onRepositoryWritesIdle(() => {
+      stopWaitingForWrites = null;
+      pumpWalkQueue();
+    });
+  }
+
+  const stopListeningForScopeClose = onReadScopeClosed((surface) => {
+    if (surface === "branchExplorer") pumpWalkQueue();
+  });
+
   function pumpWalkQueue(): void {
     if (disposed || drainingForYield || yieldTimer !== null) return;
+    if (walkQueue.length > 0 && writeHoldsWalks()) {
+      resumeWhenWritesSettle();
+      return;
+    }
     while (activeWalks < HISTORY_WALK_CONCURRENCY && walkQueue.length > 0) {
       if (shouldYieldBeforeNextLaunch()) {
         drainingForYield = true;
@@ -244,6 +274,7 @@ export function createRevisionsCohortBatcher(
           });
       };
       const canStartImmediately =
+        !writeHoldsWalks() &&
         !drainingForYield &&
         yieldTimer === null &&
         activeWalks < HISTORY_WALK_CONCURRENCY &&
@@ -258,6 +289,7 @@ export function createRevisionsCohortBatcher(
         ) {
           drainingForYield = true;
         }
+        if (writeHoldsWalks()) resumeWhenWritesSettle();
         const entry = { start, urgent };
         const firstRelaxed = walkQueue.findIndex((queued) => !queued.urgent);
         if (urgent && firstRelaxed >= 0) {
@@ -616,6 +648,9 @@ export function createRevisionsCohortBatcher(
 
     dispose() {
       disposed = true;
+      stopListeningForScopeClose();
+      stopWaitingForWrites?.();
+      stopWaitingForWrites = null;
       if (yieldTimer !== null) {
         clearTimeout(yieldTimer);
         yieldTimer = null;

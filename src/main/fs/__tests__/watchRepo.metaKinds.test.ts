@@ -77,14 +77,17 @@ describe("meta kinds", () => {
 
   describe("flush", () => {
     const repositoryPath = join(PATH_SEP, "repo-root");
+    const originalPlatform = process.platform;
 
     beforeEach(() => {
+      Object.defineProperty(process, "platform", { value: "linux" });
       vi.useFakeTimers();
       watchMock.listener = undefined;
     });
 
     afterEach(() => {
       vi.useRealTimers();
+      Object.defineProperty(process, "platform", { value: originalPlatform });
     });
 
     const start = () => {

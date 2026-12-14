@@ -16,6 +16,7 @@ import {
   ErrorRenderer,
   FullscreenErrorLayout,
   i18nInstance,
+  setGraphLayoutWorkerFactory,
   setGraphVisibility,
   setLanguage,
   setRevisionFetchTelemetryLogger,
@@ -43,6 +44,7 @@ import { RemoteBranchesControl } from "../components/RemoteBranchesControl";
 import { RestoreBranchDialog } from "../components/RestoreBranchDialog";
 import { SidebarResizeHandle } from "../components/SidebarResizeHandle";
 import branchExplorerI18n, { useBranchExplorerTranslation } from "../i18n";
+import { createGraphLayoutWorker } from "../lib/createGraphLayoutWorker";
 import { useGraphMenuAnchor } from "../lib/useGraphMenuAnchor";
 
 import type { BranchRevealRequest } from "../components/BranchSidebar";
@@ -51,6 +53,8 @@ import type { NewBranchModalBranch } from "../components/NewBranchModal";
 import type { SyncToRevisionRequest } from "../components/RevisionContextMenu";
 import type { ClickContext, RootState } from "@lore-vcs/branch-visualizer";
 import type { Branch, PluginBridge } from "@lore-vcs/desktop-plugins-sdk";
+
+setGraphLayoutWorkerFactory(createGraphLayoutWorker);
 
 // Guards the all-zeros "no revision" sentinel so focusing a branch with no
 // commits emits nothing (the visualizer handler needs a real revision id).

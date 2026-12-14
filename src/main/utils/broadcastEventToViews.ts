@@ -6,13 +6,13 @@ import type { WebContents } from "electron";
 
 export const broadCastEventToViews =
   (viewsGetter: () => WebContents[]) =>
-  <T>(event: ipcEvent, args: T) => {
+  <A extends unknown[]>(event: ipcEvent, ...args: A) => {
     const broadcastingViews = viewsGetter();
     for (let index = 0; index < broadcastingViews.length; index++) {
       const broadcastingView = broadcastingViews[index];
       if (!broadcastingView.isDestroyed()) {
         try {
-          broadcastingView.send(event, args);
+          broadcastingView.send(event, ...args);
         } catch (err) {
           // During app quit, Electron may dispose the render frame before
           // the WebContents is destroyed. Swallow only that specific error.

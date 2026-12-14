@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { S_SHAPE_Y_OFFSET, SCALED_CURVE_RADIUS } from "./constants";
+import { S_SHAPE_Y_OFFSET, SCALED_CURVE_RADIUS } from "./layoutConstants";
 
 import type { TGraphNode } from "../../types/types";
 

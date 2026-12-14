@@ -163,7 +163,8 @@ type FsChangeCallback = (
 
 type FsOverflowCallback = (
   ipcEvent: unknown,
-  folder: string
+  folder: string,
+  unknownContents?: boolean
 ) => Promise<void> | void;
 
 const loadedAction = {
@@ -1362,6 +1363,19 @@ describe("repositoryFsMiddleware", () => {
           folderPath: "/repo",
           folderRelativePath: "",
         })
+      );
+    });
+
+    it("does not show the banner for dropped events that only re-list loaded folders", async () => {
+      mockRepository({ fileCount: 2_000_000 });
+      const { storeApi, dispatch } = makeStoreApi({ filesTree });
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo", true);
+
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: addUnscannedChanges.type })
       );
     });
 

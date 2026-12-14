@@ -16,6 +16,7 @@ import { setBranchFilter } from "./globalSlice";
 import { loreBranchArchive } from "../actions/loreBranchArchive";
 import { loreBranchCreate } from "../actions/loreBranchCreate";
 import { loreBranchInfoLookup } from "../actions/loreBranchInfoLookup";
+import { loreBranchInfoRefresh } from "../actions/loreBranchInfoRefresh";
 import {
   loreBranchList,
   loreBranchListStarted,
@@ -553,6 +554,25 @@ const branchesSlice = createSlice({
       lookedUp[action.meta.arg.branch] = info;
       lookedUp[info.id] = info;
       lookedUp[info.name] = info;
+    });
+    builder.addCase(loreBranchInfoRefresh.fulfilled, (state, action) => {
+      const info = action.payload;
+      const previous =
+        state.list[action.meta.arg.repositoryId]?.local[info?.id ?? ""];
+      // A branch the list lacks is a listing's to add: info carries no location.
+      if (!info || !previous) return;
+      const next = {
+        ...previous,
+        name: info.name,
+        category: info.category,
+        latest: info.latest,
+        stack: info.stack,
+        creator: info.creator,
+        created: info.created,
+      };
+      if (!isEqual(previous, next)) {
+        state.list[action.meta.arg.repositoryId].local[info.id] = next;
+      }
     });
     builder.addCase(loreBranchListStarted, (state, action) => {
       const { repositoryId, location, commandId } = action.payload;

@@ -29,7 +29,10 @@ import {
   getTmpFilesDir,
   removeTmpFilesDir,
 } from "./tmpFilesDir";
-import { replayIgnoredMetaChangesOnFocus } from "../lore/ownLoreActivity";
+import {
+  isOwnLoreActivity,
+  replayIgnoredMetaChangesOnFocus,
+} from "../lore/ownLoreActivity";
 import { shutdownUassetPreviewWorker } from "./uasset/uassetPreview";
 import { watchRepo, type WatchRepoHandle } from "./watchRepo";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
@@ -332,9 +335,10 @@ export function initFsIPC(
       if (signal === ipcEvent.REPOSITORY_META_CHANGE) broadcast(signal, change);
       else if (signal) broadcast(signal, null);
     },
-    (folder) => {
-      broadcast(ipcEvent.REPOSITORY_FS_OVERFLOW, folder);
-    }
+    (folder, unknownContents) => {
+      broadcast(ipcEvent.REPOSITORY_FS_OVERFLOW, folder, unknownContents);
+    },
+    () => isOwnLoreActivity(repositoryPath)
   );
   stopReplayingMetaChanges?.();
   stopReplayingMetaChanges = replayMissedMetaChanges(repositoryPath, (signal) =>

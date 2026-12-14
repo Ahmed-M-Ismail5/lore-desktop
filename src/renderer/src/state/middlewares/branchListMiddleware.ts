@@ -22,6 +22,8 @@ import {
   branchListRefreshOutcome,
   branchListRefreshRule,
   dispatchBranchListRefresh,
+  dispatchCurrentBranchRefresh,
+  forgetInFlightListings,
   type BranchListTrigger,
 } from "./branchListRefreshRules";
 import { loreBranchArchive } from "../actions/loreBranchArchive";
@@ -223,6 +225,7 @@ export const branchListMiddleware: Middleware = (
       if (loaded) {
         const remoteKey = branchListQueueKey("remote", loaded.id);
         cancelReads("branchList", (read) => read.queueKey === remoteKey);
+        forgetInFlightListings(loaded.repositoryPath, "remote");
       }
     }
 
@@ -247,6 +250,7 @@ export const branchListMiddleware: Middleware = (
       loreBranchList.rejected.match(action) &&
       action.error?.name === "AbortError"
     ) {
+      forgetInFlightListings(action.meta.arg.path, action.meta.arg.location);
       delete refreshedRepositoryKeys[
         getRepositoryEntryKey({
           repositoryPath: action.meta.arg.path,
@@ -317,9 +321,10 @@ export const branchListMiddleware: Middleware = (
     // A commit moves the branch tip (or creates the branch in an empty repo);
     // Branch Explorer only sees new revisions through the listed tip.
     const isCommit = loreRevisionCommit.fulfilled.match(action);
-    const targetRepositoryId = isCommit
-      ? action.meta.arg.repositoryId
-      : createdRepositoryId;
+    const targetRepositoryId =
+      isCommit || loreBranchMerge.fulfilled.match(action)
+        ? action.meta.arg.repositoryId
+        : createdRepositoryId;
 
     const trigger = refreshTrigger(action, {
       isFirstLoadThisSession,
@@ -336,7 +341,11 @@ export const branchListMiddleware: Middleware = (
         // second overlapping `force` refresh.
         refreshedRepositoryKeys[getRepositoryEntryKey(repository)] = true;
         const operation = refreshOperation(action, isFirstLoadThisSession);
-        const listed = dispatchBranchListRefresh(
+        const refresh =
+          trigger === "commit" || trigger === "merge"
+            ? dispatchCurrentBranchRefresh
+            : dispatchBranchListRefresh;
+        const listed = refresh(
           storeApi.dispatch,
           repository,
           branchListRefreshRule(trigger),

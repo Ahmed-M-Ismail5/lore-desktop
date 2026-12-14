@@ -17,6 +17,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./graphLayoutWorker": {
+      "types": "./dist/utils/graph/graphLayoutWorker.d.ts",
+      "import": "./dist/utils/graph/graphLayoutWorker.js",
+      "default": "./dist/utils/graph/graphLayoutWorker.js"
     }
   },
   "files": [

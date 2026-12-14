@@ -114,7 +114,11 @@ export interface Api {
     cb: (event: IpcRendererEvent, fsChangeSet: FsChangeSet) => void
   ): IpcUnsubscribe;
   onRepositoryFsOverflow(
-    cb: (event: IpcRendererEvent, folder: string) => void
+    cb: (
+      event: IpcRendererEvent,
+      folder: string,
+      unknownContents?: boolean
+    ) => void
   ): IpcUnsubscribe;
   // Null when main replays a change it held back during Desktop's own Lore
   // activity: the kinds of that change were not kept.

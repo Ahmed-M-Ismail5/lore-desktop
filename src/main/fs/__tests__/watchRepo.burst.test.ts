@@ -67,7 +67,10 @@ const fileStat = {
   ctimeMs: 1,
 };
 
+const originalPlatform = process.platform;
+
 beforeEach(() => {
+  Object.defineProperty(process, "platform", { value: "linux" });
   vi.useFakeTimers();
   watchListener.starts = 0;
   watchListener.throwingStarts = 0;
@@ -76,6 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  Object.defineProperty(process, "platform", { value: originalPlatform });
 });
 
 describe("commonAncestor", () => {
@@ -96,7 +100,7 @@ describe("watchRepo bursts", () => {
     }
     await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
 
-    expect(onOverflow).toHaveBeenCalledWith(join("Content"));
+    expect(onOverflow).toHaveBeenCalledWith(join("Content"), false);
     expect(onChanges).not.toHaveBeenCalled();
     expect(lstat).not.toHaveBeenCalled();
     handle.close();
@@ -112,7 +116,7 @@ describe("watchRepo bursts", () => {
     emit(["Content", "b.uasset"].join(PATH_SEP));
     await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
 
-    expect(onOverflow).toHaveBeenCalledExactlyOnceWith(REPO);
+    expect(onOverflow).toHaveBeenCalledExactlyOnceWith(REPO, false);
     expect(onChanges).not.toHaveBeenCalled();
     handle.close();
   });
@@ -126,7 +130,7 @@ describe("watchRepo bursts", () => {
       WATCH_RESTART_DELAY_MS + REPOSITORY_WATCH_DEBOUNCE_MS
     );
 
-    expect(onOverflow).toHaveBeenCalledExactlyOnceWith(REPO);
+    expect(onOverflow).toHaveBeenCalledExactlyOnceWith(REPO, false);
     expect(watchListener.starts).toBe(2);
     handle.close();
   });
@@ -141,7 +145,7 @@ describe("watchRepo bursts", () => {
     await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
 
     expect(watchListener.starts).toBe(3);
-    expect(onOverflow).toHaveBeenCalledWith(REPO);
+    expect(onOverflow).toHaveBeenCalledWith(REPO, false);
     handle.close();
   });
 
@@ -169,7 +173,7 @@ describe("watchRepo bursts", () => {
     );
 
     expect(watchListener.starts).toBe(1 + MAX_WATCH_RESTARTS);
-    expect(onOverflow).toHaveBeenCalledExactlyOnceWith(REPO);
+    expect(onOverflow).toHaveBeenCalledExactlyOnceWith(REPO, false);
     handle.close();
   });
 
@@ -221,7 +225,7 @@ describe("watchRepo bursts", () => {
     emit(["Docs", "readme.md"].join(PATH_SEP));
     await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
 
-    expect(onOverflow).toHaveBeenCalledWith(REPO);
+    expect(onOverflow).toHaveBeenCalledWith(REPO, false);
     handle.close();
   });
 

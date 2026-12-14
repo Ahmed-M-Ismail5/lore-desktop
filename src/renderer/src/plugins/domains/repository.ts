@@ -44,6 +44,7 @@ import {
   isReadScopeOpen,
   registerCancellableRead,
 } from "@renderer/utils/loreReadCancellation";
+import { whenRepositoryWritesIdle } from "@renderer/utils/repositoryWrites";
 import { localOnlyAuthorName } from "@renderer/utils/resolveDisplayName";
 import { requestUsers, splitUserIds } from "@renderer/utils/userInfoBatcher";
 import { ulid } from "ulid";
@@ -1048,6 +1049,10 @@ export const repository = defineRendererDomain({
       // Bypasses loreQueue, so the scope is all that stands between a
       // deactivated graph and an unbounded history read.
       if (!isReadScopeOpen("branchExplorer")) return;
+      // A write waiting behind this walk's worker lane would starve; the walk
+      // starts once it has settled, if the graph is still open.
+      await whenRepositoryWritesIdle(ctx.signal);
+      if (ctx.signal.aborted || !isReadScopeOpen("branchExplorer")) return;
 
       // Async pull-queue: onEvent pushes finalized entries, the generator
       // drains them. A sentinel signals the stream is done.

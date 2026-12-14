@@ -234,6 +234,28 @@ async function buildFlatBundles(
   tier.onMetafile?.(result.metafile);
 }
 
+async function buildWorkerBundles(tier: RendererTier): Promise<void> {
+  const { pluginDir, outDir, minify, sourcemap, onMetafile } = tier;
+  const entries = findFlatEntries(pluginDir, "workers");
+  if (entries.length === 0) return;
+
+  log(`esbuild ${entries.length} workers -> dist/workers/`);
+
+  const result = await esbuild({
+    ...(minify ? RENDERER_MINIFY_OPTIONS : {}),
+    entryPoints: entries,
+    outdir: path.join(outDir, "workers"),
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    sourcemap,
+    logLevel: "warning",
+    metafile: true,
+  });
+  onMetafile?.(result.metafile);
+}
+
 // esbuild resolves symlinks while resolving imports, so the metafile names
 // every input through its realpath. The lexical path would miss the pages of
 // any plugin reached through a symlinked parent — /var on macOS — and the
@@ -287,6 +309,7 @@ function assertOutputsNotSymlinked(pluginDir: string): void {
   const outputs = [
     "dist",
     "dist/pages",
+    "dist/workers",
     `dist/${CHUNKS_DIR}`,
     "dist/vendor",
     `dist/${MAIN_FILE}`,
@@ -353,6 +376,7 @@ function removeOwnedOutputs(distDir: string): void {
     RENDERER_FILE,
     `${RENDERER_FILE}.map`,
     "pages",
+    "workers",
     CHUNKS_DIR,
   ];
 
@@ -465,6 +489,7 @@ export async function buildOnce(
     await buildMain(pluginDir, stagingDir, tier.onMetafile);
     // Pages, then the renderer entry — the host's order.
     await buildFlatBundles(tier, "pages");
+    await buildWorkerBundles(tier);
     await buildRendererEntry(tier);
 
     warnAboutUnverifiedIcons(tier.unverifiedIcons);

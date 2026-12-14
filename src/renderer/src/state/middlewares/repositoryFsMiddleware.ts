@@ -148,6 +148,7 @@ export const repositoryFsMiddleware: Middleware =
       // An overflowed burst's folder, absolute; widened to the repository
       // when a second, different one arrives before the flush.
       overflowFolder?: string;
+      overflowRelistOnly?: boolean;
       waitsForPostOpRefresh?: boolean;
     } | null = null;
 
@@ -221,7 +222,10 @@ export const repositoryFsMiddleware: Middleware =
     const bufferOverflow = (
       repositoryPath: string,
       folder: string,
-      waitsForPostOpRefresh = false
+      {
+        relistOnly = false,
+        waitsForPostOpRefresh = false,
+      }: { relistOnly?: boolean; waitsForPostOpRefresh?: boolean } = {}
     ): void => {
       if (suppressedFsBatch?.repositoryPath !== repositoryPath) {
         suppressedFsBatch = { repositoryPath, paths: new Set() };
@@ -230,6 +234,10 @@ export const repositoryFsMiddleware: Middleware =
         suppressedFsBatch.waitsForPostOpRefresh = true;
       }
       const previous = suppressedFsBatch.overflowFolder;
+      suppressedFsBatch.overflowRelistOnly =
+        previous === undefined
+          ? relistOnly
+          : !!suppressedFsBatch.overflowRelistOnly && relistOnly;
       suppressedFsBatch.overflowFolder =
         previous === undefined || previous === folder ? folder : repositoryPath;
     };
@@ -276,14 +284,17 @@ export const repositoryFsMiddleware: Middleware =
         return;
       }
       if (areOpsInFlight(postFlushState)) {
-        bufferOverflow(
-          buffered.repositoryPath,
-          buffered.overflowFolder,
-          areNonScanOpsInFlight(postFlushState)
-        );
+        bufferOverflow(buffered.repositoryPath, buffered.overflowFolder, {
+          relistOnly: buffered.overflowRelistOnly,
+          waitsForPostOpRefresh: areNonScanOpsInFlight(postFlushState),
+        });
         return;
       }
-      rescanOverflow(buffered.repositoryPath, buffered.overflowFolder);
+      rescanOverflow(
+        buffered.repositoryPath,
+        buffered.overflowFolder,
+        buffered.overflowRelistOnly
+      );
     };
 
     const flushBufferedPaths = async (
@@ -419,11 +430,13 @@ export const repositoryFsMiddleware: Middleware =
     let conflictDeferredOverflow: {
       repositoryPath: string;
       folder: string;
+      relistOnly: boolean;
     } | null = null;
 
     const scanOverflowedFolder = (
       repository: NonNullable<ReturnType<typeof lastLoadedRepositorySelector>>,
-      folder: string
+      folder: string,
+      relistOnly = false
     ): void => {
       const { repositoryPath } = repository;
       if (getStatusFilesSummary(repository.statusFiles).hasConflict) {
@@ -432,8 +445,9 @@ export const repositoryFsMiddleware: Middleware =
             ? {
                 repositoryPath,
                 folder: commonFolder(conflictDeferredOverflow.folder, folder),
+                relistOnly: conflictDeferredOverflow.relistOnly && relistOnly,
               }
-            : { repositoryPath, folder };
+            : { repositoryPath, folder, relistOnly };
         // The read still picks up burst files that were already dirty.
         storeApi.dispatch(
           loreLoadRepository({
@@ -449,6 +463,9 @@ export const repositoryFsMiddleware: Middleware =
       // Same gate as the automatic scan on open: a large repository gets a
       // banner and a user-started scan instead of a surprise walk.
       if (isOverAutoScanLimit(repository)) {
+        // A shallow-root overflow only means top-level entries may have moved,
+        // already relisted; a content folder's dropped events may hide edits.
+        if (relistOnly && !folderRelativePath) return;
         storeApi.dispatch(
           addUnscannedChanges({
             repositoryPath,
@@ -482,12 +499,16 @@ export const repositoryFsMiddleware: Middleware =
         return;
       }
       conflictDeferredOverflow = null;
-      scanOverflowedFolder(repository, deferred.folder);
+      scanOverflowedFolder(repository, deferred.folder, deferred.relistOnly);
     };
 
     // A burst too large for per-path work arrives as one folder: re-list only
     // what the tree has loaded under it and rescan it once.
-    const rescanOverflow = (repositoryPath: string, folder: string): void => {
+    const rescanOverflow = (
+      repositoryPath: string,
+      folder: string,
+      relistOnly = false
+    ): void => {
       const state = storeApi.getState();
       const repository = lastLoadedRepositorySelector(state);
       const hashId = repository?.statusRevision?.revisionLocal;
@@ -525,34 +546,39 @@ export const repositoryFsMiddleware: Middleware =
         );
       }
 
-      scanOverflowedFolder(repository, folder);
+      scanOverflowedFolder(repository, folder, relistOnly);
     };
 
-    window.api.onRepositoryFsOverflow(async (_ipcEvent, folder) => {
-      const state = storeApi.getState();
-      const repository = sessionLoaded.current();
-      const repositoryPath = repository?.repositoryPath;
-      const hashId = repository?.statusRevision?.revisionLocal;
-      if (!repositoryPath || !hashId) return;
-      if (!isInRepository(repositoryPath, folder)) return;
+    window.api.onRepositoryFsOverflow(
+      async (_ipcEvent, folder, unknownContents = false) => {
+        const state = storeApi.getState();
+        const repository = sessionLoaded.current();
+        const repositoryPath = repository?.repositoryPath;
+        const hashId = repository?.statusRevision?.revisionLocal;
+        if (!repositoryPath || !hashId) return;
+        if (!isInRepository(repositoryPath, folder)) return;
 
-      // Cached file contents under the folder can no longer be trusted. The
-      // cache, not the burst, bounds this walk.
-      const scope = relativeToRepo(repositoryPath, folder);
-      const cached = Object.keys(state.filesTree.files[hashId] ?? {}).filter(
-        (path) => isUnder(path, scope)
-      );
-      if (cached.length > 0) {
-        storeApi.dispatch(invalidateFiles({ hashId, paths: cached }));
+        // Cached file contents under the folder can no longer be trusted. The
+        // cache, not the burst, bounds this walk.
+        const scope = relativeToRepo(repositoryPath, folder);
+        const cached = Object.keys(state.filesTree.files[hashId] ?? {}).filter(
+          (path) => isUnder(path, scope)
+        );
+        if (cached.length > 0) {
+          storeApi.dispatch(invalidateFiles({ hashId, paths: cached }));
+        }
+
+        if (areOpsInFlight(state)) {
+          bufferOverflow(repositoryPath, folder, {
+            relistOnly: unknownContents,
+            waitsForPostOpRefresh: areNonScanOpsInFlight(state),
+          });
+          return;
+        }
+
+        rescanOverflow(repositoryPath, folder, unknownContents);
       }
-
-      if (areOpsInFlight(state)) {
-        bufferOverflow(repositoryPath, folder, areNonScanOpsInFlight(state));
-        return;
-      }
-
-      rescanOverflow(repositoryPath, folder);
-    });
+    );
 
     window.api.onRepositoryFsChange(
       async (_ipcEvent, { added, deleted, modified }) => {

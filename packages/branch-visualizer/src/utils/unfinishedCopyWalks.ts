@@ -8,6 +8,7 @@ import {
   isRemoteCopyCoveredByLocal,
   walkStartForCopy,
 } from "./branchCopyWalk";
+import { isEmptyOrZeros } from "./isEmptyOrZeros";
 
 import type { BranchCopy, RevisionBuckets } from "./branchCopyWalk";
 
@@ -16,7 +17,7 @@ export interface IUnfinishedCopyWalk {
   location: LoreBranchLocation;
   start: string;
   bound: number | undefined;
-  needsTip: boolean;
+  nextUnknown: string | undefined;
 }
 
 export const unfinishedCopyWalks = (
@@ -38,15 +39,17 @@ export const unfinishedCopyWalks = (
     if (!start) continue;
     const loaded =
       revisions.local[copy.id]?.[start] ?? revisions.remote[copy.id]?.[start];
-    const bound = loaded
-      ? loaded.metadata.timestamp || undefined
-      : unloadedRevisionTimestamps[start];
+    const next = loaded ? loaded.parent[0] : start;
+    const nextTimestamp = next ? unloadedRevisionTimestamps[next] : undefined;
     walks.push({
       copy,
       location,
       start,
-      bound,
-      needsTip: !loaded && bound === undefined,
+      bound: nextTimestamp ?? (loaded?.metadata.timestamp || undefined),
+      nextUnknown:
+        nextTimestamp === undefined && next && !isEmptyOrZeros(next)
+          ? next
+          : undefined,
     });
   }
   return walks;

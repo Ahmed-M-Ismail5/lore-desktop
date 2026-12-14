@@ -39,11 +39,8 @@ describe("cullBaseline", () => {
   const cull = (bounds: ICullBounds, colourMap = colours) =>
     cullBaseline(bounds, layout, labels, layout.archiveIcons, colourMap);
 
-  it("cullBaseline equals the old node, edge, label and icon predicates at every boundary; a position-visible node or floating label whose branch has no colour entry is in positionVisibleNodeIds (nodes) and not in nodeIds or labelKeys (today's render-time filter moves here); an edge with a missing endpoint or an endpoint branch without a colour entry is dropped; a cross-lane edge whose owner lane is off-screen but whose far endpoint is in view is kept", () => {
+  it("cullBaseline equals the old node, edge, label and icon predicates at every boundary; a position-visible node or floating label whose branch has no colour entry is not in nodeIds or labelKeys (today's render-time filter moves here); an edge with a missing endpoint or an endpoint branch without a colour entry is dropped; a cross-lane edge whose owner lane is off-screen but whose far endpoint is in view is kept", () => {
     const everything = cull(INFINITE);
-    expect(everything.positionVisibleNodeIds.sort()).toEqual(
-      Object.keys(nodes).sort()
-    );
     expect(everything.nodeIds.sort()).toEqual(Object.keys(nodes).sort());
     expect(everything.edgeIds.sort()).toEqual(
       layout.edges.map((edge) => edge.id).sort()
@@ -53,7 +50,6 @@ describe("cullBaseline", () => {
 
     const r2 = nodes.r2;
     const onlyR2 = cull(around(["r2"]));
-    expect(onlyR2.positionVisibleNodeIds).toEqual(["r2"]);
     expect(onlyR2.nodeIds).toEqual(["r2"]);
     const justOutside = cull({ ...around(["r2"]), maxX: r2.x - 1 });
     expect(justOutside.nodeIds).toEqual([]);
@@ -110,8 +106,6 @@ describe("cullBaseline", () => {
       Object.entries(colours).filter(([branchId]) => branchId !== "feature-t")
     );
     const noFeature = cull(INFINITE, withoutFeature);
-    expect(noFeature.positionVisibleNodeIds).toContain("t1");
-    expect(noFeature.positionVisibleNodeIds).toContain("label:feature-t");
     expect(noFeature.nodeIds).not.toContain("t1");
     expect(noFeature.nodeIds).not.toContain("label:feature-t");
     expect(noFeature.labelKeys).not.toContain(cases.labels.featureT);
@@ -168,7 +162,6 @@ describe("cullGraph and flatProjection", () => {
       colours
     );
     const culled = cullGraph(input(INFINITE));
-    expect(culled.visibleNodeIds).toEqual(baseline.positionVisibleNodeIds);
     expect(flattenIds(culled, (b) => b.nodeIds)).toEqual(
       [...baseline.nodeIds].sort()
     );
@@ -224,7 +217,6 @@ describe("cullGraph and flatProjection", () => {
       iconIndices: [],
     });
     expect(onlyT2.byBranch["feature-t"].nodeIds).toEqual(["t2"]);
-    expect(onlyT2.visibleNodeIds).toEqual(["t2"]);
 
     const projected = flatProjection(
       culled,

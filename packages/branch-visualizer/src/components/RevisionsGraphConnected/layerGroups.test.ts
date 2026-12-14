@@ -156,7 +156,6 @@ describe("layerGroups", () => {
     const culled: ICulledGraph = {
       order: ["main", "__proto__", "toString"],
       byBranch,
-      visibleNodeIds: [],
     };
     const groups = layerGroups(culled, records, "__proto__", "toString");
     expect(

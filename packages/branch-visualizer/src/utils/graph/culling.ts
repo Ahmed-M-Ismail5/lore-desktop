@@ -27,7 +27,6 @@ export interface ICullLayout {
 }
 
 export interface ICullBaseline {
-  positionVisibleNodeIds: string[];
   nodeIds: string[];
   edgeIds: string[];
   labelKeys: string[];
@@ -81,12 +80,11 @@ const baselineElements = (
   >
 ): IBaselineElements => {
   const hasColour = (branchId: string) => !!branchesWithColorById[branchId];
-  const positionVisibleNodeIds: string[] = [];
   const nodeIds: string[] = [];
   for (const node of Object.values(layout.nodes)) {
-    if (!inBounds(bounds, node.x, node.y)) continue;
-    positionVisibleNodeIds.push(node.id);
-    if (hasColour(node.branchId)) nodeIds.push(node.id);
+    if (inBounds(bounds, node.x, node.y) && hasColour(node.branchId)) {
+      nodeIds.push(node.id);
+    }
   }
 
   const edges: IRenderEdge[] = [];
@@ -106,7 +104,6 @@ const baselineElements = (
   });
 
   return {
-    positionVisibleNodeIds,
     nodeIds,
     edgeIds: edges.map((edge) => edge.id),
     labelKeys: visibleLabelList.map(labelKey),
@@ -126,9 +123,14 @@ export const cullBaseline = (
     { branch: IBranchListEntry; color: HexColor }
   >
 ): ICullBaseline => {
-  const { positionVisibleNodeIds, nodeIds, edgeIds, labelKeys, iconIndices } =
-    baselineElements(bounds, layout, labels, icons, branchesWithColorById);
-  return { positionVisibleNodeIds, nodeIds, edgeIds, labelKeys, iconIndices };
+  const { nodeIds, edgeIds, labelKeys, iconIndices } = baselineElements(
+    bounds,
+    layout,
+    labels,
+    icons,
+    branchesWithColorById
+  );
+  return { nodeIds, edgeIds, labelKeys, iconIndices };
 };
 
 export interface ICullInput {
@@ -152,7 +154,6 @@ export interface ICulledBranch {
 export interface ICulledGraph {
   order: string[];
   byBranch: Record<string, ICulledBranch>;
-  visibleNodeIds: string[];
 }
 
 export interface IFlatProjection {
@@ -206,7 +207,6 @@ export const cullGraph = ({
   return {
     order: layout.branchOrder.filter((branchId) => branchId in byBranch),
     byBranch,
-    visibleNodeIds: baseline.positionVisibleNodeIds,
   };
 };
 

@@ -228,6 +228,9 @@ interface IFirstLoadRequest {
 }
 const firstLoadRequests: Record<string, IFirstLoadRequest> =
   Object.create(null);
+const firstLoadKeys: Record<string, true> = Object.create(null);
+const firstLoadKey = ({ branchId, onlyLocal }: RevisionHistoryPayload) =>
+  `${onlyLocal ? "local" : "remote"}:${branchId ?? ""}`;
 let deferredFirstLoads: IFirstLoadRequest[] = [];
 let arrivalFlushTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
@@ -325,13 +328,21 @@ export const createIPCMiddleware =
       Object.create(null);
     const tipWalks: Record<string, ITipWalk> = Object.create(null);
     let tipsAwaitingCutoff: ITipWalk[] = [];
+    let tipsAwaitingShow: ITipWalk[] = [];
     const tipsAfterEmptyWalk: Record<string, ITipWalk> = Object.create(null);
     let tipIfWalkIsEmpty: ITipWalk | null = null;
+    const hiddenParentWalkKeys: Record<string, string> = Object.create(null);
+    const hiddenParentWalksInFlight: Record<string, number> =
+      Object.create(null);
 
     const sendTipWalk = (tip: ITipWalk, isProgressive: boolean) => {
       const commandId = correlationId();
       tipWalks[commandId] = { ...tip, isProgressive };
       if (isProgressive) progressiveCommandIds.add(commandId);
+      recordRevisionFetchStarted(
+        commandId,
+        isProgressive ? "progressive" : "branch"
+      );
       ipcProvider.send(commandId, LoreCommands.REVISION_HISTORY, {
         Revision: tip.revisionId,
         Remote: tip.location === LoreBranchLocation.REMOTE,
@@ -349,23 +360,14 @@ export const createIPCMiddleware =
         length: DATED_FETCH_CAP,
       };
       if (!storeApi.getState().revisionsSlice.graphVisible) {
-        deferredFirstLoads.push({ args: firstWalk, isCurrent: false });
-        return;
-      }
-      if (awaitingCurrentBranchCutoff) {
-        tipsAwaitingCutoff.push(tip);
+        tipsAwaitingShow.push(tip);
         return;
       }
       const key = locationKey(tip.location);
       const isFirstLoadUnderWay =
         storeApi.getState().revisionsSlice.revisionsLoaded[key]?.[
           tip.branchId
-        ] ||
-        Object.values(firstLoadRequests).some(
-          ({ args }) =>
-            args.branchId === tip.branchId &&
-            !!args.onlyLocal === firstWalk.onlyLocal
-        );
+        ] || firstLoadKeys[firstLoadKey(firstWalk)];
       if (isFirstLoadUnderWay) return;
       const timestamp = unloadedRevisionTimestamps[tip.revisionId];
       if (
@@ -403,7 +405,7 @@ export const createIPCMiddleware =
       }
       const tips = tipsAwaitingCutoff;
       tipsAwaitingCutoff = [];
-      for (const tip of tips) settleInitialTip(tip);
+      for (const tip of tips) sendTipWalk(tip, false);
     };
 
     const dispatchParentWalks = (
@@ -500,7 +502,12 @@ export const createIPCMiddleware =
           })
         );
       } else if (latest && !isEmptyOrZeros(latest)) {
-        sendTipWalk({ branchId, location, revisionId: latest }, false);
+        const tip = { branchId, location, revisionId: latest };
+        if (awaitingCurrentBranchCutoff) {
+          tipsAwaitingCutoff.push(tip);
+        } else {
+          sendTipWalk(tip, false);
+        }
       } else {
         const datedEntryWalk: RevisionHistoryPayload = {
           branchId,
@@ -1014,7 +1021,7 @@ export const createIPCMiddleware =
             payload.event.tag === LoreEventTag.METADATA &&
             payload.event.data.key === "timestamp"
           ) {
-            tip.timestamp = Number(payload.event.data.value.data);
+            tip.timestamp ??= Number(payload.event.data.value.data);
           }
           if (payload.event.tag === LoreEventTag.COMPLETE) {
             delete tipWalks[payload.commandId];
@@ -1026,6 +1033,7 @@ export const createIPCMiddleware =
             } else {
               settleInitialTip(tip);
             }
+            recordRevisionFetchCompleted(payload.commandId);
           }
           return;
         }
@@ -1123,6 +1131,7 @@ export const createIPCMiddleware =
 
             const firstLoad = firstLoadRequests[payload.commandId];
             delete firstLoadRequests[payload.commandId];
+            if (firstLoad) delete firstLoadKeys[firstLoadKey(firstLoad.args)];
             const deferFirstLoad =
               !!firstLoad &&
               !isProgressiveCmd &&
@@ -1185,6 +1194,14 @@ export const createIPCMiddleware =
             }
             if (isParentResolutionCmd) {
               parentResolutionCommandIds.delete(payload.commandId);
+              const hiddenParentWalkKey =
+                hiddenParentWalkKeys[payload.commandId];
+              if (hiddenParentWalkKey) {
+                delete hiddenParentWalkKeys[payload.commandId];
+                if (--hiddenParentWalksInFlight[hiddenParentWalkKey] <= 0) {
+                  delete hiddenParentWalksInFlight[hiddenParentWalkKey];
+                }
+              }
             }
             if (
               partialRevisionEntries[payload.commandId].branchId &&
@@ -1236,6 +1253,7 @@ export const createIPCMiddleware =
             const isProgressiveCommand = progressiveCommandIds.has(
               payload.commandId
             );
+            const revisionsAddedBefore = progressiveRevisionsAdded;
             if (isProgressiveCommand && batch?.length) {
               const { branchId } = partialRevisionEntries[payload.commandId];
               if (branchId && isParentResolutionCmd) {
@@ -1266,7 +1284,10 @@ export const createIPCMiddleware =
             }
             const tipAfterEmptyWalk = tipsAfterEmptyWalk[payload.commandId];
             delete tipsAfterEmptyWalk[payload.commandId];
-            if (tipAfterEmptyWalk && !batch?.length) {
+            if (
+              tipAfterEmptyWalk &&
+              progressiveRevisionsAdded === revisionsAddedBefore
+            ) {
               sendTipWalk(tipAfterEmptyWalk, isProgressiveCommand);
             }
             if (isProgressiveCommand) {
@@ -1370,6 +1391,9 @@ export const createIPCMiddleware =
           storeApi.dispatch(revisionHistoryRequested(args));
           pendingCurrentBranchFetch = false;
         }
+        const tips = tipsAwaitingShow;
+        tipsAwaitingShow = [];
+        for (const tip of tips) settleInitialTip(tip);
       }
 
       if (branchListRequested.match(action)) {
@@ -1402,11 +1426,20 @@ export const createIPCMiddleware =
         cutoffTopUpKeys.clear();
         progressiveCommandIds.clear();
         parentResolutionCommandIds.clear();
+        for (const commandId of Object.keys(hiddenParentWalkKeys)) {
+          delete hiddenParentWalkKeys[commandId];
+        }
+        for (const key of Object.keys(hiddenParentWalksInFlight)) {
+          delete hiddenParentWalksInFlight[key];
+        }
         // Drop a pending flush so branches from the previous load never land in
         // the new one.
         branchShapeCommandIds.clear();
         for (const commandId of Object.keys(firstLoadRequests)) {
           delete firstLoadRequests[commandId];
+        }
+        for (const key of Object.keys(firstLoadKeys)) {
+          delete firstLoadKeys[key];
         }
         deferredFirstLoads = [];
         bufferedBranchArrivals = [];
@@ -1428,6 +1461,7 @@ export const createIPCMiddleware =
           delete unloadedRevisionTimestamps[revisionId];
         }
         tipsAwaitingCutoff = [];
+        tipsAwaitingShow = [];
         progressiveRevisionsAdded = 0;
         progressiveStep = null;
         isProgressiveDispatch = false;
@@ -1524,6 +1558,12 @@ export const createIPCMiddleware =
         }
         if (isParentResolutionDispatch) {
           parentResolutionCommandIds.add(commandId);
+          if (branchId && revisionId) {
+            const key = `${branchId}:${revisionId}`;
+            hiddenParentWalkKeys[commandId] = key;
+            hiddenParentWalksInFlight[key] =
+              (hiddenParentWalksInFlight[key] ?? 0) + 1;
+          }
         }
         const shape: RevisionFetchShape = pendingCurrentBranchFetch
           ? "current"
@@ -1538,6 +1578,7 @@ export const createIPCMiddleware =
           branchShapeCommandIds.add(commandId);
         }
         if (shape === "current" || shape === "branch") {
+          firstLoadKeys[firstLoadKey(action.payload)] = true;
           firstLoadRequests[commandId] = {
             args: action.payload,
             isCurrent: shape === "current",
@@ -1638,7 +1679,10 @@ export const createIPCMiddleware =
           revisions,
           parentResolutionRevisions:
             state.revisionsSlice.parentResolutionRevisions,
-        });
+        }).filter(
+          ({ branchId, revisionId }) =>
+            !hiddenParentWalksInFlight[`${branchId}:${revisionId}`]
+        );
 
         const unfinished = unfinishedCopyWalks(
           revisions,
@@ -1646,6 +1690,7 @@ export const createIPCMiddleware =
           localCopiesById,
           unloadedRevisionTimestamps
         );
+        if (hiddenParentWalks.length === 0 && unfinished.length === 0) return;
         let nextCutoffDate = currentCutoffDate - step;
         const isInWindow = ({ bound }: IUnfinishedCopyWalk) =>
           bound === undefined || bound >= nextCutoffDate;
@@ -1654,11 +1699,15 @@ export const createIPCMiddleware =
           unfinished.length > 0 &&
           !unfinished.some(isInWindow)
         ) {
-          nextCutoffDate = newestBound(unfinished) - step;
+          const newest = newestBound(unfinished);
+          nextCutoffDate = newest > step ? newest - step : newest;
         }
         if (nextCutoffDate <= 0) {
-          storeApi.dispatch(setProgressiveLoadStatus("idle"));
-          return;
+          if (currentCutoffDate <= 1) {
+            storeApi.dispatch(setProgressiveLoadStatus("idle"));
+            return;
+          }
+          nextCutoffDate = 1;
         }
         storeApi.dispatch(setProgressiveLoadStatus("loading"));
         pendingProgressiveCutoff = nextCutoffDate;
@@ -1673,11 +1722,11 @@ export const createIPCMiddleware =
         isParentResolutionDispatch = false;
         for (const walk of unfinished) {
           if (!isInWindow(walk)) continue;
-          if (walk.needsTip) {
+          if (walk.nextUnknown) {
             tipIfWalkIsEmpty = {
               branchId: walk.copy.id,
               location: walk.location,
-              revisionId: walk.start,
+              revisionId: walk.nextUnknown,
             };
           }
           storeApi.dispatch(

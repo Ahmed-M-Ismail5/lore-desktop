@@ -26,10 +26,10 @@ import type * as LoreQueueModule from "@renderer/utils/loreQueue";
 
 const REPO_PATH = "/repo";
 
-const entryEvent = (revision = "rev-abc"): LoreEvent =>
+const entryEvent = (revision = "rev-abc", revisionNumber?: number): LoreEvent =>
   ({
     tag: LoreEventTag.REVISION_HISTORY_ENTRY,
-    data: { revision },
+    data: { revision, revisionNumber },
   }) as unknown as LoreEvent;
 
 const awaitLoreInvokeMock = vi.fn();
@@ -188,6 +188,9 @@ const PAGE = 2;
 
 const runFrom = (opts: {
   knownHashes: string[];
+  // Revision numbers stored for the known hashes, index-aligned.
+  knownNumbers?: number[];
+  remote?: boolean;
   fromRevision: string;
   date?: number;
   surface?: "revisionsPage" | "branchExplorer";
@@ -205,7 +208,14 @@ const runFrom = (opts: {
           ? {
               [repositoryId]: shardBranchRevisions({
                 [branchKey]: Object.fromEntries(
-                  hashes.map((hash) => [hash, {}])
+                  hashes.map((hash) => {
+                    const at = opts.knownHashes.indexOf(hash);
+                    const revisionNumber = opts.knownNumbers?.[at];
+                    return [
+                      hash,
+                      revisionNumber === undefined ? {} : { revisionNumber },
+                    ];
+                  })
                 ),
               }),
             }
@@ -233,6 +243,9 @@ const runFrom = (opts: {
     fromRevision: opts.fromRevision,
     length: opts.length ?? PAGE,
     force: true,
+    globalArgs: opts.remote
+      ? { local: false, remote: true }
+      : { local: true, remote: false },
     ...(opts.date !== undefined ? { date: opts.date } : {}),
     ...(opts.surface ? { surface: opts.surface } : {}),
     ...(opts.fromRevisionIsCursor ? { fromRevisionIsCursor: true } : {}),
@@ -316,6 +329,69 @@ describe("loreRevisionHistory delta-stop", () => {
       knownHashes: ["old"],
       fromRevision: "tip",
       surface: "branchExplorer",
+    });
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips the remote gap-fill when the page already streamed the oldest cached revision", async () => {
+    streamPages([
+      [entryEvent("tip", 50), entryEvent("old", 20)],
+      [entryEvent("old")],
+    ]);
+
+    await runFrom({
+      knownHashes: ["old"],
+      knownNumbers: [20],
+      fromRevision: "tip",
+      remote: true,
+    });
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues the remote gap-fill when a lower revision number is on a diverged lineage", async () => {
+    streamPages([
+      [entryEvent("tip", 50), entryEvent("a", 10)],
+      [entryEvent("a")],
+    ]);
+
+    await runFrom({
+      knownHashes: ["old"],
+      knownNumbers: [20],
+      fromRevision: "tip",
+      remote: true,
+    });
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("still gap-fills a remote page that stops short of the cached range", async () => {
+    streamPages([
+      [entryEvent("tip", 50), entryEvent("a", 40)],
+      [entryEvent("a")],
+    ]);
+
+    await runFrom({
+      knownHashes: ["old"],
+      knownNumbers: [20],
+      fromRevision: "tip",
+      remote: true,
+    });
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the local gap-fill even when the page reaches the cached numbers", async () => {
+    streamPages([
+      [entryEvent("tip", 50), entryEvent("a", 10)],
+      [entryEvent("a")],
+    ]);
+
+    await runFrom({
+      knownHashes: ["old"],
+      knownNumbers: [20],
+      fromRevision: "tip",
     });
 
     expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(2);

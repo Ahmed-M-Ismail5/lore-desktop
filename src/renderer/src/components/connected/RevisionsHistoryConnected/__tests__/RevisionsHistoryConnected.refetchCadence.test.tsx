@@ -16,6 +16,7 @@ import filesTreeReducer from "@renderer/state/slices/filesTreeSlice";
 import globalReducer from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import revisionsReducer, {
+  loreRevisionHistoryEntries,
   selectRevisionsBranch,
 } from "@renderer/state/slices/revisionsSlice";
 import submitFlowReducer from "@renderer/state/slices/submitFlowSlice";
@@ -199,5 +200,105 @@ describe("RevisionsHistoryConnected refetch cadence", () => {
     });
 
     expect(pruneActions()).toHaveLength(0);
+  });
+
+  it("does not coalesce load-more walks across different branches sharing the same cursor", async () => {
+    useDeferredFetches = true;
+    const store = makeStore();
+    store.dispatch(statusRead("branch-a"));
+    store.dispatch(selectRevisionsBranch("branch-a"));
+
+    const seedRevision = (branchId: string) =>
+      store.dispatch(
+        loreRevisionHistoryEntries({
+          entries: [
+            {
+              event: {
+                revision: "rev-shared",
+                revisionNumber: 1,
+                parent: ["0".repeat(64), "0".repeat(64)],
+              } as unknown as Parameters<
+                typeof loreRevisionHistoryEntries
+              >[0]["entries"][number]["event"],
+              metadata: {
+                repositoryId: REPO_ID,
+                branch: branchId,
+                branchKey: branchId,
+                message: "m",
+                timestamp: "1",
+              } as unknown as Parameters<
+                typeof loreRevisionHistoryEntries
+              >[0]["entries"][number]["metadata"],
+            },
+          ],
+        })
+      );
+
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
+    Object.defineProperty(scroller, "clientHeight", { value: 900 });
+    Object.defineProperty(scroller, "scrollTop", { value: 100 });
+
+    render(
+      <Provider store={store}>
+        <RevisionsHistoryConnected scrollElement={scroller} />
+      </Provider>
+    );
+
+    // Let branch-a's initial first-page fetches finish (clearing isLoadingMore
+    // and running pruneStaleBranchRevisions) before we seed the page cursor.
+    await act(async () => {
+      for (const resolve of deferredResolvers.splice(0)) resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      seedRevision("branch-a");
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    recorded = [];
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const firstLoadMoreCount = recorded.filter(
+      (a) =>
+        a.type === "lore/revisionHistory/pending" &&
+        (a as { meta?: { arg?: { fromRevision?: string } } }).meta?.arg
+          ?.fromRevision === "rev-shared"
+    ).length;
+    expect(firstLoadMoreCount).toBe(2);
+
+    // Keep branch-a's local load-more walk pending while its remote walk settles
+    // (clearing isLoadingMore), then switch to branch-b with the same cursor.
+    await act(async () => {
+      const [, remoteResolver] = deferredResolvers;
+      remoteResolver?.();
+      await Promise.resolve();
+    });
+
+    act(() => {
+      store.dispatch(selectRevisionsBranch("branch-b"));
+    });
+    await act(async () => {
+      for (const resolve of deferredResolvers.splice(2)) resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      seedRevision("branch-b");
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    recorded = [];
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+
+    const secondLoadMoreCount = recorded.filter(
+      (a) =>
+        a.type === "lore/revisionHistory/pending" &&
+        (a as { meta?: { arg?: { fromRevision?: string } } }).meta?.arg
+          ?.fromRevision === "rev-shared"
+    ).length;
+    expect(secondLoadMoreCount).toBe(2);
   });
 });

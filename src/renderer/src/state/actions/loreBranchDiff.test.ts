@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loreBranchDiff } from "./loreBranchDiff";
+import { clearBranchDiffCache, loreBranchDiff } from "./loreBranchDiff";
 
 import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
 
@@ -14,6 +14,7 @@ vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
 }));
 
 beforeEach(() => {
+  clearBranchDiffCache();
   awaitLoreInvokeMock.mockReset();
 });
 
@@ -42,5 +43,65 @@ describe("loreBranchDiff", () => {
 
     expect(signal?.aborted).toBe(true);
     expect(loreBranchDiff.rejected.match(action)).toBe(true);
+  });
+});
+
+describe("loreBranchDiff cache", () => {
+  const run = (over: Record<string, string | undefined> = {}) =>
+    loreBranchDiff({
+      repositoryId: "repo-1",
+      repositoryPath: "/repo",
+      source: "feature",
+      target: "main",
+      sourceTip: "s1",
+      targetTip: "t1",
+      ...over,
+    })(vi.fn(), vi.fn(), undefined);
+
+  it("serves a repeat diff for the same tips without re-running it", async () => {
+    awaitLoreInvokeMock.mockResolvedValue(undefined);
+    const first = await run();
+    const second = await run();
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+    expect(second.payload).toEqual(first.payload);
+  });
+
+  it("re-runs when either tip or the repository changes", async () => {
+    awaitLoreInvokeMock.mockResolvedValue(undefined);
+    await run();
+    await run({ sourceTip: "s2" });
+    await run({ targetTip: "t2" });
+    await run({ repositoryId: "repo-2" });
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("never caches without both tips", async () => {
+    awaitLoreInvokeMock.mockResolvedValue(undefined);
+    await run({ targetTip: undefined });
+    await run({ targetTip: undefined });
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not cache a failed diff", async () => {
+    awaitLoreInvokeMock.mockRejectedValueOnce(new Error("boom"));
+    await run();
+    awaitLoreInvokeMock.mockResolvedValue(undefined);
+    await run();
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts the oldest entry once past the cap", async () => {
+    awaitLoreInvokeMock.mockResolvedValue(undefined);
+    for (let i = 0; i < 17; i++) await run({ sourceTip: `s${i}` });
+    awaitLoreInvokeMock.mockClear();
+
+    await run({ sourceTip: "s0" });
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+    await run({ sourceTip: "s16" });
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
   });
 });

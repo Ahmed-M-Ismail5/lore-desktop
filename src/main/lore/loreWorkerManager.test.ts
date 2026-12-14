@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DEDICATED_EXIT_GRACE_MS,
   IDLE_EVICT_MS,
   cancel,
   recycleWorkers,
@@ -459,14 +460,37 @@ describe("runInWorker — clone and scan (dedicated workers)", () => {
     const child = getChildren()[0];
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
     expect(await p).toEqual({ status: 0, errorMessage: undefined });
-    expect(child.kill).toHaveBeenCalled();
+    expect(child.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
+    expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it("reaps the dedicated worker when the scan completes", async () => {
+  it("asks the dedicated worker to exit when the scan completes", async () => {
     const p = runInWorker(scanArgs(), vi.fn());
     const child = getChildren()[0];
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
     expect(await p).toEqual({ status: 0, errorMessage: undefined });
+    expect(child.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("does not kill a dedicated worker that exits within the grace window", async () => {
+    const p = runInWorker(cloneArgs(), vi.fn());
+    const child = getChildren()[0];
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+    child.emit("exit", 0);
+    vi.advanceTimersByTime(DEDICATED_EXIT_GRACE_MS * 2);
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("kills a dedicated worker that outlives the grace window", async () => {
+    const p = runInWorker(cloneArgs(), vi.fn());
+    const child = getChildren()[0];
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+    vi.advanceTimersByTime(DEDICATED_EXIT_GRACE_MS - 1);
+    expect(child.kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(child.kill).toHaveBeenCalled();
   });
 });
@@ -761,7 +785,7 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
 
     clone.emit("message", { type: "result", commandId: "c1", status: 0 });
     expect(await p).toEqual({ status: 0, errorMessage: undefined });
-    expect(clone.kill).toHaveBeenCalled();
+    expect(clone.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
     expect(revision.kill).not.toHaveBeenCalled();
   });
 });
@@ -1406,7 +1430,7 @@ describe("worker roles and lifecycle", () => {
     void runInWorker(cloneArgs(), vi.fn());
     const child = spawned();
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
-    expect(child.kill).toHaveBeenCalled();
+    expect(child.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
     child.emit("exit", 0);
 
     expect(exits()).toMatchObject([
@@ -1418,7 +1442,7 @@ describe("worker roles and lifecycle", () => {
     void runInWorker(scanArgs(), vi.fn());
     const child = spawned();
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
-    expect(child.kill).toHaveBeenCalled();
+    expect(child.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
     child.emit("exit", 1);
 
     expect(exits()).toMatchObject([

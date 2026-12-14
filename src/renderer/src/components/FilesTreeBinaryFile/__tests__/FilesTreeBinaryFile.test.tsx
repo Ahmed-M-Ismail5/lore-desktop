@@ -107,6 +107,20 @@ describe("FilesTreeBinaryFile", () => {
     ).toBeNull();
   });
 
+  it("shows the forced-load message and no Load button over the force-load cap", () => {
+    renderFile("/Logs/huge.log", {
+      ...baseFile,
+      path: "/Logs/huge.log",
+      isTooLargeToPreview: true,
+      exceedsForceLoadLimit: true,
+    });
+
+    expect(
+      screen.getByText(i18n.t("filesTree.files.too-large-to-preview-forced"))
+    ).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   describe("gated by a preview-load controller", () => {
     const gatedFile: FilesTreeFile = {
       ...baseFile,

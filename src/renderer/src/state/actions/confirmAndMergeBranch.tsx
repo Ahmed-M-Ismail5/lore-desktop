@@ -21,11 +21,15 @@ import {
 } from "./confirmationDialog";
 import { loreBranchDiff } from "./loreBranchDiff";
 import { loreBranchMerge } from "./loreBranchMerge";
+import { endMergeFlow, tryBeginMergeFlow } from "./mergeFlowGuard";
+import { lastLoadedRepositoryBaseBranchesSelector } from "../selectors/lastLoadedRepositoryCombinedBranches";
 import { lastLoadedRepositorySelectedBranchSelector } from "../selectors/lastLoadedRepositorySelectedBranchSelector";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import { setMergingBranch } from "../slices/branchesSlice";
+import { patchConfirmationDialogState } from "../slices/confirmationDialogSlice";
 
 import type { RootState } from "../store";
+import type { ILoreBranchExtended } from "@renderer/components/BranchListItem";
 import type { CssProps } from "@renderer/theme/styles";
 
 // Shared by the branch-list CTA and the branch-explorer bridge. Lore merges
@@ -59,164 +63,183 @@ export const confirmAndMergeBranch = createAsyncThunk<
       lastLoadedRepositorySelectedBranchSelector(getState());
     const repository = lastLoadedRepositorySelector(getState());
     if (!currentBranch || !repository) return;
-
-    const primaryText = (
-      <Text variant="paragraphMD" css={primaryTextStyle}>
-        <Trans
-          i18nKey="branches.dialog.merge.primaryText"
-          t={t}
-          values={{
-            selectedBranch: branchName,
-            currentBranch: currentBranch.name,
-          }}
-          components={{ strong: <strong></strong> }}
-        />
-      </Text>
-    );
-
-    // Confirm stays disabled while lore computes the diff: whether there's
-    // anything to merge, and whether it conflicts, is an ancestry question only
-    // lore can answer, so it can't be decided up front in the context menu.
-    const checkingDialog = dispatch(
-      confirmationDialog({
-        title: t("branches.dialog.merge.title"),
-        content: (
-          <div>
-            {primaryText}
-            <ProgressIndicator
-              label={t("branches.dialog.merge.checkingMergeability")}
-              variant="circular"
-            />
-          </div>
-        ),
-        confirmButtonText: t("branches.dialog.button.merge"),
-        isLoading: true,
-      })
-    );
-
-    let diffResult:
-      | { conflictsCount: number; changesCount: number }
-      | undefined;
-    const diff = dispatch(
-      loreBranchDiff({
-        repositoryId: repository.id,
-        repositoryPath: repository.repositoryPath,
-        source: branchName,
-        target: currentBranch.name,
-      })
-    );
-    // Closing the checking dialog abandons the check. Its promise only settles
-    // on the user's answer to this dialog, not when the result replaces it.
-    void checkingDialog.then(() => diff.abort());
+    if (!tryBeginMergeFlow()) return;
     try {
-      diffResult = await diff.unwrap();
-    } catch {
-      // On check failure, let the user proceed; the merge itself surfaces any real problem.
-    }
-
-    // User may have dismissed the checking dialog mid-diff; don't resurrect it.
-    if (!getState().confirmationDialog.open) return;
-
-    const conflictsCount = diffResult?.conflictsCount ?? 0;
-    const hasConflicts = conflictsCount > 0;
-    // Nothing to merge when the source brings no changes and no conflicts (a
-    // conflict counts as a conflict, not a change). Merge still runs on confirm
-    // and lore records an empty commit, so the prompt says as much.
-    const nothingToMerge =
-      diffResult?.changesCount === 0 && conflictsCount === 0;
-
-    // All three states share one shape: prompt plus a single icon status line.
-    const statusLine = nothingToMerge ? (
-      <>
-        <InfoCircleIcon color="secondary" size={16} />
-        <Text variant="paragraphMD">
-          {t("branches.dialog.merge.nothingToMerge")}
-        </Text>
-      </>
-    ) : hasConflicts ? (
-      <>
-        <ArrowUpLeftArrowDownRightCollideIcon color="warning" size={16} />
-        <Text variant="paragraphMD">
+      const primaryText = (
+        <Text variant="paragraphMD" css={primaryTextStyle}>
           <Trans
-            i18nKey="branches.dialog.merge.warningText"
+            i18nKey="branches.dialog.merge.primaryText"
             t={t}
             values={{
-              count: conflictsCount,
               selectedBranch: branchName,
               currentBranch: currentBranch.name,
             }}
             components={{ strong: <strong></strong> }}
           />
         </Text>
-      </>
-    ) : (
-      <>
-        <CheckCircleIcon color="success" size={16} />
-        <Text variant="paragraphMD">
-          {t("branches.dialog.merge.noConflicts")}
-        </Text>
-      </>
-    );
+      );
 
-    // Nothing-to-merge: lore lands an empty commit on the current branch, so
-    // the prompt describes that rather than claiming a merge.
-    const promptText = nothingToMerge ? (
-      <Text variant="paragraphMD" css={primaryTextStyle}>
-        <Trans
-          i18nKey="branches.dialog.merge.emptyCommitText"
-          t={t}
-          values={{ currentBranch: currentBranch.name }}
-          components={{ strong: <strong></strong> }}
-        />
-      </Text>
-    ) : (
-      primaryText
-    );
+      const renderResult = (
+        diffResult: { conflictsCount: number; changesCount: number } | undefined
+      ) => {
+        const conflictsCount = diffResult?.conflictsCount ?? 0;
+        const hasConflicts = conflictsCount > 0;
+        // Nothing to merge when the source brings no changes and no conflicts (a
+        // conflict counts as a conflict, not a change). Merge still runs on
+        // confirm and lore records an empty commit, so the prompt says as much.
+        const nothingToMerge =
+          diffResult?.changesCount === 0 && conflictsCount === 0;
 
-    const content = (
-      <div>
-        {promptText}
-        <div css={statusTextStyle}>{statusLine}</div>
-      </div>
-    );
+        const statusLine = nothingToMerge ? (
+          <>
+            <InfoCircleIcon color="secondary" size={16} />
+            <Text variant="paragraphMD">
+              {t("branches.dialog.merge.nothingToMerge")}
+            </Text>
+          </>
+        ) : hasConflicts ? (
+          <>
+            <ArrowUpLeftArrowDownRightCollideIcon color="warning" size={16} />
+            <Text variant="paragraphMD">
+              <Trans
+                i18nKey="branches.dialog.merge.warningText"
+                t={t}
+                values={{
+                  count: conflictsCount,
+                  selectedBranch: branchName,
+                  currentBranch: currentBranch.name,
+                }}
+                components={{ strong: <strong></strong> }}
+              />
+            </Text>
+          </>
+        ) : (
+          <>
+            <CheckCircleIcon color="success" size={16} />
+            <Text variant="paragraphMD">
+              {t("branches.dialog.merge.noConflicts")}
+            </Text>
+          </>
+        );
 
-    const dialogResult = await dispatch(
-      confirmationDialog({
-        title: t("branches.dialog.merge.title"),
-        content,
-        confirmButtonText: hasConflicts
-          ? t("branches.dialog.button.mergeAndResolve")
-          : t("branches.dialog.button.merge"),
-        confirmButtonVariant: hasConflicts ? "critical" : "cta",
-        isLoading: false,
-      })
-    ).unwrap();
+        // Nothing-to-merge: lore lands an empty commit on the current branch, so
+        // the prompt describes that rather than claiming a merge.
+        const promptText = nothingToMerge ? (
+          <Text variant="paragraphMD" css={primaryTextStyle}>
+            <Trans
+              i18nKey="branches.dialog.merge.emptyCommitText"
+              t={t}
+              values={{ currentBranch: currentBranch.name }}
+              components={{ strong: <strong></strong> }}
+            />
+          </Text>
+        ) : (
+          primaryText
+        );
 
-    if (dialogResult.response !== ConfirmationDialogResponse.CONFIRM) return;
+        return {
+          content: (
+            <div>
+              {promptText}
+              {diffResult ? (
+                <div css={statusTextStyle}>{statusLine}</div>
+              ) : null}
+            </div>
+          ),
+          confirmButtonText: hasConflicts
+            ? t("branches.dialog.button.mergeAndResolve")
+            : t("branches.dialog.button.merge"),
+          confirmButtonVariant: hasConflicts
+            ? ("critical" as const)
+            : ("cta" as const),
+        };
+      };
 
-    // Conflicts route to the resolver (branch-list flow); a clean merge stays
-    // in the explorer and the graph redraws reactively.
-    if (hasConflicts) {
-      dispatch(
-        setMergingBranch({
-          isMerging: true,
-          expectedConflictsCount: conflictsCount,
+      const sourceBranch = lastLoadedRepositoryBaseBranchesSelector(
+        getState()
+      ).find((b) => b.name === branchName);
+      const sourceTip = sourceBranch?.latest
+        ? `${sourceBranch.latest}|${(sourceBranch as ILoreBranchExtended).remoteRevision ?? ""}`
+        : undefined;
+      const diff = dispatch(
+        loreBranchDiff({
+          repositoryId: repository.id,
+          repositoryPath: repository.repositoryPath,
+          source: branchName,
+          target: currentBranch.name,
+          sourceTip,
+          targetTip: currentBranch.latest,
         })
       );
-      dispatch(push(buildConflictsUrl(repository.id)));
-    }
+      // A failed check lets the user proceed; the merge itself surfaces any real problem.
+      const diffOutcome = diff.unwrap().catch(() => undefined);
 
-    await dispatch(
-      loreBranchMerge({
-        repositoryId: repository.id,
-        repositoryPath: repository.repositoryPath,
-        branch: branchName,
-        showProgress: true,
-        message: t("branches.cta.merge.defaultMessage", {
+      // Merge is enabled while lore computes the diff: confirming early waits for
+      // the result below, because the conflict count routes the merge.
+      const dialog = dispatch(
+        confirmationDialog({
+          title: t("branches.dialog.merge.title"),
+          content: (
+            <div>
+              {primaryText}
+              <ProgressIndicator
+                label={t("branches.dialog.merge.checkingMergeability")}
+                variant="circular"
+              />
+            </div>
+          ),
+          confirmButtonText: t("branches.dialog.button.merge"),
+          isLoading: false,
+        })
+      );
+
+      let dialogSettled = false;
+      void dialog.then(() => {
+        dialogSettled = true;
+      });
+      // The update keeps the dialog's own onCancel/onConfirm, which resolve it.
+      void diffOutcome.then((result) => {
+        if (dialogSettled || !getState().confirmationDialog.open) return;
+        dispatch(patchConfirmationDialogState(renderResult(result)));
+      });
+
+      const dialogResult = await dialog.unwrap();
+      if (dialogResult.response !== ConfirmationDialogResponse.CONFIRM) {
+        // Abandons the check; the diff's worker is killed.
+        diff.abort();
+        return;
+      }
+
+      const diffResult = await diffOutcome;
+      const conflictsCount = diffResult?.conflictsCount ?? 0;
+      const hasConflicts = conflictsCount > 0;
+
+      // Conflicts route to the resolver (branch-list flow); a clean merge stays
+      // in the explorer and the graph redraws reactively.
+      if (hasConflicts) {
+        dispatch(
+          setMergingBranch({
+            isMerging: true,
+            expectedConflictsCount: conflictsCount,
+          })
+        );
+        dispatch(push(buildConflictsUrl(repository.id)));
+      }
+
+      await dispatch(
+        loreBranchMerge({
+          repositoryId: repository.id,
+          repositoryPath: repository.repositoryPath,
           branch: branchName,
-          currentBranch: currentBranch.name,
-        }),
-      })
-    ).unwrap();
+          showProgress: true,
+          message: t("branches.cta.merge.defaultMessage", {
+            branch: branchName,
+            currentBranch: currentBranch.name,
+          }),
+        })
+      ).unwrap();
+    } finally {
+      endMergeFlow();
+    }
   }
 );

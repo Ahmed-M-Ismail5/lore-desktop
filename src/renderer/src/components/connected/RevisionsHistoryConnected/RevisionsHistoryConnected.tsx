@@ -39,6 +39,7 @@ import {
   pruneStaleBranchRevisions,
 } from "@renderer/state/slices/revisionsSlice";
 import { spacing } from "@renderer/theme/spacing";
+import { createInFlightDeduper } from "@renderer/utils/inFlightDeduper";
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
 import {
   useCallback,
@@ -54,6 +55,13 @@ import { Virtualizer } from "virtua";
 import type { LoreRevisionHistoryEntryEventData } from "@lore-vcs/sdk/types/events";
 import type { OperationHandle } from "@renderer/observability/operation";
 import type { CssProps } from "@renderer/theme/styles";
+
+const walkKey = (
+  repositoryId: string,
+  branch: string | null | undefined,
+  fromRevision: string | undefined,
+  location: "local" | "remote"
+) => JSON.stringify([repositoryId, branch ?? null, fromRevision, location]);
 
 const REVISIONS_LIST_ROW_SIZE = 32;
 const LOAD_MORE_THRESHOLD_PX = 300;
@@ -185,6 +193,10 @@ export const RevisionsHistoryConnected = ({
         : null;
     selectedBranchIdRef.current = selectedRevisionsBranchId;
   });
+  // One walk per (branch, fromRevision, location): a remote walk takes ~8 s on
+  // a large repo, so a repeat trigger must join it, not start another.
+  const walks = useRef(createInFlightDeduper()).current;
+
   // Tracks the fromRevision of the last dispatched load-more to prevent
   // re-firing before new data arrives (user may still be near the bottom after a load)
   const lastDispatchedFromRevisionRef = useRef<string | null>(null);
@@ -226,6 +238,8 @@ export const RevisionsHistoryConnected = ({
     const operationRef = toOperationRef(operation);
     setHistoryOperation(operation);
 
+    // Reset pagination cursor when switching repository or branch.
+    lastDispatchedFromRevisionRef.current = null;
     // Mark stale instead of clearing so the list stays populated during the
     // refetch; stale-only entries are pruned once both fetches complete.
     dispatch(markBranchRevisionsStale({ repositoryId, branchId }));
@@ -336,34 +350,42 @@ export const RevisionsHistoryConnected = ({
     if (fromRevision === lastDispatchedFromRevisionRef.current) return;
     lastDispatchedFromRevisionRef.current = fromRevision;
 
-    dispatch(
-      loreRevisionHistory({
-        globalArgs: { local: true },
-        repositoryId: repo.id,
-        path: repo.repositoryPath,
-        fromRevision,
-        force: true,
-        showDeferredProgress: true,
-        onlyBranch: true,
-        surface: "revisionsPage",
-      })
+    void walks.run(
+      walkKey(repo.id, selectedBranchId, fromRevision, "local"),
+      () =>
+        dispatch(
+          loreRevisionHistory({
+            globalArgs: { local: true },
+            repositoryId: repo.id,
+            path: repo.repositoryPath,
+            fromRevision,
+            force: true,
+            showDeferredProgress: true,
+            onlyBranch: true,
+            surface: "revisionsPage",
+          })
+        )
     );
     // Local-only repos have no remote; skip the remote fetch (fails on localhost).
     if (!repo.isLocalOnly) {
-      dispatch(
-        loreRevisionHistory({
-          globalArgs: { remote: true },
-          repositoryId: repo.id,
-          path: repo.repositoryPath,
-          fromRevision,
-          force: true,
-          showProgress: true,
-          onlyBranch: true,
-          surface: "revisionsPage",
-        })
+      void walks.run(
+        walkKey(repo.id, selectedBranchId, fromRevision, "remote"),
+        () =>
+          dispatch(
+            loreRevisionHistory({
+              globalArgs: { remote: true },
+              repositoryId: repo.id,
+              path: repo.repositoryPath,
+              fromRevision,
+              force: true,
+              showProgress: true,
+              onlyBranch: true,
+              surface: "revisionsPage",
+            })
+          )
       );
     }
-  }, [scrollElement, dispatch]);
+  }, [scrollElement, dispatch, walks]);
 
   useEffect(() => {
     if (!scrollElement) return;

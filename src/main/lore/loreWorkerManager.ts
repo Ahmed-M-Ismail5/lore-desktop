@@ -51,6 +51,9 @@ import type {
 
 // Grace window before a shutdown kill, mirroring scripts/dev.mjs.
 const SHUTDOWN_GRACE_MS = 4000;
+// How long a dedicated worker gets to exit on its own after its result before
+// it is killed; LoreCore may still be flushing stores in a background task.
+export const DEDICATED_EXIT_GRACE_MS = 5000;
 // After a force kill, how long shutdown waits for the exit: observability
 // shuts down once this resolves, and an exit after that is never recorded.
 const FORCED_EXIT_WAIT_MS = 500;
@@ -209,6 +212,24 @@ function reapIfTaintedAndCancelled(child: Electron.UtilityProcess): void {
   killDetached(child, "cancel-kill");
 }
 
+const exitGraceTimers = new Map<Electron.UtilityProcess, NodeJS.Timeout>();
+
+// A hard kill right after COMPLETE can interrupt LoreCore's background store
+// flush and corrupt index buckets, so ask the worker to exit and only kill if
+// it does not.
+function exitDedicatedGracefully(child: Electron.UtilityProcess): void {
+  markExitReason(child, "completed");
+  terminating.add(child);
+  child.postMessage({ type: "shutdown" } as WorkerInbound);
+  const timer = setTimeout(() => {
+    exitGraceTimers.delete(child);
+    log.warn("dedicated lore-worker did not exit after completing; killing");
+    killWorker(child, "completed");
+  }, DEDICATED_EXIT_GRACE_MS);
+  timer.unref?.();
+  exitGraceTimers.set(child, timer);
+}
+
 const idleTimers = new Map<Electron.UtilityProcess, NodeJS.Timeout>();
 
 function clearIdleTimer(child: Electron.UtilityProcess): void {
@@ -287,10 +308,10 @@ function createWorker(
         errorMessage: msg.errorMessage,
         ...(cancelled ? { cancelled } : {}),
       });
-      // A dedicated worker handles exactly one command; reap it now so clone
+      // A dedicated worker handles exactly one command; retire it now so clone
       // workers don't accumulate.
       if (dedicated) {
-        killWorker(child, "completed");
+        exitDedicatedGracefully(child);
       } else {
         reapIfRetired(child);
         reapIfTaintedAndCancelled(child);
@@ -317,6 +338,9 @@ function createWorker(
     }
     exitReasons.delete(child);
     clearIdleTimer(child);
+    const graceTimer = exitGraceTimers.get(child);
+    if (graceTimer !== undefined) clearTimeout(graceTimer);
+    exitGraceTimers.delete(child);
     if (sharedWorker === child) sharedWorker = undefined;
     dedicatedWorkers.delete(child);
     // Dropping it here is what makes the next revisionHistory invoke fork a
@@ -524,12 +548,16 @@ export async function shutdownLoreWorker(): Promise<void> {
             resolve();
           };
           child.once("exit", finish);
+          // A worker finishing its post-result exit keeps its own, longer window.
+          const graceMs = exitGraceTimers.has(child)
+            ? Math.max(SHUTDOWN_GRACE_MS, DEDICATED_EXIT_GRACE_MS + 500)
+            : SHUTDOWN_GRACE_MS;
           setTimeout(() => {
             if (done) return;
             log.warn("lore-worker did not exit on cancel; killing");
             killWorker(child, "shutdown");
             setTimeout(finish, FORCED_EXIT_WAIT_MS);
-          }, SHUTDOWN_GRACE_MS);
+          }, graceMs);
         })
     )
   );

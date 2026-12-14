@@ -78,10 +78,22 @@ vi.mock("../../actions/loreMarkDirty", () => ({
 }));
 
 vi.mock("../../actions/loreRepositoryScan", () => ({
-  loreRepositoryScan: vi.fn((arg) => ({
-    type: "lore/repositoryScan/mock",
-    arg,
-  })),
+  loreRepositoryScan: Object.assign(
+    vi.fn((arg) => ({
+      type: "lore/repositoryScan/mock",
+      arg,
+    })),
+    {
+      fulfilled: {
+        match: (a: { type?: string }) =>
+          a?.type === "lore/repositoryScan/fulfilled",
+      },
+      rejected: {
+        match: (a: { type?: string }) =>
+          a?.type === "lore/repositoryScan/rejected",
+      },
+    }
+  ),
 }));
 
 vi.mock("../../selectors/lastLoadedRepositorySelector", () => ({
@@ -367,6 +379,123 @@ describe("repositoryFsMiddleware", () => {
       hashId: "hash-1",
       paths: ["/a.txt"],
     });
+  });
+
+  it("buffers the watcher paths during a scan instead of queueing fileDirty behind it", async () => {
+    mockRepository({ scanState: "scanning" });
+    const { storeApi } = makeStoreApi();
+    const { fsCallback, handler } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+    expect(loreMarkDirty).not.toHaveBeenCalled();
+    expect(loreLoadRepository).not.toHaveBeenCalled();
+
+    mockRepository({ scanState: "scanned" });
+    handler({
+      type: "lore/repositoryScan/fulfilled",
+      meta: { arg: { repositoryPath: "/repo" } },
+    });
+
+    await vi.waitFor(() =>
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo",
+        paths: ["/repo/a.txt"],
+      })
+    );
+  });
+
+  it("buffers during a folder scan and flushes when the scan is rejected", async () => {
+    mockRepository({ scanState: "scanning-folder" });
+    const { storeApi } = makeStoreApi();
+    const { fsCallback, handler } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+    expect(loreMarkDirty).not.toHaveBeenCalled();
+
+    mockRepository({ scanState: "unscanned" });
+    handler({
+      type: "lore/repositoryScan/rejected",
+      meta: { arg: { repositoryPath: "/repo" } },
+    });
+
+    await vi.waitFor(() => expect(loreMarkDirty).toHaveBeenCalled());
+  });
+
+  it("keeps buffering when a scan settles but another scan is still running", async () => {
+    mockRepository({ scanState: "scanning" });
+    const { storeApi } = makeStoreApi();
+    const { fsCallback, handler } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+    handler({
+      type: "lore/repositoryScan/fulfilled",
+      meta: { arg: { repositoryPath: "/repo" } },
+    });
+    await Promise.resolve();
+
+    expect(loreMarkDirty).not.toHaveBeenCalled();
+  });
+
+  it("ignores a scan settlement from another repository while a scan buffer is pending", async () => {
+    mockRepository({ scanState: "scanning" });
+    const { storeApi } = makeStoreApi();
+    const { fsCallback, handler } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+    mockRepository({ scanState: "scanned" });
+    handler({
+      type: "lore/repositoryScan/rejected",
+      meta: { arg: { repositoryPath: "/other-repo" } },
+    });
+    await Promise.resolve();
+
+    expect(loreMarkDirty).not.toHaveBeenCalled();
+
+    handler({
+      type: "lore/repositoryScan/fulfilled",
+      meta: { arg: { repositoryPath: "/repo" } },
+    });
+    await vi.waitFor(() =>
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo",
+        paths: ["/repo/a.txt"],
+      })
+    );
+  });
+
+  it("ignores a delayed scan rejection from another repo during a post-op refresh", async () => {
+    const flags = { isCommitting: true };
+    const { storeApi } = makeStoreApi(flags);
+    const { fsCallback, handler } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+    expect(loreMarkDirty).not.toHaveBeenCalled();
+
+    flags.isCommitting = false;
+    handler({
+      type: "lore/repositoryScan/rejected",
+      meta: { arg: { repositoryPath: "/other-repo" } },
+    });
+    await Promise.resolve();
+    expect(loreMarkDirty).not.toHaveBeenCalled();
+
+    handler({
+      type: "lore/repositoryScan/rejected",
+      meta: { arg: { repositoryPath: "/repo" } },
+    });
+    await Promise.resolve();
+    expect(loreMarkDirty).not.toHaveBeenCalled();
+
+    handler({
+      type: "lore/loadRepository/fulfilled",
+      meta: { arg: { statusArgs: { staged: true, checkDirty: true } } },
+    });
+    await vi.waitFor(() =>
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo",
+        paths: ["/repo/a.txt"],
+      })
+    );
   });
 
   it("suppresses the watcher read during the active repository's own view-apply reconciliation", async () => {

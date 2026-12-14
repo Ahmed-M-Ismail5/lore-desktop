@@ -90,6 +90,15 @@ afterEach(() => {
 });
 
 describe("FilesTreeBinaryFileConnected", () => {
+  it("offers no Load preview button for a file over the force-load cap", () => {
+    renderConnected({ ...gatedFile, exceedsForceLoadLimit: true });
+
+    expect(
+      screen.getByText(i18n.t("filesTree.files.too-large-to-preview-forced"))
+    ).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("loads the full content and the panel stops offering the button", async () => {
     (window.api as { loadRepositoryFile: unknown }).loadRepositoryFile = vi.fn(
       () =>

@@ -80,11 +80,19 @@ export type FsFile = {
   uassetPreview?: UassetPreview | null;
   // Over TEXT_PREVIEW_MAX_BYTES: sent by size alone and shown like a binary.
   isTooLargeToPreview?: boolean;
+  // Over MAX_FORCE_LOAD_BYTES: even "Load preview" refuses it, so the UI shows
+  // a terminal message instead of the button.
+  exceedsForceLoadLimit?: boolean;
 };
 
 // Above this size a file preview is not read: the renderer would decode and
 // split every line, long past the point where highlighting stops.
 export const TEXT_PREVIEW_MAX_BYTES = 32 * 1024 * 1024;
+
+// Hard cap on the explicit "Load preview" read: the whole file is read into
+// memory and structured-cloned over IPC, which freezes the app well before V8's
+// buffer limit.
+export const MAX_FORCE_LOAD_BYTES = 64 * 1024 * 1024;
 
 // Main parses these into FsFile.uassetPreview instead of sending content; the
 // renderer shows that preview. Any other binary is served and shown by size alone.

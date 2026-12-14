@@ -147,7 +147,7 @@ export function initFsIPC(
           filePath,
           { allowMissing: true }
         );
-        return await readFileForRenderer(fullPath);
+        return await readFileForRenderer(fullPath, { forceLoad: true });
       }
       try {
         // Inside the try so an unreadable file (ELOOP/ENOTDIR/etc.) degrades to

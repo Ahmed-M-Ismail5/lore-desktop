@@ -111,12 +111,22 @@ const isOverAutoScanLimit = (repository: { fileCount?: number }): boolean =>
   repository.fileCount === undefined ||
   repository.fileCount > SCAN_AUTO_THRESHOLD;
 
-const areOpsInFlight = (state: RootState): boolean =>
+// A fileDirty write queues behind an in-flight scan, so a running scan buffers
+// watcher batches like any other multi-step operation.
+const isScanInFlight = (state: RootState): boolean => {
+  const scanState = lastLoadedRepositorySelector(state)?.scanState;
+  return scanState === "scanning" || scanState === "scanning-folder";
+};
+
+const areNonScanOpsInFlight = (state: RootState): boolean =>
   state.branches.isSwitchingBranch ||
   state.branches.isMergingBranch ||
   state.revisions.isCommitting ||
   state.revisions.isSyncing ||
   (lastLoadedRepositorySelector(state)?.reconcilingCount ?? 0) > 0;
+
+const areOpsInFlight = (state: RootState): boolean =>
+  areNonScanOpsInFlight(state) || isScanInFlight(state);
 
 const openFsRefreshOperation = (): string =>
   toOperationRef(openOperation("backgroundRefresh", "fsChange"));
@@ -133,6 +143,7 @@ export const repositoryFsMiddleware: Middleware =
       // An overflowed burst's folder, absolute; widened to the repository
       // when a second, different one arrives before the flush.
       overflowFolder?: string;
+      waitsForPostOpRefresh?: boolean;
     } | null = null;
 
     // False = the paths are not flagged; the caller must skip its checkDirty
@@ -202,9 +213,16 @@ export const repositoryFsMiddleware: Middleware =
       }
     };
 
-    const bufferOverflow = (repositoryPath: string, folder: string): void => {
+    const bufferOverflow = (
+      repositoryPath: string,
+      folder: string,
+      waitsForPostOpRefresh = false
+    ): void => {
       if (suppressedFsBatch?.repositoryPath !== repositoryPath) {
         suppressedFsBatch = { repositoryPath, paths: new Set() };
+      }
+      if (waitsForPostOpRefresh) {
+        suppressedFsBatch.waitsForPostOpRefresh = true;
       }
       const previous = suppressedFsBatch.overflowFolder;
       suppressedFsBatch.overflowFolder =
@@ -253,7 +271,11 @@ export const repositoryFsMiddleware: Middleware =
         return;
       }
       if (areOpsInFlight(postFlushState)) {
-        bufferOverflow(buffered.repositoryPath, buffered.overflowFolder);
+        bufferOverflow(
+          buffered.repositoryPath,
+          buffered.overflowFolder,
+          areNonScanOpsInFlight(postFlushState)
+        );
         return;
       }
       rescanOverflow(buffered.repositoryPath, buffered.overflowFolder);
@@ -519,7 +541,7 @@ export const repositoryFsMiddleware: Middleware =
       }
 
       if (areOpsInFlight(state)) {
-        bufferOverflow(repositoryPath, folder);
+        bufferOverflow(repositoryPath, folder, areNonScanOpsInFlight(state));
         return;
       }
 
@@ -564,14 +586,20 @@ export const repositoryFsMiddleware: Middleware =
         // the SDK's transitional state, and refreshRepositoryStatusMiddleware
         // issues the authoritative read on the terminal action. The buffered
         // paths flush after that read settles.
-        if (areOpsInFlight(state)) {
+        const bufferChanged = (waitsForPostOpRefresh: boolean) => {
           if (suppressedFsBatch?.repositoryPath !== repositoryPath) {
             suppressedFsBatch = { repositoryPath, paths: new Set() };
+          }
+          if (waitsForPostOpRefresh) {
+            suppressedFsBatch.waitsForPostOpRefresh = true;
           }
           for (const p of allChanged) suppressedFsBatch.paths.add(p);
           if (suppressedFsBatch.paths.size > MAX_PENDING_PATHS) {
             foldBufferedPathsIntoOverflow(repositoryPath);
           }
+        };
+        if (areNonScanOpsInFlight(state)) {
+          bufferChanged(true);
           return;
         }
 
@@ -619,6 +647,12 @@ export const repositoryFsMiddleware: Middleware =
           storeApi.dispatch(
             filesTreeListDirectories({ hashId, paths: listingPaths })
           );
+        }
+
+        // Only the lore write waits on a scan; the disk reads above don't.
+        if (isScanInFlight(storeApi.getState())) {
+          bufferChanged(false);
+          return;
         }
 
         // Mark only changed files dirty so the next status read can skip the
@@ -699,7 +733,14 @@ export const repositoryFsMiddleware: Middleware =
       ) {
         scanConflictDeferredOverflow();
       }
-      if (loreLoadRepository.fulfilled.match(action)) {
+      const scanSettled =
+        loreRepositoryScan.fulfilled.match(action) ||
+        loreRepositoryScan.rejected.match(action);
+      if (scanSettled && conflictDeferredOverflow) {
+        scanConflictDeferredOverflow();
+      }
+      // A settled scan also lifts the hold that kept these from running.
+      if (loreLoadRepository.fulfilled.match(action) || scanSettled) {
         const state = storeApi.getState();
         const loadedPath = lastLoadedRepositorySelector(state)?.repositoryPath;
         if (
@@ -739,6 +780,16 @@ export const repositoryFsMiddleware: Middleware =
       if (
         reconcileAppliedRepositoryView.fulfilled.match(action) ||
         reconcileAppliedRepositoryView.rejected.match(action)
+      ) {
+        void flushSuppressedBatch();
+        return result;
+      }
+
+      if (
+        scanSettled &&
+        !suppressedFsBatch.waitsForPostOpRefresh &&
+        (action as ReturnType<typeof loreRepositoryScan.fulfilled>).meta.arg
+          .repositoryPath === suppressedFsBatch.repositoryPath
       ) {
         void flushSuppressedBatch();
       }

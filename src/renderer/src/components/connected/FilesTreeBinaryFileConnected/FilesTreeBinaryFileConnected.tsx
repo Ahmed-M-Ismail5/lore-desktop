@@ -131,7 +131,7 @@ export const FilesTreeBinaryFileConnected = ({
       filePath={filePath}
       file={file}
       previewLoad={
-        file.isTooLargeToPreview
+        file.isTooLargeToPreview && !file.exceedsForceLoadLimit
           ? {
               phase,
               showSpinner,

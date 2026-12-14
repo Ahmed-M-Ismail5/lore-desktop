@@ -3,7 +3,11 @@
 
 // @vitest-environment jsdom
 
-import { confirmationDialog } from "@renderer/state/actions/confirmationDialog";
+import {
+  ConfirmationDialogResponse,
+  confirmationDialog,
+} from "@renderer/state/actions/confirmationDialog";
+import { endMergeFlow } from "@renderer/state/actions/mergeFlowGuard";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -78,6 +82,7 @@ const clickMerge = async () => {
 
 describe("BranchListItemCTAConnected merge check", () => {
   beforeEach(() => {
+    endMergeFlow();
     vi.clearAllMocks();
     switchState.isSwitchingBranch = false;
   });
@@ -96,22 +101,44 @@ describe("BranchListItemCTAConnected merge check", () => {
 
   it("aborts the diff when the checking dialog is closed", async () => {
     const abort = vi.fn();
-    dispatchMock.mockImplementation((action: { __kind?: string }) =>
-      action.__kind === "confirm"
-        ? Promise.resolve()
-        : { abort, unwrap: () => new Promise(() => {}) }
-    );
+    dispatchMock.mockImplementation((action: { __kind?: string }) => {
+      if (action.__kind !== "confirm") {
+        return { abort, unwrap: () => new Promise(() => {}) };
+      }
+      const closed = Promise.resolve({
+        response: ConfirmationDialogResponse.CANCEL,
+      });
+      return Object.assign(closed, { unwrap: () => closed });
+    });
 
     await clickMerge();
 
     expect(abort).toHaveBeenCalled();
   });
 
+  it("opens the dialog with Merge enabled while the diff is still running", async () => {
+    dispatchMock.mockImplementation((action: { __kind?: string }) =>
+      action.__kind === "confirm"
+        ? Object.assign(new Promise(() => {}), {
+            unwrap: () => new Promise(() => {}),
+          })
+        : { abort: vi.fn(), unwrap: () => new Promise(() => {}) }
+    );
+
+    await clickMerge();
+
+    expect(confirmationDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ isLoading: false })
+    );
+  });
+
   it("neither logs nor shows an error when the diff is cancelled", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     dispatchMock.mockImplementation((action: { __kind?: string }) =>
       action.__kind === "confirm"
-        ? new Promise(() => {})
+        ? Object.assign(new Promise(() => {}), {
+            unwrap: () => new Promise(() => {}),
+          })
         : {
             abort: vi.fn(),
             unwrap: () =>

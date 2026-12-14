@@ -97,6 +97,27 @@ interface RevisionsHistoryRequest {
   gapFill?: GapFillProgress;
 }
 
+// A remote page that streamed the oldest cached revision already spans the
+// local range, so a further remote walk would only re-read it. Matching by
+// hash, not number, keeps diverged lineages from counting as covered.
+function pageCoversCachedRange(
+  streamedHashes: Record<string, true>,
+  cached: Record<string, unknown>
+): boolean {
+  let oldestHash: string | undefined;
+  let oldestNumber: number | undefined;
+  for (const [hash, entry] of Object.entries(cached)) {
+    const number = (entry as { revisionNumber?: unknown } | undefined)
+      ?.revisionNumber;
+    if (typeof number !== "number") return false;
+    if (oldestNumber === undefined || number < oldestNumber) {
+      oldestNumber = number;
+      oldestHash = hash;
+    }
+  }
+  return oldestHash !== undefined && oldestHash in streamedHashes;
+}
+
 export const loreRevisionHistory = createAsyncThunk<
   { stoppedAtCache: boolean },
   RevisionsHistoryRequest,
@@ -161,6 +182,7 @@ export const loreRevisionHistory = createAsyncThunk<
   let streamedEntries = 0;
   let loadedEntries = 0;
   let lastHash: string | undefined;
+  const streamedHashes: Record<string, true> = Object.create(null);
   let stoppedAtCache = false;
   let completed = false;
 
@@ -233,6 +255,7 @@ export const loreRevisionHistory = createAsyncThunk<
                   streamedEntries++;
                   const hash = event.data.revision;
                   lastHash = hash;
+                  streamedHashes[hash] = true;
                   // The anchor of a paged read is already loaded, so it would
                   // overcount the toast by one.
                   if (hash !== fromRevision) {
@@ -309,7 +332,8 @@ export const loreRevisionHistory = createAsyncThunk<
     lastHash &&
     date === undefined &&
     surface !== "revisionsPage" &&
-    !request.fromRevisionIsCursor
+    !request.fromRevisionIsCursor &&
+    !(!globalArgs.local && pageCoversCachedRange(streamedHashes, knownHashes))
   ) {
     const gapFill = request.gapFill ?? {
       revisionsWalked: 0,

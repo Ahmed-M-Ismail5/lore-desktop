@@ -293,9 +293,11 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
           data-testid="preview-unsupported-icon"
         />
         <Text variant="headingSM">
-          {file.isTooLargeToPreview
-            ? t("filesTree.files.too-large-to-preview")
-            : t("filesTree.files.preview-not-supported")}
+          {file.exceedsForceLoadLimit
+            ? t("filesTree.files.too-large-to-preview-forced")
+            : file.isTooLargeToPreview
+              ? t("filesTree.files.too-large-to-preview")
+              : t("filesTree.files.preview-not-supported")}
         </Text>
         {details && (
           <Text variant="uiSM" color="secondary">

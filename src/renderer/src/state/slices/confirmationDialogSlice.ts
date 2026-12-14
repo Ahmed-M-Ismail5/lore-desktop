@@ -26,11 +26,21 @@ const confirmationDialogSlice = createSlice({
         ...action.payload,
       };
     },
+    // Updates an open dialog in place; keeps its onCancel/onConfirm.
+    patchConfirmationDialogState: (
+      state,
+      action: PayloadAction<Partial<IConfirmationDialogConnectedProps>>
+    ) => {
+      if (state.open) Object.assign(state, action.payload);
+    },
     resetConfirmationDialogState: () => initialState,
   },
 });
 
-export const { setConfirmationDialogState, resetConfirmationDialogState } =
-  confirmationDialogSlice.actions;
+export const {
+  setConfirmationDialogState,
+  patchConfirmationDialogState,
+  resetConfirmationDialogState,
+} = confirmationDialogSlice.actions;
 
 export default confirmationDialogSlice.reducer;

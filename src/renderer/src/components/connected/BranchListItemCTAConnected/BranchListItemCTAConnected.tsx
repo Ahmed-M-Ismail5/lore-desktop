@@ -28,6 +28,10 @@ import {
 import { loreBranchDiff } from "@renderer/state/actions/loreBranchDiff";
 import { loreBranchMerge } from "@renderer/state/actions/loreBranchMerge";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
+import {
+  endMergeFlow,
+  tryBeginMergeFlow,
+} from "@renderer/state/actions/mergeFlowGuard";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { lastLoadedRepositoryHasConflictsSelector } from "@renderer/state/selectors/lastLoadedRepositoryHasConflictsSelector";
 import { lastLoadedRepositorySelectedBranchSelector } from "@renderer/state/selectors/lastLoadedRepositorySelectedBranchSelector";
@@ -38,6 +42,7 @@ import {
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { setMergingBranch } from "@renderer/state/slices/branchesSlice";
+import { patchConfirmationDialogState } from "@renderer/state/slices/confirmationDialogSlice";
 import { selectRevisionsBranch } from "@renderer/state/slices/revisionsSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
@@ -53,6 +58,7 @@ import { Trans, useTranslation } from "react-i18next";
 import { push } from "redux-first-history";
 
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
+import type { ILoreBranchExtended } from "@renderer/components/BranchListItem";
 import type { CssProps } from "@renderer/theme/styles";
 import type React from "react";
 
@@ -150,6 +156,7 @@ export const BranchListItemCTAConnected = ({
         : "branches.cta.tooltip.archive"
   );
 
+  const branchRemoteRevision = (branch as ILoreBranchExtended).remoteRevision;
   const handleMerge = useCallback(
     async (e: React.MouseEvent<HTMLButtonElement>) => {
       e.currentTarget.blur();
@@ -169,50 +176,17 @@ export const BranchListItemCTAConnected = ({
         </Text>
       );
 
-      const dialogContent = (
-        <div>
-          {dialogPrimaryText}
-          <ProgressIndicator
-            label={t("branches.dialog.merge.checkingMergeability")}
-            variant="circular"
-          />
-        </div>
-      );
-
-      const checkingDialog = dispatch(
-        confirmationDialog({
-          title: t("branches.dialog.merge.title"),
-          content: dialogContent,
-          confirmButtonText: t("branches.dialog.button.merge"),
-          isLoading: true,
-        })
-      );
-
-      if (repositoryId && repositoryPath && currentBranch) {
-        try {
-          const diff = dispatch(
-            loreBranchDiff({
-              repositoryId,
-              repositoryPath,
-              source: branch.name,
-              target: currentBranch.name,
-            })
-          );
-          // Closing the checking dialog abandons the check. Its promise only
-          // settles on the user's answer to this dialog, not when the result
-          // replaces it.
-          void checkingDialog.then(() => diff.abort());
-          const diffResult = await diff.unwrap();
-
-          // Don't reopen if the user closed the dialog mid-check.
-          if (!confirmationDialogOpenRef.current) return;
-
-          if (diffResult) {
-            const newDialogContent = (
-              <div>
-                {dialogPrimaryText}
+      const renderResult = (
+        diffResult: { conflictsCount: number } | undefined
+      ) => {
+        const conflictsCount = diffResult?.conflictsCount ?? 0;
+        return {
+          content: (
+            <div>
+              {dialogPrimaryText}
+              {diffResult ? (
                 <div css={mergeDialogWarningTextStyle}>
-                  {diffResult.conflictsCount ? (
+                  {conflictsCount ? (
                     <>
                       <ArrowUpLeftArrowDownRightCollideIcon
                         color="warning"
@@ -223,7 +197,7 @@ export const BranchListItemCTAConnected = ({
                           i18nKey="branches.dialog.merge.warningText"
                           t={t}
                           values={{
-                            count: diffResult.conflictsCount,
+                            count: conflictsCount,
                             selectedBranch: branch.name,
                             currentBranch: currentBranch?.name,
                           }}
@@ -242,90 +216,152 @@ export const BranchListItemCTAConnected = ({
                     </>
                   )}
                 </div>
-              </div>
-            );
-            const dialogResult = await dispatch(
-              confirmationDialog({
-                title: t("branches.dialog.merge.title"),
-                content: newDialogContent,
-                confirmButtonText: diffResult.conflictsCount
-                  ? t("branches.dialog.button.mergeAndResolve")
-                  : t("branches.dialog.button.merge"),
-                confirmButtonVariant: diffResult.conflictsCount
-                  ? "critical"
-                  : "cta",
-                isLoading: false,
-              })
-            ).unwrap();
-
-            if (dialogResult.response === ConfirmationDialogResponse.CONFIRM) {
-              if (repositoryId && repositoryPath) {
-                try {
-                  dispatch(
-                    setMergingBranch({
-                      isMerging: true,
-                      expectedConflictsCount: diffResult.conflictsCount,
-                    })
-                  );
-                  if (diffResult.conflictsCount > 0) {
-                    dispatch(push(buildConflictsUrl(repositoryId)));
-                  } else {
-                    dispatch(
-                      push(
-                        buildFileBrowserUrl(
-                          repositoryId,
-                          currentBranch.name,
-                          ""
-                        )
-                      )
-                    );
-                  }
-
-                  await dispatch(
-                    loreBranchMerge({
-                      repositoryId,
-                      repositoryPath,
-                      branch: branch.name,
-                      showProgress: true,
-                      message: t("branches.cta.merge.defaultMessage", {
-                        branch: branch.name,
-                        currentBranch: currentBranch.name,
-                      }),
-                    })
-                  ).unwrap();
-                } catch (error) {
-                  console.error((error as Error).message ?? String(error));
-                }
-              }
-            }
-          }
-        } catch (error) {
-          if (isCancellation(error)) return;
-          console.error((error as Error).message ?? String(error));
-          // Don't reopen if the user closed the dialog mid-check.
-          if (!confirmationDialogOpenRef.current) return;
-          const newDialogContent = (
-            <div>
-              {dialogPrimaryText}
-              <div css={mergeDialogWarningTextStyle}>
-                <ExclamationTriangleIcon color="critical" size={16} />
-                <Text variant="paragraphMD" color="critical">
-                  {(error as Error).message ?? String(error)}
-                </Text>
-              </div>
+              ) : null}
             </div>
-          );
-          dispatch(
-            confirmationDialog({
-              title: t("branches.dialog.merge.title"),
-              content: newDialogContent,
-              confirmButtonText: t("branches.dialog.button.merge"),
-            })
+          ),
+          confirmButtonText: conflictsCount
+            ? t("branches.dialog.button.mergeAndResolve")
+            : t("branches.dialog.button.merge"),
+          confirmButtonVariant: conflictsCount
+            ? ("critical" as const)
+            : ("cta" as const),
+        };
+      };
+
+      if (!repositoryId || !repositoryPath || !currentBranch) return;
+      if (!tryBeginMergeFlow()) return;
+      try {
+        const diff = dispatch(
+          loreBranchDiff({
+            repositoryId,
+            repositoryPath,
+            source: branch.name,
+            target: currentBranch.name,
+            sourceTip: branch.latest
+              ? `${branch.latest}|${branchRemoteRevision ?? ""}`
+              : undefined,
+            targetTip: currentBranch.latest,
+          })
+        );
+        const diffOutcome = diff.unwrap().then(
+          (result) => ({ result }),
+          (error: unknown) => ({ error })
+        );
+
+        // Merge is enabled while the diff runs; confirming early waits for it
+        // below, because the conflict count routes the merge.
+        const dialog = dispatch(
+          confirmationDialog({
+            title: t("branches.dialog.merge.title"),
+            content: (
+              <div>
+                {dialogPrimaryText}
+                <ProgressIndicator
+                  label={t("branches.dialog.merge.checkingMergeability")}
+                  variant="circular"
+                />
+              </div>
+            ),
+            confirmButtonText: t("branches.dialog.button.merge"),
+            isLoading: false,
+          })
+        );
+
+        let dialogSettled = false;
+        void dialog.then(() => {
+          dialogSettled = true;
+        });
+        // The update keeps the dialog's own onCancel/onConfirm, which resolve it.
+        void diffOutcome.then((outcome) => {
+          if (dialogSettled || !confirmationDialogOpenRef.current) return;
+          if ("error" in outcome) {
+            if (isCancellation(outcome.error)) {
+              dispatch(patchConfirmationDialogState(renderResult(undefined)));
+              return;
+            }
+            dispatch(
+              patchConfirmationDialogState({
+                content: (
+                  <div>
+                    {dialogPrimaryText}
+                    <div css={mergeDialogWarningTextStyle}>
+                      <ExclamationTriangleIcon color="critical" size={16} />
+                      <Text variant="paragraphMD" color="critical">
+                        {(outcome.error as Error).message ??
+                          String(outcome.error)}
+                      </Text>
+                    </div>
+                  </div>
+                ),
+              })
+            );
+            return;
+          }
+          dispatch(patchConfirmationDialogState(renderResult(outcome.result)));
+        });
+
+        const dialogResult = await dialog.unwrap();
+        if (dialogResult.response !== ConfirmationDialogResponse.CONFIRM) {
+          // Abandons the check; the diff's worker is killed.
+          diff.abort();
+          return;
+        }
+
+        const outcome = await diffOutcome;
+        // A failed check lets the merge proceed; the merge itself surfaces any
+        // real problem.
+        if ("error" in outcome && !isCancellation(outcome.error)) {
+          console.error(
+            (outcome.error as Error).message ?? String(outcome.error)
           );
         }
+        const conflictsCount =
+          "result" in outcome ? (outcome.result?.conflictsCount ?? 0) : 0;
+
+        try {
+          dispatch(
+            setMergingBranch({
+              isMerging: true,
+              expectedConflictsCount: conflictsCount,
+            })
+          );
+          if (conflictsCount > 0) {
+            dispatch(push(buildConflictsUrl(repositoryId)));
+          } else {
+            dispatch(
+              push(buildFileBrowserUrl(repositoryId, currentBranch.name, ""))
+            );
+          }
+
+          await dispatch(
+            loreBranchMerge({
+              repositoryId,
+              repositoryPath,
+              branch: branch.name,
+              showProgress: true,
+              message: t("branches.cta.merge.defaultMessage", {
+                branch: branch.name,
+                currentBranch: currentBranch.name,
+              }),
+            })
+          ).unwrap();
+        } catch (error) {
+          console.error((error as Error).message ?? String(error));
+        }
+      } finally {
+        endMergeFlow();
       }
     },
-    [branch.name, currentBranch, dispatch, repositoryId, repositoryPath, t]
+    [
+      branch.name,
+      branch.latest,
+      branchRemoteRevision,
+      currentBranch,
+      dispatch,
+      repositoryId,
+      repositoryPath,
+      t,
+    ]
   );
 
   const mergeButtonTooltipLabelKey =

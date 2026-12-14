@@ -126,8 +126,8 @@ process.parentPort.on("message", (e) => {
       void inFlight[msg.commandId]?.return?.(undefined)?.catch(() => {});
     }
   } else if (msg.type === "shutdown") {
-    // Nothing in-flight to wind down; exit now rather than let the parent burn
-    // its full grace window waiting on an idle worker.
+    // A normal exit runs native teardown, unlike the parent's kill; also spares
+    // the parent its full grace window on an idle worker.
     process.exit(0);
   }
 });

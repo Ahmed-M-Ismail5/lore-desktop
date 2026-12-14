@@ -8,11 +8,11 @@ import {
   truncateSync,
   writeFileSync,
 } from "fs";
-import { readFile } from "fs/promises";
+import { open } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { TEXT_PREVIEW_MAX_BYTES } from "@shared/fs";
+import { MAX_FORCE_LOAD_BYTES, TEXT_PREVIEW_MAX_BYTES } from "@shared/fs";
 import {
   afterAll,
   beforeAll,
@@ -34,14 +34,41 @@ const preview = {
   thumbnail: null,
 };
 
+const { readCalls } = vi.hoisted(() => ({
+  readCalls: { count: 0, maxOffsetEnd: 0 },
+}));
+
 vi.mock("fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof FsPromisesModule>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
+  const wrappedOpen = vi.fn(async (...args: Parameters<typeof actual.open>) => {
+    const handle = await actual.open(...args);
+    const origRead = handle.read.bind(handle);
+    const origReadFile = handle.readFile.bind(handle);
+    handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+      readCalls.count += 1;
+      const res = await origRead(...readArgs);
+      const pos = typeof readArgs[3] === "number" ? readArgs[3] : 0;
+      readCalls.maxOffsetEnd = Math.max(
+        readCalls.maxOffsetEnd,
+        pos + res.bytesRead
+      );
+      return res;
+    }) as typeof handle.read;
+    handle.readFile = (async (
+      ...readFileArgs: Parameters<typeof handle.readFile>
+    ) => {
+      readCalls.count += 1;
+      return origReadFile(...readFileArgs);
+    }) as typeof handle.readFile;
+    return handle;
+  });
+  return { ...actual, open: wrappedOpen };
 });
 
 vi.mock("@shared/fs", async (importOriginal) => ({
   ...(await importOriginal<typeof SharedFsModule>()),
   TEXT_PREVIEW_MAX_BYTES: 64 * 1024,
+  MAX_FORCE_LOAD_BYTES: 128 * 1024,
 }));
 
 vi.mock("./uasset/uassetPreview", () => ({
@@ -263,7 +290,127 @@ describe("readFileForRenderer preview size limit", () => {
     );
   });
   beforeEach(() => {
-    vi.mocked(readFile).mockClear();
+    readCalls.count = 0;
+    readCalls.maxOffsetEnd = 0;
+    vi.mocked(open).mockClear();
+  });
+
+  describe("force-load cap", () => {
+    const overCap = MAX_FORCE_LOAD_BYTES + 1;
+    let overCapPath: string;
+
+    beforeAll(() => {
+      overCapPath = write("over-cap.log", Buffer.from(textLine));
+      truncateSync(overCapPath, overCap);
+    });
+
+    it("refuses a forced load over the cap with a structured reason, reading nothing", async () => {
+      const result = await readFileForRenderer(overCapPath, {
+        forceLoad: true,
+      });
+
+      expect(readCalls.count).toBe(0);
+      expect(result).toEqual({
+        content: new ArrayBuffer(0),
+        byteLength: overCap,
+        size: overCap,
+        isBinary: true,
+        isTooLargeToPreview: true,
+        exceedsForceLoadLimit: true,
+      });
+    });
+
+    it("enforces the force-load cap via bounded descriptor reads when a file grows after fstat", async () => {
+      const growingPath = write(
+        "growing.log",
+        Buffer.alloc(TEXT_PREVIEW_MAX_BYTES, textLine)
+      );
+      const actualOpen = (
+        await vi.importActual<typeof FsPromisesModule>("fs/promises")
+      ).open;
+      vi.mocked(open).mockImplementationOnce(async (...args) => {
+        const handle = await actualOpen(...args);
+        const origStat = handle.stat.bind(handle);
+        const origRead = handle.read.bind(handle);
+        let grew = false;
+        handle.stat = (async () => {
+          const s = await origStat();
+          if (!grew) {
+            grew = true;
+            writeFileSync(
+              growingPath,
+              Buffer.alloc(MAX_FORCE_LOAD_BYTES + 64 * 1024, textLine)
+            );
+          }
+          return s;
+        }) as typeof handle.stat;
+        handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+          readCalls.count += 1;
+          const res = await origRead(...readArgs);
+          const pos = typeof readArgs[3] === "number" ? readArgs[3] : 0;
+          readCalls.maxOffsetEnd = Math.max(
+            readCalls.maxOffsetEnd,
+            pos + res.bytesRead
+          );
+          return res;
+        }) as typeof handle.read;
+        return handle;
+      });
+
+      const result = await readFileForRenderer(growingPath, {
+        forceLoad: true,
+      });
+
+      expect(readCalls.maxOffsetEnd).toBeLessThanOrEqual(
+        MAX_FORCE_LOAD_BYTES + 1
+      );
+      expect(result.exceedsForceLoadLimit).toBe(true);
+      expect(result.isTooLargeToPreview).toBe(true);
+      expect(result.isBinary).toBe(true);
+      expect((result.content as ArrayBuffer).byteLength).toBe(0);
+    });
+
+    it("still reads in full a forced load between the preview limit and the cap", async () => {
+      const result = await readFileForRenderer(textOverLimit, {
+        forceLoad: true,
+      });
+
+      expect(result.isTooLargeToPreview).toBeUndefined();
+      expect(result.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
+      expect((result.content as Buffer).byteLength).toBe(
+        TEXT_PREVIEW_MAX_BYTES + 1
+      );
+    });
+
+    it("reads a forced load exactly at the cap", async () => {
+      const atCapPath = write(
+        "at-cap.log",
+        Buffer.alloc(MAX_FORCE_LOAD_BYTES, textLine)
+      );
+      const result = await readFileForRenderer(atCapPath, {
+        forceLoad: true,
+      });
+
+      expect(result.isTooLargeToPreview).toBeUndefined();
+      expect(result.exceedsForceLoadLimit).toBeUndefined();
+      expect(result.byteLength).toBe(MAX_FORCE_LOAD_BYTES);
+    });
+
+    it("flags a gated file over the cap so the UI can drop the Load button", async () => {
+      const result = await readFileForRenderer(overCapPath, {
+        previewLimit: true,
+      });
+
+      expect(result.exceedsForceLoadLimit).toBe(true);
+    });
+
+    it("does not flag a gated file under the cap", async () => {
+      const result = await readFileForRenderer(textOverLimit, {
+        previewLimit: true,
+      });
+
+      expect("exceedsForceLoadLimit" in result).toBe(false);
+    });
   });
 
   it("sends a text file over the limit by size alone, without its content", async () => {
@@ -271,7 +418,9 @@ describe("readFileForRenderer preview size limit", () => {
       previewLimit: true,
     });
 
-    expect(readFile).not.toHaveBeenCalled();
+    expect(readCalls.maxOffsetEnd).toBeLessThanOrEqual(
+      TEXT_PREVIEW_MAX_BYTES + 3
+    );
     expect(result).toEqual(tooLarge);
   });
 
@@ -283,7 +432,9 @@ describe("readFileForRenderer preview size limit", () => {
 
       const result = await readFileForRenderer(link, { previewLimit: true });
 
-      expect(readFile).not.toHaveBeenCalled();
+      expect(readCalls.maxOffsetEnd).toBeLessThanOrEqual(
+        TEXT_PREVIEW_MAX_BYTES + 3
+      );
       expect(result).toEqual(tooLarge);
     }
   );
@@ -320,7 +471,7 @@ describe("readFileForRenderer preview size limit", () => {
     expect(result.size).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
     expect(result.uassetPreview).toEqual(preview);
     expect("isTooLargeToPreview" in result).toBe(false);
-    expect(readFile).not.toHaveBeenCalled();
+    expect((result.content as ArrayBuffer).byteLength).toBe(0);
   });
 
   it("reports a binary over the limit as binary, not as too large", async () => {
@@ -332,7 +483,7 @@ describe("readFileForRenderer preview size limit", () => {
     expect(result.size).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
     expect(result.uassetPreview).toBeUndefined();
     expect("isTooLargeToPreview" in result).toBe(false);
-    expect(readFile).not.toHaveBeenCalled();
+    expect((result.content as ArrayBuffer).byteLength).toBe(0);
   });
 
   it("still reads a text file under the limit", async () => {

@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
 
-import { TEXT_PREVIEW_MAX_BYTES } from "@shared/fs";
+import { MAX_FORCE_LOAD_BYTES, TEXT_PREVIEW_MAX_BYTES } from "@shared/fs";
 import { ipcEvent } from "@shared/ipcEvents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -40,6 +40,10 @@ writeFileSync(
   path.join(repo, overLimitPath),
   Buffer.alloc(TEXT_PREVIEW_MAX_BYTES + 1, "a")
 );
+
+const overCapPath = "over-cap.bin";
+writeFileSync(path.join(repo, overCapPath), "head");
+truncateSync(path.join(repo, overCapPath), MAX_FORCE_LOAD_BYTES + 1);
 
 const handlers: Record<string, Handler> = {};
 const ipcMain = {
@@ -82,6 +86,19 @@ describe("LOAD_REPOSITORY_FILE force option", () => {
     expect(result.isTooLargeToPreview).toBeUndefined();
     expect(result.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
     expect(result.content.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
+  });
+
+  it("{ force: true } refuses a file over the force-load cap with a structured reason", async () => {
+    const result = (await call(overCapPath, { force: true })) as {
+      isTooLargeToPreview?: boolean;
+      exceedsForceLoadLimit?: boolean;
+      content: ArrayBuffer;
+      byteLength: number;
+    };
+    expect(result.exceedsForceLoadLimit).toBe(true);
+    expect(result.isTooLargeToPreview).toBe(true);
+    expect(result.byteLength).toBe(MAX_FORCE_LOAD_BYTES + 1);
+    expect(result.content.byteLength).toBe(0);
   });
 
   it("propagates a read error for a forced load instead of degrading to empty content", async () => {

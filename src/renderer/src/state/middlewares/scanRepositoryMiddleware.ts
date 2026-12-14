@@ -10,6 +10,7 @@ import {
   scansStartedCount,
   trackRunningScan,
 } from "@renderer/utils/runningScans";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 
 import { loreLoadRepository } from "../actions/loreLoadRepository";
@@ -137,9 +138,9 @@ export const scanRepositoryMiddleware: Middleware = (
     // Counting and large-repo classification below must still run — they never
     // touch statusFiles (loreRepositoryCount reads counts only), so a first
     // open with conflicts still gets counted and marked large as before.
-    const hasConflict = repository.statusFiles.some(
-      (file) => file.flagConflict
-    );
+    const hasConflict = getStatusFilesSummary(
+      repository.statusFiles
+    ).hasConflict;
 
     // Fresh open passes no statusArgs; refresh reloads pass { staged, checkDirty }.
     const isFreshOpen = !fulfilled.meta.arg.statusArgs;

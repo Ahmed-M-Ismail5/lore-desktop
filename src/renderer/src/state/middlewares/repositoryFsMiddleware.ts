@@ -7,6 +7,7 @@ import { commonFolder } from "@renderer/utils/commonFolder";
 import i18nInstance from "@renderer/utils/i18n";
 import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
 import { startAfterRunningScans } from "@renderer/utils/runningScans";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import { toRepositoryRelativePathOrNull } from "@renderer/utils/toRepositoryRelativePaths";
 import { safeDecode } from "@renderer/utils/urlHelpers";
 import { ConflictResolutionSide } from "@shared/conflicts";
@@ -389,9 +390,9 @@ export const repositoryFsMiddleware: Middleware =
         }
       }
       if (!hasIgnoreEdit) return;
-      const hasConflict = repository.statusFiles.some(
-        (file) => file.flagConflict
-      );
+      const hasConflict = getStatusFilesSummary(
+        repository.statusFiles
+      ).hasConflict;
       if (!hasConflict && repository.lastScannedAt !== undefined) {
         dispatchGatedScan({
           reason: "ignore-change",
@@ -413,7 +414,7 @@ export const repositoryFsMiddleware: Middleware =
       folder: string
     ): void => {
       const { repositoryPath } = repository;
-      if (repository.statusFiles.some((file) => file.flagConflict)) {
+      if (getStatusFilesSummary(repository.statusFiles).hasConflict) {
         conflictDeferredOverflow =
           conflictDeferredOverflow?.repositoryPath === repositoryPath
             ? {
@@ -464,7 +465,7 @@ export const repositoryFsMiddleware: Middleware =
         !repository ||
         repository.repositoryPath !== deferred.repositoryPath ||
         areOpsInFlight(state) ||
-        repository.statusFiles.some((file) => file.flagConflict)
+        getStatusFilesSummary(repository.statusFiles).hasConflict
       ) {
         return;
       }
@@ -671,9 +672,11 @@ export const repositoryFsMiddleware: Middleware =
           const reconciled = Promise.resolve(statusReload).then(() => {
             const freshState = storeApi.getState();
             const freshRepository = lastLoadedRepositorySelector(freshState);
-            const statusFile = freshRepository?.statusFiles.find(
-              (f) => f.path === selectedUnslashed
-            );
+            const statusFile =
+              freshRepository &&
+              getStatusFilesSummary(freshRepository.statusFiles).byPath[
+                selectedUnslashed
+              ];
             const alreadyReconciled =
               conflictResolutionSelector(
                 freshState,

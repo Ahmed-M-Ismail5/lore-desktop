@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { filesTreeAddToIgnore } from "../../actions/filesTreeAddToIgnore";
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
 import { loreRepositoryScan } from "../../actions/loreRepositoryScan";
+import { repositoryRouteExited } from "../../actions/repositoryRouteExited";
 import {
   lastLoadedRepositoryIgnoredPathsSelector,
   lastLoadedRepositoryOutOfViewPathsSelector,
@@ -239,5 +240,85 @@ describe("watcherExcludeMiddleware", () => {
     watcherExcludeMiddleware(storeApi)(next)(loadAction({ path: "/repo" }));
 
     expect(callOrder).toEqual(["next", "selector"]);
+  });
+
+  it("does not re-send an unchanged exclude set on later reads", () => {
+    vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
+      "dist",
+    ]);
+    const { storeApi } = makeStoreApi();
+    const next = vi.fn((a) => a);
+    const run = watcherExcludeMiddleware(storeApi)(next);
+
+    run(loadAction({ path: "/repo" }));
+    run(loadAction({ path: "/repo" }));
+    vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
+      "dist",
+    ]);
+    run(loadAction({ path: "/repo" }));
+
+    expect(mockSetExcludedPaths).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-sends once the exclude set changes", () => {
+    const { storeApi } = makeStoreApi();
+    const next = vi.fn((a) => a);
+    const run = watcherExcludeMiddleware(storeApi)(next);
+
+    run(loadAction({ path: "/repo" }));
+    vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
+      "build",
+    ]);
+    run(loadAction({ path: "/repo" }));
+
+    expect(mockSetExcludedPaths).toHaveBeenCalledTimes(2);
+    expect(mockSetExcludedPaths).toHaveBeenLastCalledWith(["build"]);
+  });
+
+  it("sends identical excludes again for a different repository", () => {
+    vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
+      "dist",
+    ]);
+    const { storeApi } = makeStoreApi();
+    const run = watcherExcludeMiddleware(storeApi)(vi.fn((a) => a));
+
+    run(loadAction({ path: "/repo" }));
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+      id: "repo-2",
+      repositoryPath: "/other",
+    } as SliceRepository);
+    run(loadAction({ path: "/other" }));
+
+    expect(mockSetExcludedPaths).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-sends identical excludes after the route is exited and reopened", () => {
+    vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
+      "dist",
+    ]);
+    const { storeApi } = makeStoreApi();
+    const run = watcherExcludeMiddleware(storeApi)(vi.fn((a) => a));
+
+    run(loadAction({ path: "/repo" }));
+    run(repositoryRouteExited());
+    run(loadAction({ path: "/repo" }));
+
+    expect(mockSetExcludedPaths).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries an identical set after a failed send", async () => {
+    vi.mocked(lastLoadedRepositoryIgnoredPathsSelector).mockReturnValue([
+      "dist",
+    ]);
+    mockSetExcludedPaths.mockRejectedValueOnce(new Error("no handler"));
+    const { storeApi } = makeStoreApi();
+    const run = watcherExcludeMiddleware(storeApi)(vi.fn((a) => a));
+
+    run(loadAction({ path: "/repo" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    run(loadAction({ path: "/repo" }));
+
+    expect(mockSetExcludedPaths).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { createSelector } from "@reduxjs/toolkit";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 
-import { lastLoadedRepositorySelector } from "./lastLoadedRepositorySelector";
+import { lastLoadedRepositoryStatusFilesSelector } from "./lastLoadedRepositorySelector";
 
 export const lastLoadedRepositoryHasConflictsSelector = createSelector(
-  [lastLoadedRepositorySelector],
-  (repository) => {
-    if (!repository) return false;
-    return repository.statusFiles.some((file) => file.flagConflict);
+  [lastLoadedRepositoryStatusFilesSelector],
+  (statusFiles) => {
+    if (!statusFiles) return false;
+    return getStatusFilesSummary(statusFiles).hasConflict;
   }
 );

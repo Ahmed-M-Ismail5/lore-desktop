@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 
 import { loreBranchInfoLookup } from "../actions/loreBranchInfoLookup";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
@@ -34,9 +35,9 @@ export const conflictBranchTrackingMiddleware: Middleware = (
       const repository = action.payload as SliceRepository;
       const repositoryId = repository.id;
 
-      const hasConflicts = repository.statusFiles.some(
-        (file) => file.flagConflict
-      );
+      const hasConflicts = getStatusFilesSummary(
+        repository.statusFiles
+      ).hasConflict;
 
       if (!hasConflicts) {
         return;
@@ -115,7 +116,7 @@ export const conflictBranchTrackingMiddleware: Middleware = (
               const stillMerging =
                 loaded?.id === repositoryId &&
                 loaded.statusRevision.revisionMergedParentBranch === branchId &&
-                loaded.statusFiles.some((file) => file.flagConflict);
+                getStatusFilesSummary(loaded.statusFiles).hasConflict;
               if (
                 stillMerging &&
                 result.payload &&

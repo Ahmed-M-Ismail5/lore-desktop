@@ -149,6 +149,73 @@ function mergeTrackedChildren(
   return trackedEntries?.length ? sortAndDedupeNodes(result) : result;
 }
 
+const plainEqual = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    a === null ||
+    b === null ||
+    Array.isArray(a) !== Array.isArray(b)
+  ) {
+    return false;
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  if (aKeys.length !== Object.keys(bRecord).length) return false;
+  return aKeys.every(
+    (key) => key in bRecord && plainEqual(aRecord[key], bRecord[key])
+  );
+};
+
+const sameNodeFields = (a: FsNode, b: FsNode): boolean => {
+  const aRecord = a as unknown as Record<string, unknown>;
+  const bRecord = b as unknown as Record<string, unknown>;
+  let aCount = 0;
+  for (const key in aRecord) {
+    if (key === "children") continue;
+    aCount += 1;
+    if (!(key in bRecord) || !plainEqual(aRecord[key], bRecord[key]))
+      return false;
+  }
+  let bCount = 0;
+  for (const key in bRecord) if (key !== "children") bCount += 1;
+  return aCount === bCount;
+};
+
+// A status read hands every node fresh objects even when only a few changed.
+// Reusing the previous node (and child array) where content is equal keeps
+// untouched folders referentially stable, so memoised rows skip rendering.
+export const reuseUnchangedNodes = (
+  previous: readonly FsNode[] | undefined,
+  next: FsNode[]
+): FsNode[] => {
+  if (!previous?.length) return next;
+  const previousByPath: Record<string, FsNode> = Object.create(null);
+  for (const node of previous) previousByPath[node.relativePath] = node;
+
+  const reconciled = next.map((node) => {
+    const old = previousByPath[node.relativePath];
+    if (!old) return node;
+    const children = node.children
+      ? reuseUnchangedNodes(old.children, node.children)
+      : node.children;
+    if (sameNodeFields(old, node) && old.children === children) return old;
+    return children === node.children ? node : { ...node, children };
+  });
+  return reconciled.length === previous.length &&
+    reconciled.every((node, i) => node === previous[i])
+    ? (previous as FsNode[])
+    : reconciled;
+};
+
+let previousTrees: {
+  repositoryPath: string;
+  all: FsNode[];
+  modified: FsNode[];
+} | null = null;
+
 // Pluck inputs (not the full repo object) so this selector doesn't recompute
 // on scanState / scanScopePath flips — recomputing on large statusFiles lists
 // blocks the renderer for seconds and delays the "Scanning…" paint.
@@ -546,10 +613,20 @@ export const lastLoadedRepositoryFileTreeSelector = createSelector(
       []
     );
 
-    return sortAndDedupeNodes([
-      ...rootMerged,
-      ...missingConflictFiles,
-      ...missingOutOfViewFolders,
-    ]);
+    const variant = forceOnlyModified ? "modified" : "all";
+    if (previousTrees?.repositoryPath !== repositoryPath) {
+      previousTrees = { repositoryPath, all: [], modified: [] };
+    }
+    const trees = previousTrees;
+    const tree = reuseUnchangedNodes(
+      trees[variant],
+      sortAndDedupeNodes([
+        ...rootMerged,
+        ...missingConflictFiles,
+        ...missingOutOfViewFolders,
+      ])
+    );
+    trees[variant] = tree;
+    return tree;
   }
 );

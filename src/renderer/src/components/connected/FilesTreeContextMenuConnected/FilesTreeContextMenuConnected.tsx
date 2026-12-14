@@ -50,6 +50,7 @@ import {
 } from "@renderer/theme/styles";
 import { createIsPathExcluded } from "@renderer/utils/createIsPathExcluded";
 import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
+import { getChangedPathSets } from "@renderer/utils/statusFilesSummary";
 import {
   toRepositoryFullPath,
   toRepositoryRelativePathOrNull,
@@ -64,6 +65,8 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { generatePath } from "react-router-dom";
 import { push } from "redux-first-history";
+
+import type { LoreRepositoryStatusFileEventData } from "@lore-vcs/sdk/types/events";
 
 const contextMenuWrapperStyle: CssProps = {
   position: "fixed",
@@ -97,6 +100,8 @@ const showInFolderLabelKey = (platform: string) =>
   platform === "win32" || platform === "darwin"
     ? `filesTree.contextMenu.showInFolder.${platform}`
     : "filesTree.contextMenu.showInFolder.other";
+
+const STABLE_EMPTY_STATUS_FILES: LoreRepositoryStatusFileEventData[] = [];
 
 export const contextMenuAttributeName = "data-context-menu-target";
 // FsNodeType of the right-clicked entry, read off `target` to gate
@@ -134,32 +139,6 @@ export const FilesTreeContextMenuConnected = () => {
   const statusFileIndexes = useAppSelector(
     selectLastLoadedRepositoryStatusFileIndexes
   );
-
-  const { conflictPaths, changedPaths } = useMemo(() => {
-    const conflict = new Set<string>();
-    const changed = new Set<string>();
-
-    for (const file of statusFiles ?? []) {
-      changed.add(file.path);
-      if (file.flagConflict) {
-        conflict.add(file.path);
-      }
-
-      // Propagate to ancestors so folder-level Revert is enabled when any
-      // descendant qualifies. Staged deliberately does not — see isStaged below.
-      const parts = file.path.split("/");
-      for (let i = 1; i < parts.length; i++) {
-        const dir = parts.slice(0, i).join("/");
-        changed.add(dir);
-        if (file.flagConflict) conflict.add(dir);
-      }
-    }
-
-    return {
-      conflictPaths: conflict,
-      changedPaths: changed,
-    };
-  }, [statusFiles]);
 
   // fileStage/fileUnstage on a directory only act on descendants already flagged
   // dirty; an explicit file path is always diffed against the filesystem.
@@ -444,8 +423,12 @@ export const FilesTreeContextMenuConnected = () => {
         const relativePath = repositoryPath
           ? (toRepositoryRelativePathOrNull(repositoryPath, fullPath) ?? "")
           : "";
-        const isConflict = conflictPaths.has(relativePath);
-        const hasChanges = changedPaths.has(relativePath);
+        // Built here, not at render: the render prop only runs while the menu
+        // is open, and the sets are cached per statusFiles array.
+        const { conflict: conflictPaths, changed: changedPaths } =
+          getChangedPathSets(statusFiles ?? STABLE_EMPTY_STATUS_FILES);
+        const isConflict = Boolean(conflictPaths[relativePath]);
+        const hasChanges = Boolean(changedPaths[relativePath]);
         // Folder-only gate (file/symlink/missing fall through to false).
         const nodeType = target.getAttribute(contextMenuNodeTypeAttributeName);
         const isDirectory = nodeType === "directory";

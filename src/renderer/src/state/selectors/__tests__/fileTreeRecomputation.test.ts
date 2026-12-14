@@ -167,4 +167,99 @@ describe("file tree recomputation", () => {
     ).toBe(true);
     expect(tree.length).toBeGreaterThan(0);
   });
+
+  it("keeps untouched node references when one file's status changes", () => {
+    let repositories = readStatus(repositoriesInitialState, paths);
+    const before = lastLoadedRepositoryFileTreeSelector(
+      buildState(repositories)
+    );
+
+    repositories = readStatus(repositories, paths.slice(1));
+    const after = lastLoadedRepositoryFileTreeSelector(
+      buildState(repositories)
+    );
+
+    const node = (tree: typeof before, path: string) =>
+      tree.find((n) => n.relativePath === path);
+    expect(node(after, paths[5])).toBe(node(before, paths[5]));
+    expect(node(after, paths[0])).not.toBe(node(before, paths[0]));
+  });
+
+  describe("invalidation", () => {
+    const readWith = (
+      repositories: ReturnType<typeof repositoriesReducer>,
+      edit: (file: SliceRepository["statusFiles"][number]) => void,
+      target: string,
+      ignoredPaths = ["node_modules", "out"]
+    ) => {
+      const payload = makePayload(paths);
+      payload.ignoredPaths = ignoredPaths;
+      for (const file of payload.statusFiles) {
+        if (file.path === target) edit(file);
+      }
+      return repositoriesReducer(
+        repositories,
+        loreLoadRepository.fulfilled(payload, "req", { path: REPO_PATH })
+      );
+    };
+    const node = (
+      tree: ReturnType<typeof lastLoadedRepositoryFileTreeSelector>,
+      path: string
+    ) => tree.find((n) => n.relativePath === path);
+
+    it("updates a node whose status flips while others keep their reference", () => {
+      const initial = readStatus(repositoriesInitialState, paths);
+      const before = lastLoadedRepositoryFileTreeSelector(buildState(initial));
+
+      const next = readWith(
+        initial,
+        (f) => {
+          f.flagStaged = 1;
+        },
+        paths[3]
+      );
+      const after = lastLoadedRepositoryFileTreeSelector(buildState(next));
+
+      expect(node(before, paths[3])?.isStaged).toBeFalsy();
+      expect(node(after, paths[3])?.isStaged).toBe(true);
+      expect(node(after, paths[3])).not.toBe(node(before, paths[3]));
+      expect(node(after, paths[7])).toBe(node(before, paths[7]));
+    });
+
+    it("marks a node conflicted when a conflict appears and clears it after", () => {
+      const initial = readStatus(repositoriesInitialState, paths);
+      const clean = lastLoadedRepositoryFileTreeSelector(buildState(initial));
+
+      const conflicted = readWith(
+        initial,
+        (f) => {
+          f.flagConflict = 1;
+          f.flagConflictUnresolved = 1;
+        },
+        paths[3]
+      );
+      const during = lastLoadedRepositoryFileTreeSelector(
+        buildState(conflicted)
+      );
+      expect(node(during, paths[3])?.isConflict).toBeTruthy();
+      expect(node(during, paths[7])).toBe(node(clean, paths[7]));
+
+      const cleared = readWith(conflicted, () => undefined, paths[3]);
+      const after = lastLoadedRepositoryFileTreeSelector(buildState(cleared));
+      expect(node(after, paths[3])?.isConflict).toBeFalsy();
+      expect(node(after, paths[7])).toBe(node(clean, paths[7]));
+    });
+
+    it("updates a node when an exclusion covers it while others keep their reference", () => {
+      const initial = readStatus(repositoriesInitialState, paths);
+      const before = lastLoadedRepositoryFileTreeSelector(buildState(initial));
+
+      const next = readWith(initial, () => undefined, paths[3], [paths[3]]);
+      const after = lastLoadedRepositoryFileTreeSelector(buildState(next));
+
+      expect(node(before, paths[3])?.isIgnored).toBeFalsy();
+      expect(node(after, paths[3])?.isIgnored).toBe(true);
+      expect(node(after, paths[7])).toBe(node(before, paths[7]));
+    });
+  });
 });

@@ -29,11 +29,14 @@ import {
 import { spacing } from "@renderer/theme/spacing";
 import { criticalDialogTextStyle } from "@renderer/theme/styles";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { useStore } from "react-redux";
 import { push } from "redux-first-history";
 
+import type { RootState } from "@renderer/state/store";
 import type { CssProps } from "@renderer/theme/styles";
 
 const menuStyle: CssProps = {
@@ -61,6 +64,10 @@ export const SubmitFlowHeaderMenuConnected = () => {
     lastLoadedRepositoryRepositoryPathSelector
   );
   const statusFiles = useAppSelector(lastLoadedRepositoryStatusFilesSelector);
+  const summary = useMemo(
+    () => (statusFiles ? getStatusFilesSummary(statusFiles) : null),
+    [statusFiles]
+  );
   const branchName = useAppSelector(lastLoadedRepositoryBranchNameSelector);
   const optimisticStaging = useAppSelector(
     (state) =>
@@ -71,35 +78,51 @@ export const SubmitFlowHeaderMenuConnected = () => {
   // SDK already has staged, so it is locked until the commit settles.
   const isCommitting = useAppSelector((state) => state.revisions.isCommitting);
 
-  const { allFiles, stagedFiles } = useMemo(() => {
-    const trackedFiles =
-      statusFiles?.filter((file) => !file.flagConflict) ?? [];
-    const basePath = repositoryPath ?? "";
-
-    const allFilesArray: string[] = [];
-    const stagedFilesArray: string[] = [];
-
-    for (const file of trackedFiles) {
-      // Convert relative path to full path by prepending repository path
-      const fullPath = `${basePath}/${file.path}`;
-      allFilesArray.push(fullPath);
-
-      const optimisticValue = optimisticStaging[file.path];
-      const isStaged =
-        optimisticValue !== undefined ? optimisticValue : file.flagStaged;
-
-      if (isStaged) {
-        stagedFilesArray.push(fullPath);
+  const allCount = summary?.nonConflictCount ?? 0;
+  // Overrides are few, so correct the cached count instead of rescanning.
+  const stagedCount = useMemo(() => {
+    if (!summary) return 0;
+    let count = summary.stagedNonConflictCount;
+    for (const path in optimisticStaging) {
+      const first = summary.byPath[path];
+      if (!first) continue;
+      const entries = summary.duplicatesByPath[path]
+        ? [first, ...summary.duplicatesByPath[path]]
+        : [first];
+      for (const file of entries) {
+        if (file.flagConflict) continue;
+        const wasStaged = Boolean(file.flagStaged);
+        if (optimisticStaging[path] && !wasStaged) count += 1;
+        else if (!optimisticStaging[path] && wasStaged) count -= 1;
       }
     }
+    return count;
+  }, [summary, optimisticStaging]);
 
-    return {
-      allFiles: allFilesArray,
-      stagedFiles: stagedFilesArray,
-    };
-  }, [statusFiles, repositoryPath, optimisticStaging]);
+  // Built on click: the lists are only used by the actions, and building them
+  // on every status read costs a pass over all changed files.
+  const store = useStore<RootState>();
+  const getFiles = useCallback(() => {
+    const state = store.getState();
+    const files = lastLoadedRepositoryStatusFilesSelector(state);
+    const staging =
+      state.submitFlow.optimisticStaging[repositoryId ?? ""] ??
+      STABLE_EMPTY_OBJECT;
+    const allFiles: string[] = [];
+    const stagedFiles: string[] = [];
+    for (const file of files ?? []) {
+      if (file.flagConflict) continue;
+      const fullPath = `${repositoryPath ?? ""}/${file.path}`;
+      allFiles.push(fullPath);
+      const optimisticValue = staging[file.path];
+      if (optimisticValue !== undefined ? optimisticValue : file.flagStaged) {
+        stagedFiles.push(fullPath);
+      }
+    }
+    return { allFiles, stagedFiles };
+  }, [store, repositoryId, repositoryPath]);
 
-  const previousAllFilesLength = useRef<number>(allFiles.length);
+  const previousAllFilesLength = useRef<number>(allCount);
 
   useEffect(() => {
     // Navigate to file browser only when all files are reverted (count transitions from >0 to 0)
@@ -108,12 +131,12 @@ export const SubmitFlowHeaderMenuConnected = () => {
       repositoryId &&
       branchName &&
       previousAllFilesLength.current > 0 &&
-      allFiles.length === 0
+      allCount === 0
     ) {
       dispatch(push(buildFileBrowserUrl(repositoryId, branchName, "")));
     }
-    previousAllFilesLength.current = allFiles.length;
-  }, [allFiles.length, dispatch, repositoryId, branchName]);
+    previousAllFilesLength.current = allCount;
+  }, [allCount, dispatch, repositoryId, branchName]);
 
   const handleMenuAction = useCallback(
     async (key: string | number) => {
@@ -121,6 +144,7 @@ export const SubmitFlowHeaderMenuConnected = () => {
         return;
       }
 
+      const { allFiles, stagedFiles } = getFiles();
       if (key === "unstage-all") {
         if (stagedFiles.length === 0) return;
 
@@ -173,7 +197,7 @@ export const SubmitFlowHeaderMenuConnected = () => {
         }
       }
     },
-    [dispatch, repositoryId, repositoryPath, allFiles, stagedFiles, t]
+    [dispatch, repositoryId, repositoryPath, getFiles, t]
   );
 
   return (
@@ -193,7 +217,7 @@ export const SubmitFlowHeaderMenuConnected = () => {
         <MenuSection>
           <MenuItem
             id="revert-all"
-            disabled={!allFiles.length}
+            disabled={!allCount}
             icon={<ArrowTurnUpLeftIcon css={iconStyle} />}
             css={menuItemStyle}
           >
@@ -201,7 +225,7 @@ export const SubmitFlowHeaderMenuConnected = () => {
           </MenuItem>
           <MenuItem
             id="unstage-all"
-            disabled={!stagedFiles.length || isCommitting}
+            disabled={stagedCount <= 0 || isCommitting}
             icon={<FileMinusIcon css={iconStyle} />}
             css={menuItemStyle}
           >

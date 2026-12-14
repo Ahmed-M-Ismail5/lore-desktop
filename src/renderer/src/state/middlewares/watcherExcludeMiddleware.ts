@@ -6,13 +6,18 @@ import { isAnyOf, type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import { filesTreeAddToIgnore } from "../actions/filesTreeAddToIgnore";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRepositoryScan } from "../actions/loreRepositoryScan";
+import { repositoryRouteExited } from "../actions/repositoryRouteExited";
 import { isLoadOfOpenRepository } from "../selectors/isLoadOfOpenRepository";
 import {
   lastLoadedRepositoryIgnoredPathsSelector,
   lastLoadedRepositoryOutOfViewPathsSelector,
+  lastLoadedRepositorySelector,
 } from "../selectors/lastLoadedRepositorySelector";
 
 import type { AppDispatch, RootState } from "../store";
+
+const isSameList = (a: readonly string[], b: readonly string[]): boolean =>
+  a === b || (a.length === b.length && a.every((path, i) => path === b[i]));
 
 // One-way bridge: pushes the loaded repo's SDK-reported ignore and
 // view-excluded paths into the main-process watcher's exclude set. Fires on
@@ -22,9 +27,20 @@ import type { AppDispatch, RootState } from "../store";
 export const watcherExcludeMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
+  // Main keeps the last set it was sent, so an unchanged one is not re-sent.
+  let lastSent: {
+    repositoryPath: string | undefined;
+    ignoredPaths: readonly string[];
+    outOfViewPaths: readonly string[];
+  } | null = null;
+
   return (next) => (unknownAction) => {
     const action = unknownAction as { type: string; payload: unknown };
     const result = next(action);
+
+    // Leaving the repo tears the main-process watcher down; a reopen starts
+    // with an empty exclude set that must be re-sent.
+    if (repositoryRouteExited.match(action)) lastSent = null;
 
     if (
       isAnyOf(
@@ -48,10 +64,26 @@ export const watcherExcludeMiddleware: Middleware = (
       const state = storeApi.getState();
       const ignoredPaths = lastLoadedRepositoryIgnoredPathsSelector(state);
       const outOfViewPaths = lastLoadedRepositoryOutOfViewPathsSelector(state);
-      void window.api.setRepositoryExcludedPaths([
-        ...ignoredPaths,
-        ...outOfViewPaths,
-      ]);
+      const repositoryPath =
+        lastLoadedRepositorySelector(state)?.repositoryPath;
+      if (
+        lastSent &&
+        lastSent.repositoryPath === repositoryPath &&
+        isSameList(lastSent.ignoredPaths, ignoredPaths) &&
+        isSameList(lastSent.outOfViewPaths, outOfViewPaths)
+      ) {
+        return result;
+      }
+      lastSent = { repositoryPath, ignoredPaths, outOfViewPaths };
+      const sent = lastSent;
+      void Promise.resolve(
+        window.api.setRepositoryExcludedPaths([
+          ...ignoredPaths,
+          ...outOfViewPaths,
+        ])
+      ).catch(() => {
+        if (lastSent === sent) lastSent = null;
+      });
     }
 
     return result;

@@ -4,6 +4,7 @@
 import { Link } from "@epicgames/eds-react";
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import i18nInstance from "@renderer/utils/i18n";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import {
   buildConflictsUrl,
   matchRepositoryPath,
@@ -91,9 +92,9 @@ export const conflictAlertMiddleware: Middleware = (
       const repository = action.payload as SliceRepository;
       const repositoryId = repository.id;
 
-      const conflictFiles = repository.statusFiles.filter(
-        (file) => file.flagConflict
-      );
+      const conflictFiles = getStatusFilesSummary(
+        repository.statusFiles
+      ).conflictFiles;
       const currentCount = conflictFiles.length;
       const previousCount = previousConflictCounts[repositoryId] ?? 0;
       const alertId = `sync-conflicts-${repositoryId}`;

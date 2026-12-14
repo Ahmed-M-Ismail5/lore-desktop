@@ -3,6 +3,7 @@
 
 import { createSlice } from "@reduxjs/toolkit";
 import { createIsInScope } from "@renderer/utils/createIsInScope";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import { toRepositoryRelativePath } from "@renderer/utils/toRepositoryRelativePaths";
 import { ConflictResolutionSide } from "@shared/conflicts";
 
@@ -510,11 +511,9 @@ const submitFlowSlice = createSlice({
           editedContents ||
           resultFileSizes
         ) {
-          const conflictFilePaths = new Set(
+          const conflictFilePaths = getStatusFilesSummary(
             action.payload.statusFiles
-              .filter((file) => file.flagConflict)
-              .map((file) => file.path)
-          );
+          ).conflictPaths;
 
           // A path-scoped read only reports the paths it was asked about, so an
           // absent entry means "not covered", not "no longer in conflict".
@@ -536,7 +535,7 @@ const submitFlowSlice = createSlice({
             for (const filePath in resolutions) {
               if (
                 isCovered(filePath) &&
-                !conflictFilePaths.has(filePath) &&
+                !conflictFilePaths[filePath] &&
                 !hasOriginal(filePath)
               ) {
                 delete resolutions[filePath];
@@ -548,7 +547,7 @@ const submitFlowSlice = createSlice({
             for (const filePath in blockResolutions) {
               if (
                 isCovered(filePath) &&
-                !conflictFilePaths.has(filePath) &&
+                !conflictFilePaths[filePath] &&
                 !hasOriginal(filePath)
               ) {
                 delete blockResolutions[filePath];
@@ -560,7 +559,7 @@ const submitFlowSlice = createSlice({
             for (const filePath in manualEdits) {
               if (
                 isCovered(filePath) &&
-                !conflictFilePaths.has(filePath) &&
+                !conflictFilePaths[filePath] &&
                 !hasOriginal(filePath)
               ) {
                 delete manualEdits[filePath];
@@ -572,7 +571,7 @@ const submitFlowSlice = createSlice({
             for (const filePath in editedContents) {
               if (
                 isCovered(filePath) &&
-                !conflictFilePaths.has(filePath) &&
+                !conflictFilePaths[filePath] &&
                 !hasOriginal(filePath)
               ) {
                 delete editedContents[filePath];
@@ -584,7 +583,7 @@ const submitFlowSlice = createSlice({
             for (const filePath in resultFileSizes) {
               if (
                 isCovered(filePath) &&
-                !conflictFilePaths.has(filePath) &&
+                !conflictFilePaths[filePath] &&
                 !hasOriginal(filePath)
               ) {
                 delete resultFileSizes[filePath];
@@ -598,10 +597,9 @@ const submitFlowSlice = createSlice({
 
         const optimisticStaging = state.optimisticStaging[repositoryId];
         if (optimisticStaging) {
-          const statusByPath: Record<string, boolean> = Object.create(null);
-          for (const file of action.payload.statusFiles) {
-            statusByPath[file.path] = file.flagStaged;
-          }
+          const statusByPath = getStatusFilesSummary(
+            action.payload.statusFiles
+          ).byPath;
           // Same scoping caveat as above: an uncovered path is unknown, not
           // clean, so pruning it would clear the user's staging ticks.
           const scopedPaths = action.meta.arg.statusArgs?.paths;
@@ -611,7 +609,7 @@ const submitFlowSlice = createSlice({
 
           for (const filePath in optimisticStaging) {
             if (!coversPath(filePath)) continue;
-            const actualStaged = statusByPath[filePath];
+            const actualStaged = statusByPath[filePath]?.flagStaged;
             const optimisticStaged = optimisticStaging[filePath];
 
             if (

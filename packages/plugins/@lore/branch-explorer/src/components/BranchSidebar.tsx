@@ -8,6 +8,7 @@ import ChevronRightIcon from "@epicgames/eds-react/icons/ChevronRightIcon";
 import {
   memo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -36,6 +37,9 @@ const ROW_INDENT_PER_DEPTH = 16;
 const ROW_GAP = 2;
 const TWISTY_WIDTH = 16;
 const BADGE_GAP = 8;
+const VIRTUAL_ROW_HEIGHT = 28;
+const VIRTUAL_OVERSCAN = 12;
+const VIRTUALIZE_THRESHOLD = 100;
 
 // Accent is reserved for the selected/focused row; right-click greys the
 // row, matching the host file tree.
@@ -47,10 +51,12 @@ const HOVER_BORDER = themeVars.color.foreground.secondary;
 const SELECTED_TAG_BORDER = themeVars.color.neutral[300];
 const CONTEXT_BACKGROUND = themeVars.color.neutral[400];
 
+const LIST_VERTICAL_PADDING = 4;
+
 const listStyle: CSSProperties = {
   listStyle: "none",
   margin: 0,
-  padding: "4px 0",
+  padding: `${LIST_VERTICAL_PADDING}px 0`,
 };
 
 const nestedListStyle: CSSProperties = {
@@ -149,6 +155,29 @@ function ancestorKeysOf(
   return null;
 }
 
+interface FlatTreeRow {
+  readonly node: BranchTreeNode;
+  readonly depth: number;
+  readonly isExpanded: boolean;
+}
+
+function flattenVisibleTree(
+  nodes: readonly BranchTreeNode[],
+  expanded: Record<string, boolean>,
+  revealedKeys: Record<string, true>,
+  depth = 0,
+  out: FlatTreeRow[] = []
+): FlatTreeRow[] {
+  for (const node of nodes) {
+    const isExpanded = isNodeExpanded(expanded, revealedKeys, node.key, depth);
+    out.push({ node, depth, isExpanded });
+    if (node.children.length > 0 && isExpanded) {
+      flattenVisibleTree(node.children, expanded, revealedKeys, depth + 1, out);
+    }
+  }
+  return out;
+}
+
 // Ancestor keys of the current branch: without these it stays hidden inside a
 // collapsed parent whenever it sits deeper than one level.
 function currentBranchAncestorKeys(
@@ -239,6 +268,51 @@ export function BranchSidebar({
   // Seq of the last request served, so later renders (branch updates, user
   // toggles) never scroll again.
   const servedRevealSeqRef = useRef<number | null>(null);
+  const [scrollWindow, setScrollWindow] = useState({
+    scrollTop: 0,
+    viewportHeight: 0,
+  });
+
+  const flatRows = useMemo(
+    () => flattenVisibleTree(tree, expanded, revealedKeys),
+    [tree, expanded, revealedKeys]
+  );
+  const shouldVirtualize = flatRows.length >= VIRTUALIZE_THRESHOLD;
+
+  useEffect(() => {
+    if (!shouldVirtualize) {
+      setScrollWindow((prev) =>
+        prev.scrollTop === 0 && prev.viewportHeight === 0
+          ? prev
+          : { scrollTop: 0, viewportHeight: 0 }
+      );
+      return;
+    }
+    const scroller = listRef.current?.parentElement;
+    if (!scroller) return;
+
+    const update = () => {
+      const nextTop = scroller.scrollTop;
+      const nextHeight = scroller.clientHeight;
+      setScrollWindow((prev) =>
+        prev.scrollTop === nextTop && prev.viewportHeight === nextHeight
+          ? prev
+          : { scrollTop: nextTop, viewportHeight: nextHeight }
+      );
+    };
+
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(update);
+      resizeObserver.observe(scroller);
+    }
+    return () => {
+      scroller.removeEventListener("scroll", update);
+      resizeObserver?.disconnect();
+    };
+  }, [shouldVirtualize]);
 
   // Layout effect: the scroll lands in the same frame the expanded row mounts.
   // Expanding is a user-style toggle, so it persists like one; the next render
@@ -262,6 +336,27 @@ export function BranchSidebar({
     }
     servedRevealSeqRef.current = revealRequest.seq;
     if (!ancestors) return;
+    if (shouldVirtualize) {
+      const rowIndex = flatRows.findIndex(
+        (row) =>
+          row.node.kind === "branch" &&
+          row.node.branch.id === revealRequest.branchId
+      );
+      const scroller = listRef.current?.parentElement;
+      if (rowIndex >= 0 && scroller) {
+        const listTop = listRef.current?.offsetTop ?? 0;
+        const rowTop =
+          listTop + LIST_VERTICAL_PADDING + rowIndex * VIRTUAL_ROW_HEIGHT;
+        const rowBottom = rowTop + VIRTUAL_ROW_HEIGHT;
+        // The sticky header above the list covers the top `listTop` pixels.
+        if (rowTop < scroller.scrollTop + listTop) {
+          scroller.scrollTop = Math.max(0, rowTop - listTop);
+        } else if (rowBottom > scroller.scrollTop + scroller.clientHeight) {
+          scroller.scrollTop = Math.max(0, rowBottom - scroller.clientHeight);
+        }
+      }
+      return;
+    }
     // Compared by value rather than built into a selector: ids are not
     // guaranteed selector-safe.
     const rows = listRef.current?.querySelectorAll("[data-branch-row-id]");
@@ -271,7 +366,7 @@ export function BranchSidebar({
           row.getAttribute("data-branch-row-id") === revealRequest.branchId
       )
       ?.scrollIntoView({ block: "nearest" });
-  }, [revealRequest, tree, expanded, revealedKeys]);
+  }, [revealRequest, tree, expanded, revealedKeys, shouldVirtualize, flatRows]);
 
   const handleFocus = useCallback(
     (branch: BranchInfo) => {
@@ -329,29 +424,95 @@ export function BranchSidebar({
     );
   }
 
+  const contextMenuHandler =
+    onSwitchBranch || onMergeBranch || onRequestDelete ? openMenu : undefined;
+  const switchHandler = onSwitchBranch ? handleSwitch : undefined;
+  const contextMenuBranchId = menu?.branch.id ?? null;
+
+  let virtualStart = 0;
+  let virtualEnd = flatRows.length;
+  let topSpacerHeight = 0;
+  let bottomSpacerHeight = 0;
+  if (shouldVirtualize) {
+    const viewport = scrollWindow.viewportHeight || 600;
+    const listTop = listRef.current?.offsetTop ?? 0;
+    const localScrollTop = Math.max(
+      0,
+      scrollWindow.scrollTop - listTop - LIST_VERTICAL_PADDING
+    );
+    virtualStart = Math.max(
+      0,
+      Math.floor(localScrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN
+    );
+    virtualEnd = Math.min(
+      flatRows.length,
+      Math.ceil((localScrollTop + viewport) / VIRTUAL_ROW_HEIGHT) +
+        VIRTUAL_OVERSCAN
+    );
+    topSpacerHeight = virtualStart * VIRTUAL_ROW_HEIGHT;
+    bottomSpacerHeight = (flatRows.length - virtualEnd) * VIRTUAL_ROW_HEIGHT;
+  }
+
   return (
     <>
       <ul style={listStyle} ref={listRef}>
-        {tree.map((node) => (
-          <BranchTreeItem
-            key={node.key}
-            node={node}
-            depth={0}
-            expanded={expanded}
-            revealedKeys={revealedKeys}
-            busyBranchId={busyBranchId}
-            selectedId={selectedBranchId}
-            contextMenuBranchId={menu?.branch.id ?? null}
-            onToggle={toggle}
-            onFocusBranch={handleFocus}
-            onSwitchBranch={onSwitchBranch ? handleSwitch : undefined}
-            onContextMenu={
-              onSwitchBranch || onMergeBranch || onRequestDelete
-                ? openMenu
-                : undefined
-            }
-          />
-        ))}
+        {shouldVirtualize ? (
+          <>
+            {topSpacerHeight > 0 ? (
+              <li
+                aria-hidden
+                style={{ height: topSpacerHeight, listStyle: "none" }}
+              />
+            ) : null}
+            {flatRows.slice(virtualStart, virtualEnd).map((row) => {
+              const branchId =
+                row.node.kind === "branch" ? row.node.branch.id : null;
+              return (
+                <li key={row.node.key}>
+                  <BranchTreeRow
+                    node={row.node}
+                    depth={row.depth}
+                    isExpanded={row.isExpanded}
+                    isBusy={branchId !== null && branchId === busyBranchId}
+                    isSelected={
+                      branchId !== null && branchId === selectedBranchId
+                    }
+                    isContextTarget={
+                      branchId !== null && branchId === contextMenuBranchId
+                    }
+                    onToggle={toggle}
+                    onFocusBranch={handleFocus}
+                    onSwitchBranch={switchHandler}
+                    onContextMenu={contextMenuHandler}
+                  />
+                </li>
+              );
+            })}
+            {bottomSpacerHeight > 0 ? (
+              <li
+                aria-hidden
+                style={{ height: bottomSpacerHeight, listStyle: "none" }}
+              />
+            ) : null}
+          </>
+        ) : (
+          tree.map((node) => (
+            <BranchTreeItem
+              key={node.key}
+              node={node}
+              depth={0}
+              expanded={expanded}
+              revealedKeys={revealedKeys}
+              busyBranchId={busyBranchId}
+              selectedId={selectedBranchId}
+              contextMenuBranchId={contextMenuBranchId}
+              onToggle={toggle}
+              onFocusBranch={handleFocus}
+              onSwitchBranch={switchHandler}
+              onContextMenu={contextMenuHandler}
+            />
+          ))
+        )}
       </ul>
       {menu && (onSwitchBranch || onMergeBranch || onRequestDelete) ? (
         <BranchContextMenu

@@ -74,6 +74,8 @@ vi.mock("../../state/actions/loreRevisionHistory", async () => {
 const {
   HISTORY_WALK_CONCURRENCY,
   HISTORY_WALK_INACTIVITY_TIMEOUT_MS,
+  HISTORY_WALK_LOCK_WINDOW_MS,
+  HISTORY_WALK_LOCK_YIELD_MS,
   HISTORY_WALK_PROGRESS_POLL_MS,
   createRevisionsCohortBatcher,
 } = await import("../domains/revisionsCohortBatcher");
@@ -1162,6 +1164,28 @@ describe("revisionsCohortBatcher — dispose", () => {
     await expect(promise).rejects.toThrow("Batcher disposed");
   });
 
+  it("settles every in-flight and queued walk when disposed under full concurrency", async () => {
+    const resolvers: Array<() => void> = [];
+    revisionHistoryImpl.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve({ stoppedAtCache: false }));
+        })
+    );
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const requests = Array.from(
+      { length: HISTORY_WALK_CONCURRENCY + 4 },
+      (_, i) =>
+        batcher
+          .request(`d${i}`, { length: 100, onlyBranch: true })
+          .catch(() => {})
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    batcher.dispose();
+    while (resolvers.length > 0) resolvers.shift()?.();
+    await Promise.all(requests);
+  });
+
   it("rejects new requests after dispose", async () => {
     batcher = createRevisionsCohortBatcher(makeDeps(store));
     batcher.dispose();
@@ -1727,6 +1751,7 @@ describe("revisionsCohortBatcher — walk inactivity deadline", () => {
     expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
 
     await vi.advanceTimersByTimeAsync(HISTORY_WALK_INACTIVITY_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_LOCK_YIELD_MS);
     const settled = await Promise.all(requests);
 
     expect(revisionHistorySpy).toHaveBeenCalledTimes(ids.length);
@@ -1872,5 +1897,105 @@ describe("revisionsCohortBatcher — walk inactivity deadline", () => {
     finish();
     await request;
     expect(outcome).toBe("resolved");
+  });
+});
+
+describe("revisionsCohortBatcher — lock yield windows", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("drains active walks to zero and yields after HISTORY_WALK_LOCK_WINDOW_MS", async () => {
+    const resolvers: Array<() => void> = [];
+    revisionHistoryImpl.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve({ stoppedAtCache: false }));
+        })
+    );
+    const ids = Array.from(
+      { length: HISTORY_WALK_CONCURRENCY + 4 },
+      (_, i) => `y${i}`
+    );
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const requests = ids.map((id) => batcher.request(id, { length: 100 }));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+
+    // Advance past the lock window, then finish the first walk: no new walk
+    // should launch while the remaining in-flight walks drain to zero.
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_LOCK_WINDOW_MS);
+    resolvers.shift()?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+
+    // Finish the rest of the first wave; queued walks wait for the yield pause.
+    while (resolvers.length > 0) resolvers.shift()?.();
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_LOCK_YIELD_MS - 1);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+
+    // Once the yield pause completes, the remaining walks launch and finish.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(ids.length);
+    while (resolvers.length > 0) resolvers.shift()?.();
+    await Promise.all(requests);
+  });
+
+  it("holds a selected-branch walk queued during the drain until after the yield, then launches it first", async () => {
+    const resolvers: Array<() => void> = [];
+    revisionHistoryImpl.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve({ stoppedAtCache: false }));
+        })
+    );
+    const base = makeDeps(store);
+    const state = store.getState();
+    batcher = createRevisionsCohortBatcher({
+      ...base,
+      getState: () =>
+        ({
+          ...state,
+          branches: { ...state.branches, selectedBranchId: "selected" },
+        }) as ReturnType<typeof store.getState>,
+    });
+    const ids = Array.from(
+      { length: HISTORY_WALK_CONCURRENCY + 2 },
+      (_, i) => `y${i}`
+    );
+    const requests = ids.map((id) =>
+      batcher.request(id, { length: 100, onlyBranch: true })
+    );
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_LOCK_WINDOW_MS);
+    resolvers.shift()?.();
+    await vi.advanceTimersByTimeAsync(0);
+    const launched = revisionHistorySpy.mock.calls.length;
+
+    const selected = batcher.request("selected", {
+      length: 100,
+      onlyBranch: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(launched);
+
+    while (resolvers.length > 0) resolvers.shift()?.();
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_LOCK_YIELD_MS - 1);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(launched);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const keys = revisionHistorySpy.mock.calls.map(
+      (call) => (call[0] as { branchKey: string }).branchKey
+    );
+    expect(keys[launched]).toBe("selected");
+
+    for (let i = 0; i < 5; i++) {
+      while (resolvers.length > 0) resolvers.shift()?.();
+      await vi.advanceTimersByTimeAsync(HISTORY_WALK_LOCK_YIELD_MS);
+    }
+    await Promise.all([...requests, selected]);
   });
 });

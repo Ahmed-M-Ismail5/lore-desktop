@@ -145,4 +145,41 @@ describe("loreResolveRemoteRepositoryCreators", () => {
       MAX_CONCURRENT_REPOSITORY_INFO
     );
   });
+
+  it("chunks authUserInfo requests above 100 creator ids", async () => {
+    const serverUrl = `${SERVER}/${++serverCounter}`;
+    const authUserInfoChunks: number[] = [];
+    awaitLoreInvokeMock.mockImplementation(
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryInfo") {
+          const url = (options.args.loreLibArgs as { repositoryUrl: string })
+            .repositoryUrl;
+          const idx = url.split("repo-").pop() ?? "0";
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_DATA,
+            data: { creator: `creator-${idx}` },
+          } as never);
+        } else if (options.args.loreLibCall === "authUserInfo") {
+          const userIds = (options.args.loreLibArgs as { userIds: string[] })
+            .userIds;
+          authUserInfoChunks.push(userIds.length);
+          for (const id of userIds) {
+            options.onEvent?.({
+              tag: LoreEventTag.AUTH_USER_INFO,
+              data: { id, name: `Name ${id}` },
+            } as never);
+          }
+        }
+      }
+    );
+
+    const dispatch = vi.fn();
+    await loreResolveRemoteRepositoryCreators({ serverUrl })(
+      dispatch,
+      () => stateWith(serverUrl, 125),
+      undefined
+    );
+
+    expect(authUserInfoChunks).toEqual([100, 25]);
+  });
 });

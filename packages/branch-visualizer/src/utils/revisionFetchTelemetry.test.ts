@@ -132,6 +132,25 @@ describe("revisionFetchTelemetry", () => {
     expect(peakLogs[1][0]).toContain("parallelism rose to 2");
   });
 
+  it("throttles peak logs to power-of-two milestones on large bursts", () => {
+    const logger = vi.fn();
+    setRevisionFetchTelemetryLogger(logger);
+
+    for (let i = 0; i < 64; i += 1) {
+      recordRevisionFetchStarted(`cmd-${i}`);
+    }
+
+    const peakLogs = linesContaining(logger, "parallelism rose to");
+    expect(peakLogs).toHaveLength(7);
+    expect(peakLogs.map((l) => l[0])).toEqual(
+      [1, 2, 4, 8, 16, 32, 64].map(
+        (n) =>
+          `[branch-visualizer] revision-history parallelism rose to ${n} (id=cmd-${n - 1})`
+      )
+    );
+    expect(getRevisionFetchTelemetry().peakConcurrency).toBe(64);
+  });
+
   it("reset clears all counters", () => {
     recordRevisionFetchStarted("a");
     recordRevisionFetchStarted("b");

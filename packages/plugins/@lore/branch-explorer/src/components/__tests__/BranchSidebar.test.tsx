@@ -289,3 +289,85 @@ describe("BranchSidebar — reveals the current branch", () => {
     expect(screen.queryByRole("button", { name: "feature-child" })).toBeNull();
   });
 });
+
+describe("BranchSidebar — large list virtualization", () => {
+  it("renders only a viewport window when visible rows exceed the threshold", () => {
+    const branches: BranchInfo[] = [
+      live("main"),
+      ...Array.from({ length: 250 }, (_, i) => live(`child-${i}`, "main")),
+    ];
+    render(<BranchSidebar branches={branches} onFocusBranch={vi.fn()} />);
+
+    const renderedButtons = screen.getAllByRole("button");
+    expect(renderedButtons.length).toBeLessThan(100);
+    expect(screen.getByText("main")).toBeTruthy();
+    expect(screen.getByText("child-0")).toBeTruthy();
+    expect(screen.queryByText("child-249")).toBeNull();
+  });
+
+  it("includes the list offset when revealing a row in a virtualized sidebar", () => {
+    const branches: BranchInfo[] = [
+      live("main"),
+      ...Array.from({ length: 250 }, (_, i) =>
+        live(`child-${String(i).padStart(3, "0")}`, "main")
+      ),
+    ];
+    const { container, rerender } = render(
+      <div>
+        <BranchSidebar branches={branches} onFocusBranch={vi.fn()} />
+      </div>
+    );
+    const scroller = container.firstElementChild as HTMLDivElement;
+    const list = scroller.querySelector("ul") as HTMLUListElement;
+    Object.defineProperty(scroller, "clientHeight", {
+      value: 200,
+      configurable: true,
+    });
+    Object.defineProperty(list, "offsetTop", {
+      value: 40,
+      configurable: true,
+    });
+
+    rerender(
+      <div>
+        <BranchSidebar
+          branches={branches}
+          onFocusBranch={vi.fn()}
+          revealRequest={{ branchId: "child-200", seq: 1 }}
+        />
+      </div>
+    );
+
+    expect(scroller.scrollTop).toBe(5500);
+  });
+
+  it("mounts far rows and unmounts early rows after a distant scroll", () => {
+    const branches: BranchInfo[] = [
+      live("main"),
+      ...Array.from({ length: 250 }, (_, i) =>
+        live(`child-${String(i).padStart(3, "0")}`, "main")
+      ),
+    ];
+    const onFocusBranch = vi.fn();
+    const { container } = render(
+      <div>
+        <BranchSidebar branches={branches} onFocusBranch={onFocusBranch} />
+      </div>
+    );
+    const scroller = container.firstElementChild as HTMLDivElement;
+    Object.defineProperty(scroller, "clientHeight", {
+      value: 200,
+      configurable: true,
+    });
+
+    scroller.scrollTop = 5000;
+    fireEvent.scroll(scroller);
+
+    expect(screen.queryByText("child-000")).toBeNull();
+    expect(screen.getByText("child-178")).toBeTruthy();
+    fireEvent.click(screen.getByText("child-178"));
+    expect(onFocusBranch).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "child-178" })
+    );
+  });
+});

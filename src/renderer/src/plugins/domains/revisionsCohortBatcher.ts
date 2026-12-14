@@ -26,7 +26,12 @@ import { getErrorMessage } from "@shared/loreErrors";
 import type { Revision } from "@lore-vcs/desktop-plugins-sdk";
 import type { AppDispatch, RootState } from "@renderer/state/store";
 
-export const HISTORY_WALK_CONCURRENCY = 64;
+export const HISTORY_WALK_CONCURRENCY = 16;
+
+// Pause new walk launches after this window so in-flight walks drain to zero
+// and the history worker releases `.lore/immutable/lock` for other processes.
+export const HISTORY_WALK_LOCK_WINDOW_MS = 2_000;
+export const HISTORY_WALK_LOCK_YIELD_MS = 50;
 
 export const HISTORY_WALK_INACTIVITY_TIMEOUT_MS = 30_000;
 export const HISTORY_WALK_PROGRESS_POLL_MS = 1_000;
@@ -174,26 +179,85 @@ export function createRevisionsCohortBatcher(
   let flushScheduled = false;
   let disposed = false;
   let activeWalks = 0;
+  let burstStartedAt: number | null = null;
+  let drainingForYield = false;
+  let yieldTimer: ReturnType<typeof setTimeout> | null = null;
   const walkQueue: QueuedWalk[] = [];
+
+  function shouldYieldBeforeNextLaunch(): boolean {
+    return (
+      burstStartedAt !== null &&
+      activeWalks > 0 &&
+      performance.now() - burstStartedAt >= HISTORY_WALK_LOCK_WINDOW_MS
+    );
+  }
+
+  function pumpWalkQueue(): void {
+    if (disposed || drainingForYield || yieldTimer !== null) return;
+    while (activeWalks < HISTORY_WALK_CONCURRENCY && walkQueue.length > 0) {
+      if (shouldYieldBeforeNextLaunch()) {
+        drainingForYield = true;
+        return;
+      }
+      const next = walkQueue.shift();
+      if (!next) break;
+      next.start();
+    }
+  }
 
   function runWithWalkSlot<T>(
     task: () => Promise<T>,
     urgent: boolean
   ): Promise<T> {
+    if (disposed) return task();
     return new Promise<T>((resolve, reject) => {
       const start = (): void => {
+        if (activeWalks === 0) {
+          burstStartedAt = performance.now();
+        }
         activeWalks += 1;
         task()
           .then(resolve, reject)
           .finally(() => {
             activeWalks -= 1;
-            const next = walkQueue.shift();
-            if (next) next.start();
+            if (activeWalks === 0) {
+              if (drainingForYield && walkQueue.length > 0 && !disposed) {
+                drainingForYield = false;
+                burstStartedAt = null;
+                yieldTimer = setTimeout(() => {
+                  yieldTimer = null;
+                  pumpWalkQueue();
+                }, HISTORY_WALK_LOCK_YIELD_MS);
+                return;
+              }
+              drainingForYield = false;
+              burstStartedAt = null;
+            } else if (
+              !drainingForYield &&
+              walkQueue.length > 0 &&
+              shouldYieldBeforeNextLaunch()
+            ) {
+              drainingForYield = true;
+              return;
+            }
+            pumpWalkQueue();
           });
       };
-      if (activeWalks < HISTORY_WALK_CONCURRENCY) {
+      const canStartImmediately =
+        !drainingForYield &&
+        yieldTimer === null &&
+        activeWalks < HISTORY_WALK_CONCURRENCY &&
+        !shouldYieldBeforeNextLaunch();
+      if (canStartImmediately) {
         start();
       } else {
+        if (
+          !drainingForYield &&
+          yieldTimer === null &&
+          shouldYieldBeforeNextLaunch()
+        ) {
+          drainingForYield = true;
+        }
         const entry = { start, urgent };
         const firstRelaxed = walkQueue.findIndex((queued) => !queued.urgent);
         if (urgent && firstRelaxed >= 0) {
@@ -484,9 +548,13 @@ export function createRevisionsCohortBatcher(
         }
         try {
           await runWithWalkSlot(() => {
-            if (branchReqs.every(isDead)) {
+            if (disposed || branchReqs.every(isDead)) {
               for (const req of branchReqs) {
-                req.reject(new DOMException("Aborted", "AbortError"));
+                req.reject(
+                  disposed
+                    ? new Error("Batcher disposed")
+                    : new DOMException("Aborted", "AbortError")
+                );
               }
               return Promise.resolve();
             }
@@ -548,6 +616,16 @@ export function createRevisionsCohortBatcher(
 
     dispose() {
       disposed = true;
+      if (yieldTimer !== null) {
+        clearTimeout(yieldTimer);
+        yieldTimer = null;
+      }
+      drainingForYield = false;
+      burstStartedAt = null;
+      const queued = walkQueue.splice(0, walkQueue.length);
+      for (const entry of queued) {
+        entry.start();
+      }
       // Reject all pending requests.
       for (const req of pending) {
         req.reject(new Error("Batcher disposed"));

@@ -15,6 +15,8 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ### Fixed
 
+- Revision-history telemetry now logs parallelism peaks on power-of-two milestones instead of every increment, avoiding log floods when thousands of branches load at once.
+
 - Fixed the graph stalling during large streaming loads by coalescing layout rebuilds on an adaptive interval while still applying repository switches, filter changes, and shrinks immediately.
 - Fixed the graph freezing for more than a minute while a repository with thousands of branches loads. The branch list now lands in batches instead of one store update per branch, branches that finish loading together are marked loaded in one update, and a branch waiting for the current branch no longer checks every other waiting branch.
 - Fixed history walks that should run to their end stopping after 100 revisions. Lore returns at most 100 revisions when no positive length is given, so a branch with more than 100 revisions lost the merge edge from its second parent, and a branch was loaded only 200 revisions deep inside the date window. These walks now send the explicit length 2147483647; walks capped on purpose keep their length.

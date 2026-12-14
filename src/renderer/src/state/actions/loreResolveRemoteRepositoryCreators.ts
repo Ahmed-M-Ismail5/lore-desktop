@@ -5,6 +5,7 @@ import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { awaitLoreInvoke, isAbortError } from "@renderer/utils/awaitLoreInvoke";
 import { buildRemoteRepositoryUrl } from "@renderer/utils/urlHelpers";
+import { MAX_USER_INFO_IDS } from "@renderer/utils/userInfoBatcher";
 import { ulid } from "ulid";
 
 import { setRemoteRepositoryCreators } from "../slices/serversSlice";
@@ -95,35 +96,44 @@ export const loreResolveRemoteRepositoryCreators = createAsyncThunk<
         )
       );
 
-      // 2. Resolve all unique creator ids to usernames in one batch.
+      // 2. Resolve all unique creator ids to usernames in chunks under the
+      // user-service cap.
       const uniqueIds = [
         ...new Set(
           Object.values(creatorByRepoId).filter((v): v is string => !!v)
         ),
       ];
       const nameById: Record<string, string> = {};
-      if (uniqueIds.length > 0) {
-        await awaitLoreInvoke<LoreAuthUserInfoArgs>({
-          signal,
-          args: {
-            commandId: ulid(),
-            loreLibCall: "authUserInfo",
-            repositoryPath: "",
-            loreLibArgs: { userIds: uniqueIds },
-          },
-          onEvent: (event) => {
-            if (event.tag === LoreEventTag.AUTH_USER_INFO) {
-              const data = (event as LoreAuthUserInfoEvent).data;
-              nameById[String(data.id)] = String(data.name);
-            }
-          },
-        });
+      const failedIds: Record<string, true> = Object.create(null);
+      for (let i = 0; i < uniqueIds.length; i += MAX_USER_INFO_IDS) {
+        const chunk = uniqueIds.slice(i, i + MAX_USER_INFO_IDS);
+        try {
+          await awaitLoreInvoke<LoreAuthUserInfoArgs>({
+            signal,
+            args: {
+              commandId: ulid(),
+              loreLibCall: "authUserInfo",
+              repositoryPath: "",
+              loreLibArgs: { userIds: chunk },
+            },
+            onEvent: (event) => {
+              if (event.tag === LoreEventTag.AUTH_USER_INFO) {
+                const data = (event as LoreAuthUserInfoEvent).data;
+                nameById[String(data.id)] = String(data.name);
+              }
+            },
+          });
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          for (const id of chunk) failedIds[id] = true;
+        }
       }
 
       // 3. Map back per repo. "" = resolved with no match (don't retry).
       const byId: Record<string, string> = {};
       for (const entry of pending) {
         const cid = creatorByRepoId[entry.id];
+        if (cid && failedIds[cid]) continue;
         byId[entry.id] = cid ? (nameById[cid] ?? "") : "";
       }
       dispatch(setRemoteRepositoryCreators({ serverUrl, byId }));

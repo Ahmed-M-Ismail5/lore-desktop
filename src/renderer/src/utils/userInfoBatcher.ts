@@ -12,6 +12,8 @@ import type { AppDispatch, RootState } from "../state/store";
 const QUIET_MS = 250;
 // Ceiling so a long progressive load still shows names before it finishes.
 const MAX_WAIT_MS = 2000;
+// Auth user service rejects batches above 100 ids ("max 100 ids allowed").
+export const MAX_USER_INFO_IDS = 100;
 
 export interface UserInfoBatcherDeps {
   dispatch: AppDispatch;
@@ -103,29 +105,38 @@ async function flush(
   const ids: Record<string, true> = Object.create(null);
   for (const id of userIds) ids[id] = true;
 
+  const chunks: string[][] = [];
+  for (let i = 0; i < userIds.length; i += MAX_USER_INFO_IDS) {
+    chunks.push(userIds.slice(i, i + MAX_USER_INFO_IDS));
+  }
+
   const batch: InFlightBatch = { ids, promise: Promise.resolve() };
   batch.promise = (async () => {
     try {
-      await deps
-        .dispatch(
-          loreUserInfo({
-            path: repo.repositoryPath,
-            repositoryId: repo.id,
-            userIds,
-          })
-        )
-        .unwrap();
+      for (const chunk of chunks) {
+        try {
+          await deps
+            .dispatch(
+              loreUserInfo({
+                path: repo.repositoryPath,
+                repositoryId: repo.id,
+                userIds: chunk,
+              })
+            )
+            .unwrap();
 
-      // Ids the call returned nothing for will never resolve; remember them so
-      // the next revision load doesn't ask again. Only on success — a failed
-      // call says nothing about whether the id exists.
-      const after = deps.getState().users.list[repo.id];
-      for (const id of userIds) {
-        if (!isCached(after, id)) state.unresolvable[id] = true;
+          // Ids the call returned nothing for will never resolve; remember them
+          // so the next revision load doesn't ask again. Only on success — a
+          // failed call says nothing about whether the id exists.
+          const after = deps.getState().users.list[repo.id];
+          for (const id of chunk) {
+            if (!isCached(after, id)) state.unresolvable[id] = true;
+          }
+        } catch {
+          // Swallowed: a remote failure must not reject callers or surface as
+          // an unhandled rejection. Failed chunk ids stay requestable.
+        }
       }
-    } catch {
-      // Swallowed: a remote failure must not reject callers or surface as an
-      // unhandled rejection. Ids stay requestable on the next pass.
     } finally {
       state.inFlight = state.inFlight.filter((entry) => entry !== batch);
     }

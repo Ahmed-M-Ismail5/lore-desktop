@@ -205,6 +205,11 @@ export const recordGraphRenderCommitted = (): void => {
   if (durationMs > tailRenderMaxMs) tailRenderMaxMs = durationMs;
 };
 
+// Power-of-two milestones cap peak logging at O(log N) lines on repos with
+// thousands of branches instead of emitting one IPC log per branch.
+const isPeakLogMilestone = (peak: number): boolean =>
+  peak <= 2 || (peak & (peak - 1)) === 0;
+
 export const recordRevisionFetchStarted = (
   commandId: string,
   shape: RevisionFetchShape = "other"
@@ -219,9 +224,11 @@ export const recordRevisionFetchStarted = (
   inFlightCount += 1;
   if (inFlightCount > peakConcurrency) {
     peakConcurrency = inFlightCount;
-    logger(
-      `[branch-visualizer] revision-history parallelism rose to ${peakConcurrency} (id=${commandId})`
-    );
+    if (isPeakLogMilestone(peakConcurrency)) {
+      logger(
+        `[branch-visualizer] revision-history parallelism rose to ${peakConcurrency} (id=${commandId})`
+      );
+    }
   }
 
   if (!loadComplete) {

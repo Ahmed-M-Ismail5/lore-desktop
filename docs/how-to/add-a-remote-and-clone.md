@@ -29,7 +29,7 @@ To rename a remote or change its address, right-click its tab to open its contex
 5. **Optional: start from a branch or revision.** Open **Advanced** and enter a branch name or a full revision hash in **Start from**. Changing **Start from** resets **Repository view** to **Everything (no view)**.
 6. **Clone.** Select **Clone**. If the server needs you to sign in, the app opens your browser when you choose a repository, before you select **Clone**. See [Sign in to a server](sign-in-to-a-server.md).
 
-A toast reading "Cloning" and the repository name appears while the app works, and the repository's row shows "Cloning…". To stop it, select **Cancel clone**. When it finishes, open the repository from the **Repositories** page.
+While the app works, the repository's row shows "Cloning…". After a few seconds, a progress row in the bottom-right corner shows "clone: working in Lore…" with the elapsed time. To stop it, select **Cancel** on that row. When it finishes, open the repository from the **Repositories** page.
 
 ## If something goes wrong
 

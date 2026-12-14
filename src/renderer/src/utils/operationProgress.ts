@@ -13,7 +13,6 @@ import type { SyncProgress } from "./syncProgress";
 import type {
   LoreFileStageCountData,
   LoreFileUnstageCountData,
-  LoreRepositoryCloneCountData,
 } from "@lore-vcs/sdk/types";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 
@@ -110,26 +109,6 @@ export function nextResetProgress(
     });
   }
   return nextDeletionAwareSyncProgress(current, event);
-}
-
-// Keeps no history: clone's discoveryComplete is unconfirmed, and holding a
-// percentage while totals climb would freeze the bar.
-export function cloneProgress(
-  count: LoreRepositoryCloneCountData
-): SyncProgress {
-  const { fileComplete, fileCount, bytesTransferred, bytesTotal } = count;
-  return {
-    phase: "writing",
-    value: measuredPercent(
-      bytesTransferred,
-      bytesTotal,
-      fileComplete,
-      fileCount
-    ),
-    filesDone: fileComplete,
-    filesTotal: fileCount,
-    ...bytesFields(bytesTransferred, bytesTotal),
-  };
 }
 
 // Directories are left out: the toast says "files", and the SDK counts a

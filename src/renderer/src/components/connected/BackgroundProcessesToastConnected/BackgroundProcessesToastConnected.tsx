@@ -20,7 +20,6 @@ import {
 } from "@renderer/state/slices/backgroundProcessesSlice";
 import { selectLongRunningOperationRows } from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
-import { cancelClone } from "@renderer/utils/cloneCancellation";
 import { formatFileSize } from "@renderer/utils/formatFileSize";
 import { memo, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
@@ -122,12 +121,8 @@ function progressDetail(progress: SyncProgress, t: TFunction): string {
 // anything; suppressing the formatter keeps "100%" off it.
 const hideProgressValue = () => null;
 
-// Clones cancel via their thunk's abort handle (auth, retries, cleanup); scans
-// run under their requestId as lore commandId and cancel directly via loreCancel.
-const CANCELLABLE_TYPES = new Set([
-  "lore/repositoryClone",
-  "lore/repositoryScan",
-]);
+// Scans run under their requestId as lore commandId, so loreCancel stops them.
+const CANCELLABLE_TYPES = new Set(["lore/repositoryScan"]);
 
 const cancelButtonSize = themeVars.size.dimension.px[20];
 // EDS high-density label row height (internal token); the app is high-density globally.
@@ -153,27 +148,18 @@ const progressIndicatorCancellableStyle: CssProps = {
 };
 
 const CancelProcessButton = memo(function CancelProcessButton({
-  baseType,
   requestIds,
 }: {
-  baseType: string;
   requestIds: readonly string[];
 }) {
   const { t } = useTranslation();
   // A collapsed row stands for several requests; stop them all.
   const handleClick = useCallback(() => {
     for (const requestId of requestIds) {
-      if (baseType === "lore/repositoryScan") {
-        window.api.loreCancel(requestId);
-      } else {
-        cancelClone(requestId);
-      }
+      window.api.loreCancel(requestId);
     }
-  }, [baseType, requestIds]);
-  const label =
-    baseType === "lore/repositoryScan"
-      ? t("filesTree.scanBanner.stop")
-      : t("clone.toast.cancel");
+  }, [requestIds]);
+  const label = t("filesTree.scanBanner.stop");
   return (
     <Tooltip label={label}>
       <IconButton
@@ -285,10 +271,7 @@ export const BackgroundProcessesToastConnected = () => {
               valueFormatter={isFailed ? hideProgressValue : undefined}
             />
             {isCancellable ? (
-              <CancelProcessButton
-                baseType={row.baseType}
-                requestIds={row.requestIds}
-              />
+              <CancelProcessButton requestIds={row.requestIds} />
             ) : null}
             {progress ? (
               <Text css={progressDetailStyle} variant="uiSM" color="secondary">

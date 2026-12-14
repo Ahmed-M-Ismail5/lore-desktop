@@ -3,13 +3,7 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { subscribeGlobalBatch } from "@renderer/utils/loreEventDispatcher";
-import { cloneProgress } from "@renderer/utils/operationProgress";
-import {
-  isSameProgress,
-  PROGRESS_REPORT_INTERVAL_MS,
-} from "@renderer/utils/syncProgress";
 
-import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
 import {
   loreBranchListBegin,
   loreBranchListEnd,
@@ -20,18 +14,15 @@ import { loreRevisionHistoryEntries } from "../slices/revisionsSlice";
 import { loreUserInfoEntry } from "../slices/usersSlice";
 
 import type { BranchListMetadata } from "../actions/loreBranchList";
-import type { CloneInvokeMetadata } from "../actions/loreRepositoryClone";
 import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
 import type { UserInfoMetadata } from "../actions/loreUserInfo";
 import type { RevisionHistoryEntriesPayload } from "../slices/revisionsSlice";
 import type { AppDispatch, RootState } from "../store";
 import type {
   LoreEventTagLoreEventMap,
-  LoreRepositoryCloneProgressEvent,
   LoreRevisionHistoryEntryEventData,
 } from "@lore-vcs/sdk/types/events";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
-import type { SyncProgress } from "@renderer/utils/syncProgress";
 
 // Keyed by commandId (user/runtime-controlled ulid) — Object.create(null)
 // prevents a commandId like "__proto__" from corrupting these lookups.
@@ -49,11 +40,6 @@ const branchSwitchState: {
   };
 } = Object.create(null);
 
-const lastCloneProgressAt: { [commandId: string]: number } =
-  Object.create(null);
-const lastCloneProgress: { [commandId: string]: SyncProgress } =
-  Object.create(null);
-
 export const loreMiddleware: Middleware =
   (storeApi: MiddlewareAPI<AppDispatch, RootState>) => (next) => {
     // Clean up per-command buffers when a command finishes (success or failure).
@@ -62,8 +48,6 @@ export const loreMiddleware: Middleware =
     window.api.onLoreInvokeEnd((_ipcEvent, { commandId }) => {
       delete partialRevisionEntries[commandId];
       delete branchSwitchState[commandId];
-      delete lastCloneProgressAt[commandId];
-      delete lastCloneProgress[commandId];
     });
 
     // One batch = one IPC flush for one command. High-volume streams fold into
@@ -73,8 +57,6 @@ export const loreMiddleware: Middleware =
         LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_ENTRY]
       > = [];
       const revisionEntries: RevisionHistoryEntriesPayload["entries"] = [];
-      // Only the last progress value in a batch is observable.
-      let latestCloneProgress: LoreRepositoryCloneProgressEvent | undefined;
 
       const flushBranchListEntries = () => {
         if (branchListEntries.length === 0) return;
@@ -197,10 +179,6 @@ export const loreMiddleware: Middleware =
           }
         }
 
-        if (event.tag === LoreEventTag.REPOSITORY_CLONE_PROGRESS) {
-          latestCloneProgress = event as LoreRepositoryCloneProgressEvent;
-        }
-
         // Map more Lore events...
       }
 
@@ -210,27 +188,6 @@ export const loreMiddleware: Middleware =
         storeApi.dispatch(
           loreRevisionHistoryEntries({ entries: revisionEntries })
         );
-      }
-
-      const progressRequestId = (metadata as CloneInvokeMetadata | undefined)
-        ?.progressRequestId;
-      if (latestCloneProgress && progressRequestId) {
-        const now = Date.now();
-        const progress = cloneProgress(latestCloneProgress.data.count);
-        const previous = lastCloneProgress[commandId];
-        // Core keeps ticking during a large download with nothing visible
-        // changing; skipping repeats saves a toast render and console IPC each.
-        if (
-          !(previous && isSameProgress(previous, progress)) &&
-          now - (lastCloneProgressAt[commandId] ?? 0) >=
-            PROGRESS_REPORT_INTERVAL_MS
-        ) {
-          lastCloneProgressAt[commandId] = now;
-          lastCloneProgress[commandId] = progress;
-          storeApi.dispatch(
-            setBackgroundProcessProgress({ id: progressRequestId, progress })
-          );
-        }
       }
     });
 

@@ -139,46 +139,72 @@ describe("backgroundProcessesMiddleware — duplicate dispatches", () => {
   });
 });
 
-describe("backgroundProcessesMiddleware — clone label", () => {
-  const pendingClone = (arg: Record<string, unknown>) => ({
-    type: "lore/repositoryClone/pending",
+describe("backgroundProcessesMiddleware — clone rows", () => {
+  const cloneAction = (phase: string, arg: Record<string, unknown>) => ({
+    type: `lore/repositoryClone/${phase}`,
     meta: { requestId: "req-1", arg: { showProgress: true, ...arg } },
+    ...(phase === "rejected"
+      ? { error: { name: "Error", message: "permission denied" } }
+      : {}),
   });
 
-  const addedRow = (dispatch: ReturnType<typeof vi.fn>) =>
+  const addedRows = (dispatch: ReturnType<typeof vi.fn>) =>
     dispatch.mock.calls
       .map(([action]) => action)
-      .find((action) => action?.type?.includes("addBackgroundProcess"))
-      ?.payload;
+      .filter((action) => action?.type?.includes("addBackgroundProcess"))
+      .map((action) => action.payload);
 
-  it("names the repository so concurrent clones can be told apart", async () => {
+  it("adds no running row: the clone command's activity row shows it", async () => {
     const { dispatch, invoke } = setup();
 
-    await invoke(pendingClone({ repositoryName: "org/my-repo" }));
+    await invoke(cloneAction("pending", { repositoryName: "org/my-repo" }));
 
-    expect(addedRow(dispatch)).toMatchObject({
-      messageKey: "clone.toast.cloningRepository",
-      messageParams: { repositoryName: "org/my-repo" },
-    });
+    expect(addedRows(dispatch)).toEqual([]);
   });
 
-  it("f26887-2: stamps a running row with its start, so the toast can show elapsed time", async () => {
-    vi.setSystemTime(1_700_000_000_000);
+  it("names the repository on the failed row so concurrent clones can be told apart", async () => {
     const { dispatch, invoke } = setup();
 
-    await invoke(pendingClone({}));
+    await invoke(cloneAction("pending", { repositoryName: "org/my-repo" }));
+    await invoke(cloneAction("rejected", { repositoryName: "org/my-repo" }));
 
-    expect(addedRow(dispatch).startedAt).toBe(1_700_000_000_000);
+    expect(addedRows(dispatch)).toEqual([
+      expect.objectContaining({
+        status: ProcessStatus.FAILED,
+        messageKey: "clone.toast.cloningRepository",
+        messageParams: { repositoryName: "org/my-repo" },
+        errorMessage: "permission denied",
+      }),
+    ]);
   });
 
   it("falls back to the generic label without a repository name", async () => {
     const { dispatch, invoke } = setup();
 
-    await invoke(pendingClone({}));
+    await invoke(cloneAction("rejected", {}));
 
-    const row = addedRow(dispatch);
+    const [row] = addedRows(dispatch);
     expect(row.messageKey).toBe("clone.toast.cloning");
     expect(row.messageParams).toBeUndefined();
+  });
+});
+
+describe("backgroundProcessesMiddleware — running rows", () => {
+  it("f26887-2: stamps a running row with its start, so the toast can show elapsed time", async () => {
+    vi.setSystemTime(1_700_000_000_000);
+    const { dispatch, invoke } = setup();
+
+    await invoke({
+      type: "lore/branchPush/pending",
+      meta: { requestId: "req-1", arg: { showProgress: true } },
+    });
+
+    const row = dispatch.mock.calls
+      .map(([action]) => action)
+      .find((action) =>
+        action?.type?.includes("addBackgroundProcess")
+      )?.payload;
+    expect(row.startedAt).toBe(1_700_000_000_000);
   });
 });
 

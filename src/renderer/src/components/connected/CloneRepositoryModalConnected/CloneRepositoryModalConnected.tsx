@@ -30,7 +30,6 @@ import { selectRemoteServers } from "@renderer/state/selectors/remoteServersSele
 import { setLastUsedRepositoryLocation } from "@renderer/state/slices/globalSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { type CssProps } from "@renderer/theme/styles";
-import { trackCloneCancellation } from "@renderer/utils/cloneCancellation";
 import { normalizeRevisionSpec } from "@renderer/utils/normalizeRevisionSpec";
 import {
   buildLocalClonePath,
@@ -550,8 +549,7 @@ export function CloneRepositoryModalConnected({
           : repositoryView.viewRules;
 
       const normalizedRevision = normalizeRevisionSpec(startFromRevision);
-      // Not awaited: progress, failure and cancel are handled by the toast.
-      const cloneThunk = dispatch(
+      dispatch(
         loreRepositoryClone({
           repositoryName: remote.repositoryName,
           repositoryUrl: remote.repositoryUrl,
@@ -562,7 +560,6 @@ export function CloneRepositoryModalConnected({
           showProgress: true,
         })
       );
-      trackCloneCancellation(cloneThunk);
       handleClose();
     },
     [

@@ -11,7 +11,6 @@ import {
   createAbortError,
   isCancellation,
 } from "@renderer/utils/awaitLoreInvoke";
-import { runProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { isTransientConnectionError } from "@shared/loreErrors";
 import { ulid } from "ulid";
 
@@ -36,11 +35,6 @@ interface RepositoryCloneRequest {
   // hash; omit for the default branch's tip ("Start from" in Advanced).
   revision?: string;
   showProgress?: boolean;
-}
-
-export interface CloneInvokeMetadata {
-  cloneOwner: string;
-  progressRequestId?: string;
 }
 
 // The SDK has no resume: a dropped clone restarts from scratch. Bound the
@@ -74,16 +68,8 @@ export const loreRepositoryClone = createAsyncThunk<
 >(
   "lore/repositoryClone",
   async (
-    {
-      repositoryUrl,
-      serverUrl,
-      localPath,
-      viewRules,
-      bare,
-      revision,
-      showProgress,
-    },
-    { dispatch, signal, requestId }
+    { repositoryUrl, serverUrl, localPath, viewRules, bare, revision },
+    { dispatch, signal }
   ) => {
     await ensureAuthenticated(serverUrl);
     if (signal.aborted) return;
@@ -93,35 +79,21 @@ export const loreRepositoryClone = createAsyncThunk<
     // gets its own commandId since a retry is a brand-new invoke; cloneOwner
     // spans them all so main ties cleanup authority to this request alone.
     const cloneOwner = ulid();
-    // loreMiddleware folds progress events into this toast row once per IPC
-    // batch; the row only exists when showProgress asked for it.
-    const metadata: CloneInvokeMetadata = {
-      cloneOwner,
-      ...(showProgress ? { progressRequestId: requestId } : {}),
-    };
     for (let attempt = 1; ; attempt++) {
       const cloneCommandId = ulid();
       const onAbort = () => window.api.loreCancel(cloneCommandId);
       signal.addEventListener("abort", onAbort);
       try {
-        await runProgressRowCommand(
-          {
+        await awaitLoreInvoke<LoreRepositoryCloneArgs>({
+          args: {
             commandId: cloneCommandId,
-            ownsRow: !!showProgress,
-            signal,
+            loreLibCall: "repositoryClone",
+            repositoryPath: localPath,
+            loreLibArgs: { repositoryUrl, bare, revision },
+            viewRules,
+            metadata: { cloneOwner },
           },
-          () =>
-            awaitLoreInvoke<LoreRepositoryCloneArgs>({
-              args: {
-                commandId: cloneCommandId,
-                loreLibCall: "repositoryClone",
-                repositoryPath: localPath,
-                loreLibArgs: { repositoryUrl, bare, revision },
-                viewRules,
-                metadata,
-              },
-            })
-        );
+        });
         break;
       } catch (err) {
         // Detect abort errors from the synthesized errorMessage

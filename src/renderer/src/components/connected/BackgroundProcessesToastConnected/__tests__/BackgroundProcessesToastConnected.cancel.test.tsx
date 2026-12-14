@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-// The X replaces the modal's Cancel, so it must match it: kill the command,
-// remove the partial folder, and leave no FAILED or "Cloning…" row.
-//
 // @vitest-environment jsdom
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -16,7 +13,9 @@ import backgroundProcessesReducer, {
   ProcessStatus,
 } from "@renderer/state/slices/backgroundProcessesSlice";
 import cloneReducer from "@renderer/state/slices/cloneSlice";
-import { trackCloneCancellation } from "@renderer/utils/cloneCancellation";
+import longRunningOperationsReducer, {
+  setInFlightCommands,
+} from "@renderer/state/slices/longRunningOperationsSlice";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,7 +51,7 @@ vi.mock("@renderer/state/actions/loreLoadRepository", () => ({
   ),
 }));
 
-const CANCEL_LABEL = "clone.toast.cancel";
+const CANCEL_LABEL = "activity.cancel";
 
 let loreCancelMock: ReturnType<typeof vi.fn>;
 let cleanupPartialCloneMock: ReturnType<typeof vi.fn>;
@@ -63,6 +62,7 @@ const createStore = () =>
       backgroundProcesses: backgroundProcessesReducer,
       clone: cloneReducer,
       alertBanners: alertBannersReducer,
+      longRunningOperations: longRunningOperationsReducer,
     },
     middleware: (getDefaultMiddleware) =>
       getDefaultMiddleware({ serializableCheck: false }).concat(
@@ -101,7 +101,9 @@ beforeEach(() => {
 });
 
 describe("BackgroundProcessesToastConnected — cancel", () => {
-  it("cancels a running clone the same way the modal's Cancel did", async () => {
+  const startCloneAwaitingCommand = async (
+    store: ReturnType<typeof createStore>
+  ) => {
     let cloneCommandId: string | undefined;
     let rejectClone: ((err: Error) => void) | undefined;
     awaitLoreInvokeMock.mockImplementation(
@@ -119,39 +121,98 @@ describe("BackgroundProcessesToastConnected — cancel", () => {
         return Promise.resolve({ status: 0 });
       }
     );
-
-    const store = createStore();
-    renderToast(store);
     let thunk!: ReturnType<typeof startClone>;
     await act(async () => {
       thunk = startClone(store);
-      trackCloneCancellation(thunk);
       await vi.waitFor(() => expect(cloneCommandId).toBeTruthy());
+      store.dispatch(
+        setInFlightCommands([
+          {
+            commandId: cloneCommandId!,
+            command: "repositoryClone",
+            repositoryPath: "/tmp/clone-cancel",
+            phase: "working",
+            trigger: "user",
+            cancellable: true,
+            startedAt: Date.now() - 4000,
+          },
+        ])
+      );
     });
+    return {
+      thunk,
+      cloneCommandId: cloneCommandId!,
+      rejectClone: (err: Error) => rejectClone?.(err),
+    };
+  };
+
+  it("shows a modal clone as a single in-progress entry, the activity row", async () => {
+    const store = createStore();
+    renderToast(store);
+    await startCloneAwaitingCommand(store);
+
+    expect(store.getState().backgroundProcesses.processes).toEqual([]);
+    expect(Object.keys(store.getState().clone.inFlight)).toHaveLength(1);
+    expect(screen.getAllByTestId("activity-row")).toHaveLength(1);
+    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+    expect(screen.queryByText(/clone\.toast\.cloning/)).toBeNull();
+    expect(screen.getAllByRole("button", { name: CANCEL_LABEL })).toHaveLength(
+      1
+    );
+  });
+
+  it("cancels a running clone from its activity row", async () => {
+    const store = createStore();
+    renderToast(store);
+    const { thunk, cloneCommandId, rejectClone } =
+      await startCloneAwaitingCommand(store);
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: CANCEL_LABEL }));
     });
 
     expect(loreCancelMock).toHaveBeenCalledWith(cloneCommandId);
-    // Killing the worker surfaces as a failed invoke.
     await act(async () => {
-      rejectClone?.(new Error("aborted (worker terminated)"));
+      rejectClone(Object.assign(new Error("Aborted"), { name: "AbortError" }));
       await thunk;
-      await vi.waitFor(() =>
-        expect(cleanupPartialCloneMock).toHaveBeenCalledWith(
-          "/tmp/clone-cancel",
-          expect.any(String)
-        )
-      );
+      store.dispatch(setInFlightCommands([]));
     });
+    expect(cleanupPartialCloneMock).toHaveBeenCalledWith(
+      "/tmp/clone-cancel",
+      expect.any(String)
+    );
     const state = store.getState();
     expect(state.backgroundProcesses.processes).toEqual([]);
     expect(state.clone.inFlight).toEqual({});
     expect(state.alertBanners).toEqual(
       alertBannersReducer(undefined, { type: "" })
     );
-    expect(screen.queryByRole("button", { name: CANCEL_LABEL })).toBeNull();
+    expect(screen.queryByTestId("activity-row")).toBeNull();
+  });
+
+  it("keeps the failure toast for a modal clone that fails", async () => {
+    const store = createStore();
+    renderToast(store);
+    const { thunk, rejectClone } = await startCloneAwaitingCommand(store);
+
+    await act(async () => {
+      rejectClone(new Error("permission denied"));
+      await thunk;
+      store.dispatch(setInFlightCommands([]));
+    });
+
+    expect(store.getState().clone.inFlight).toEqual({});
+    expect(store.getState().backgroundProcesses.processes).toEqual([
+      expect.objectContaining({
+        baseType: "lore/repositoryClone",
+        status: ProcessStatus.FAILED,
+        messageKey: "clone.toast.cloningRepository",
+        messageParams: { repositoryName: "org/repo" },
+        errorMessage: "permission denied",
+      }),
+    ]);
+    expect(screen.getByText("permission denied")).toBeTruthy();
+    expect(screen.queryByTestId("activity-row")).toBeNull();
   });
 
   it("shows no X on rows it cannot cancel", () => {

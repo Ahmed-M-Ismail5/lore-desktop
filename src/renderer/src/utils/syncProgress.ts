@@ -80,7 +80,7 @@ function realizationValue(
   );
 }
 
-export function isSameProgress(a: SyncProgress, b: SyncProgress): boolean {
+function isSameProgress(a: SyncProgress, b: SyncProgress): boolean {
   return (
     a.phase === b.phase &&
     a.value === b.value &&

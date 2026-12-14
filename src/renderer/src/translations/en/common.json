@@ -625,7 +625,6 @@
   "clone.modal.submit": "Clone",
   "clone.toast.cloning": "Cloning repository",
   "clone.toast.cloningRepository": "Cloning {{repositoryName}}",
-  "clone.toast.cancel": "Cancel clone",
   "clone.row.cloning": "Cloning…",
   "clone.button.cloningTooltip": "{{repoName}} is being cloned",
   "createRepository.toast.creating": "Creating repository",

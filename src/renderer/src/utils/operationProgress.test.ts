@@ -5,7 +5,6 @@ import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  cloneProgress,
   nextCommitProgress,
   nextMergeProgress,
   nextPushProgress,
@@ -26,7 +25,6 @@ import type {
   LoreFileResetCountData,
   LoreFileStageCountData,
   LoreFileUnstageCountData,
-  LoreRepositoryCloneCountData,
   LoreRevisionCommitCountData,
 } from "@lore-vcs/sdk/types";
 import type {
@@ -327,53 +325,6 @@ describe("nextResetProgress", () => {
     expect(nextResetProgress(measured, resetEvent({ fileResetCount: 5 }))).toBe(
       measured
     );
-  });
-});
-
-describe("cloneProgress", () => {
-  const count = (
-    fields: Partial<LoreRepositoryCloneCountData>
-  ): LoreRepositoryCloneCountData => ({
-    fileComplete: 0,
-    fileRetain: 0,
-    fileReplace: 0,
-    fileCount: 0,
-    fileInflight: 0,
-    fragmentInflight: 0,
-    bytesTransferred: 0,
-    bytesTotal: 0,
-    discoveryComplete: false,
-    ...fields,
-  });
-
-  it("prefers bytes over files for the percentage", () => {
-    expect(
-      cloneProgress(
-        count({
-          fileComplete: 9,
-          fileCount: 10,
-          bytesTransferred: 100,
-          bytesTotal: 1000,
-        })
-      )
-    ).toEqual({
-      phase: "writing",
-      value: 10,
-      filesDone: 9,
-      filesTotal: 10,
-      bytesDone: 100,
-      bytesTotal: 1000,
-    });
-  });
-
-  it("keeps the file-count percentage without a byte total", () => {
-    expect(cloneProgress(count({ fileComplete: 9, fileCount: 10 })).value).toBe(
-      90
-    );
-  });
-
-  it("is indeterminate with no totals at all", () => {
-    expect(cloneProgress(count({})).value).toBeUndefined();
   });
 });
 

@@ -50,8 +50,7 @@ export interface IInitialStateType {
   isExpanded: boolean;
 }
 
-// Not bound to the open repo: a repo switch must not drop a background clone's
-// row, which keeps receiving progress.
+// Not bound to the open repo: a repo switch must not drop a failed clone's row.
 const REPOSITORY_INDEPENDENT_TYPES = new Set(["lore/repositoryClone"]);
 
 // Count rows that stay collapsed while counting; a revisions page is a

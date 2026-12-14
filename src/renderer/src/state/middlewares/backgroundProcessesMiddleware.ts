@@ -67,6 +67,8 @@ const UNSEEDED_PROGRESS_REPORTING_TYPES = new Set([
   "lore/fileReset",
 ]);
 
+const ACTIVITY_ROW_TYPES = new Set(["lore/repositoryClone"]);
+
 const messageKeyMap: Record<string, string> = {
   "lore/branchArchive": "branches.toast.archiving",
   "lore/branchMerge": "branches.toast.merging",
@@ -184,7 +186,7 @@ export const backgroundProcessesMiddleware: Middleware = (
     const message = getMessage(baseType, action.meta.arg);
     const { requestId } = action.meta;
 
-    if (action.type.endsWith("/pending")) {
+    if (action.type.endsWith("/pending") && !ACTIVITY_ROW_TYPES.has(baseType)) {
       storeApi.dispatch(
         addBackgroundProcess({
           id: requestId,

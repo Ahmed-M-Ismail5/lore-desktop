@@ -282,31 +282,7 @@ describe("loreMiddleware batched fold", () => {
     expect(entryDispatches).toEqual([["b-local"], ["b-remote"]]);
   });
 
-  it("dispatches clone progress once per batch, using the latest value", () => {
-    const progress = (fileComplete: number) =>
-      tagged(LoreEventTag.REPOSITORY_CLONE_PROGRESS, {
-        count: { fileComplete, fileCount: 10 },
-      });
-
-    subscribers[subscribers.length - 1](
-      [progress(1), progress(5), progress(9)],
-      {
-        commandId: "cmd-clone",
-        metadata: { cloneOwner: "owner-1", progressRequestId: "req-1" },
-      }
-    );
-
-    const progressDispatches = dispatch.mock.calls.filter(([action]) =>
-      action.type.includes("setBackgroundProcessProgress")
-    );
-    expect(progressDispatches).toHaveLength(1);
-    expect(progressDispatches[0][0].payload).toEqual({
-      id: "req-1",
-      progress: { phase: "writing", value: 90, filesDone: 9, filesTotal: 10 },
-    });
-  });
-
-  it("skips clone progress for a clone that has no toast row", () => {
+  it("dispatches nothing for clone progress: the clone has no toast row", () => {
     subscribers[subscribers.length - 1](
       [
         tagged(LoreEventTag.REPOSITORY_CLONE_PROGRESS, {
@@ -317,71 +293,5 @@ describe("loreMiddleware batched fold", () => {
     );
 
     expect(dispatch).not.toHaveBeenCalled();
-  });
-
-  it("throttles clone progress across batches", () => {
-    const now = vi.spyOn(Date, "now");
-    const emitProgress = (at: number, fileComplete: number) => {
-      now.mockReturnValue(at);
-      subscribers[subscribers.length - 1](
-        [
-          tagged(LoreEventTag.REPOSITORY_CLONE_PROGRESS, {
-            count: { fileComplete, fileCount: 10 },
-          }),
-        ],
-        {
-          commandId: "cmd-clone-throttle",
-          metadata: { cloneOwner: "owner-1", progressRequestId: "req-2" },
-        }
-      );
-    };
-
-    emitProgress(10_000, 1);
-    emitProgress(10_050, 2);
-    emitProgress(10_200, 3);
-    emitProgress(10_250, 4);
-    now.mockRestore();
-
-    const filesDone = dispatch.mock.calls
-      .filter(([action]) =>
-        action.type.includes("setBackgroundProcessProgress")
-      )
-      .map(([action]) => action.payload.progress.filesDone);
-    expect(filesDone).toEqual([1, 4]);
-  });
-
-  // Observed on a real clone: 882 of 1191 progress dispatches repeated the
-  // previous value while a large file downloaded.
-  it("skips clone progress that has not changed since the last dispatch", () => {
-    const now = vi.spyOn(Date, "now");
-    const emitProgress = (at: number, fileComplete: number) => {
-      now.mockReturnValue(at);
-      subscribers[subscribers.length - 1](
-        [
-          tagged(LoreEventTag.REPOSITORY_CLONE_PROGRESS, {
-            count: { fileComplete, fileCount: 10 },
-          }),
-        ],
-        {
-          commandId: "cmd-clone-unchanged",
-          metadata: { cloneOwner: "owner-1", progressRequestId: "req-3" },
-        }
-      );
-    };
-
-    emitProgress(20_000, 1);
-    emitProgress(20_300, 1);
-    emitProgress(20_600, 1);
-    emitProgress(20_610, 2);
-    now.mockRestore();
-
-    const filesDone = dispatch.mock.calls
-      .filter(([action]) =>
-        action.type.includes("setBackgroundProcessProgress")
-      )
-      .map(([action]) => action.payload.progress.filesDone);
-    // The change at 20_610 still waits out the window from the last dispatch
-    // (20_000), which the unchanged ticks did not reset.
-    expect(filesDone).toEqual([1, 2]);
   });
 });

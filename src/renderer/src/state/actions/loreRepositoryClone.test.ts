@@ -326,60 +326,24 @@ describe("loreRepositoryClone argument forwarding", () => {
   });
 });
 
-describe("loreRepositoryClone progress metadata", () => {
-  const captureCloneMetadata = () => {
-    const captured: unknown[] = [];
-    awaitLoreInvokeMock.mockImplementation(
-      (options: AwaitLoreInvokeOptions<unknown>) => {
-        if (options.args.loreLibCall === "repositoryClone") {
-          captured.push(options.args.metadata);
-          return Promise.resolve({ status: 0 });
-        }
-        return authOk(options);
-      }
-    );
-    return captured;
-  };
-
-  const run = (showProgress?: boolean) =>
+describe("loreRepositoryClone activity row", () => {
+  const run = () =>
     loreRepositoryClone({
       repositoryName: "org/repo",
       repositoryUrl: REPOSITORY_URL,
       serverUrl: SERVER_URL,
       localPath: "/tmp/clone-progress",
-      showProgress,
+      showProgress: true,
     })(
       vi.fn().mockReturnValue({ unwrap: () => Promise.resolve(undefined) }),
       vi.fn(),
       undefined
     );
 
-  // loreMiddleware routes clone progress to the toast row keyed by this id;
-  // without it the row never updates.
-  it("tags the clone invoke with the thunk's requestId when showProgress is set", async () => {
-    const captured = captureCloneMetadata();
-
-    const action = await run(true);
-
-    expect(captured).toEqual([
-      {
-        cloneOwner: expect.any(String),
-        progressRequestId: action.meta.requestId,
-      },
-    ]);
-  });
-
-  it("omits progressRequestId when there is no toast row to update", async () => {
-    const captured = captureCloneMetadata();
-
-    await run();
-
-    expect(captured).toEqual([{ cloneOwner: expect.any(String) }]);
-  });
-
-  it("registers every attempt as owning the progress row while it runs", async () => {
+  it("leaves every attempt to the activity row, with only its owner as metadata", async () => {
     vi.useFakeTimers();
-    const attempts: Array<{ id: string; owned: boolean }> = [];
+    const attempts: Array<{ id: string; owned: boolean; metadata: unknown }> =
+      [];
     let calls = 0;
     awaitLoreInvokeMock.mockImplementation(
       (options: AwaitLoreInvokeOptions<unknown>) => {
@@ -389,6 +353,7 @@ describe("loreRepositoryClone progress metadata", () => {
         attempts.push({
           id: options.args.commandId,
           owned: isProgressRowCommand(options.args.commandId),
+          metadata: options.args.metadata,
         });
         return calls++ === 0
           ? Promise.reject(new Error(REPORTED_ERROR))
@@ -396,57 +361,14 @@ describe("loreRepositoryClone progress metadata", () => {
       }
     );
 
-    const promise = run(true);
+    const promise = run();
     await vi.advanceTimersByTimeAsync(5_000);
     await promise;
 
     expect(attempts).toHaveLength(2);
-    expect(attempts.map((a) => a.owned)).toEqual([true, true]);
+    expect(attempts.map((a) => a.owned)).toEqual([false, false]);
     expect(attempts[0].id).not.toBe(attempts[1].id);
-    expect(attempts.some((a) => isProgressRowCommand(a.id))).toBe(false);
-  });
-
-  it("does not register the attempt without a progress row", async () => {
-    let owned: boolean | undefined;
-    awaitLoreInvokeMock.mockImplementation(
-      (options: AwaitLoreInvokeOptions<unknown>) => {
-        if (options.args.loreLibCall !== "repositoryClone") {
-          return authOk(options);
-        }
-        owned = isProgressRowCommand(options.args.commandId);
-        return Promise.resolve({ status: 0 });
-      }
-    );
-
-    await run();
-
-    expect(owned).toBe(false);
-  });
-
-  it("keeps the same progressRequestId across retries", async () => {
-    vi.useFakeTimers();
-    const captured: Array<{ progressRequestId?: string }> = [];
-    let calls = 0;
-    awaitLoreInvokeMock.mockImplementation(
-      (options: AwaitLoreInvokeOptions<unknown>) => {
-        if (options.args.loreLibCall !== "repositoryClone") {
-          return authOk(options);
-        }
-        captured.push(options.args.metadata as { progressRequestId?: string });
-        return calls++ === 0
-          ? Promise.reject(new Error(REPORTED_ERROR))
-          : Promise.resolve({ status: 0 });
-      }
-    );
-
-    const promise = run(true);
-    await vi.advanceTimersByTimeAsync(5_000);
-    const action = await promise;
-
-    expect(captured).toHaveLength(2);
-    expect(captured.map((m) => m.progressRequestId)).toEqual([
-      action.meta.requestId,
-      action.meta.requestId,
-    ]);
+    expect(attempts[0].metadata).toEqual({ cloneOwner: expect.any(String) });
+    expect(attempts[1].metadata).toEqual(attempts[0].metadata);
   });
 });

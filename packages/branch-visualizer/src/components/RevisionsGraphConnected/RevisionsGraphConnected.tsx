@@ -952,11 +952,15 @@ export const RevisionsGraphConnected = ({
   const isOtherUsersPersonalBranch = useCallback(
     (branchId: string): boolean => {
       if (!currentUser) return false;
-      const branch = branchesById[branchId];
+      const branch =
+        branchesById[branchId] ??
+        (Object.prototype.hasOwnProperty.call(archivedBranches, branchId)
+          ? archivedBranches[branchId]
+          : undefined);
       if (!branch) return false;
       return isPersonal(branch) && branch.creator !== currentUser.id;
     },
-    [branchesById, currentUser]
+    [branchesById, archivedBranches, currentUser]
   );
 
   const isSelectableBranch = useCallback(
@@ -1351,8 +1355,11 @@ export const RevisionsGraphConnected = ({
     for (const b of branches) {
       if (isOtherUsersPersonalBranch(b.id)) lookup[b.id] = true;
     }
+    for (const id of revealedArchivedBranchIds) {
+      if (isOtherUsersPersonalBranch(id)) lookup[id] = true;
+    }
     return lookup;
-  }, [branches, isOtherUsersPersonalBranch]);
+  }, [branches, revealedArchivedBranchIds, isOtherUsersPersonalBranch]);
 
   const translate = useCallback(
     (key: string, options?: { name: string }) => t(key, options),
@@ -1459,10 +1466,30 @@ export const RevisionsGraphConnected = ({
     const toNode = graphStructure.nodes[edge.to];
     const appearance = appearanceCache.get("edge", edgeId);
     if (!fromNode || !toNode || !appearance) return null;
+    const anchorNodeId =
+      toNode.branchId === edge.ownerBranchId ||
+      fromNode.branchId !== edge.ownerBranchId
+        ? edge.to
+        : edge.from;
     return (
       <GraphEdge
         key={edge.id}
         {...buildEdgeProps(appearance, edge, fromNode, toNode, ownerLaneY)}
+        onClick={
+          appearance.clickable
+            ? (e) =>
+                handleBranchLabelPrimaryClick(
+                  edge.ownerBranchId,
+                  anchorNodeId,
+                  e
+                )
+            : undefined
+        }
+        onDoubleClick={
+          appearance.clickable
+            ? (e) => handleBranchLabelDoubleClick(edge.ownerBranchId, e)
+            : undefined
+        }
         onRightClick={
           appearance.interactive
             ? (e) => handleEdgeClick(edge.ownerBranchId, e)

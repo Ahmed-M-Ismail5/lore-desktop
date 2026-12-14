@@ -17,6 +17,8 @@ export interface IEdgeProps {
   curveShape?: CurveShape;
   ownerLaneY?: number;
   onRightClick?: (event: React.MouseEvent) => void;
+  onClick?: (event: React.MouseEvent) => void;
+  onDoubleClick?: (event: React.MouseEvent) => void;
 }
 
 export const GraphEdge = ({
@@ -26,6 +28,8 @@ export const GraphEdge = ({
   curveShape = CurveShape.L_SHAPE,
   ownerLaneY = 0,
   onRightClick,
+  onClick,
+  onDoubleClick,
 }: IEdgeProps) => {
   const { vars, attrs, tooltipBranchName, tooltipBranchNames } = appearance;
   const hasNames = !!tooltipBranchNames && tooltipBranchNames.length > 0;
@@ -37,10 +41,10 @@ export const GraphEdge = ({
     () => ({ ...vars, d }) as CSSProperties,
     [vars, d]
   );
+  const clickable = !!(onClick || onDoubleClick || onRightClick);
   const hitStyle = useMemo(
-    () =>
-      ({ d, cursor: onRightClick ? "pointer" : undefined }) as CSSProperties,
-    [d, onRightClick]
+    () => ({ d, cursor: clickable ? "pointer" : undefined }) as CSSProperties,
+    [d, clickable]
   );
 
   return (
@@ -55,6 +59,8 @@ export const GraphEdge = ({
         className="edge-hit"
         style={hitStyle}
         onContextMenu={onRightClick}
+        onClick={onClick}
+        onDoubleClick={onDoubleClick}
         {...(hasNames
           ? { "data-branch-names": JSON.stringify(tooltipBranchNames) }
           : tooltipBranchName

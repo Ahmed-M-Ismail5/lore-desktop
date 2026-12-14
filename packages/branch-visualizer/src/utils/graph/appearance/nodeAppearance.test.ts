@@ -29,7 +29,7 @@ describe("resolveNodeAppearance", () => {
     return node;
   };
 
-  it("current personal radius 10, other personal 8, tracked regular 12 with initials; the pushed revision on the current personal branch is marked pushed and one on main is not; under ctxRewound the synced feature-t node shows the rewind icon; another user's revealed-archived personal node stays interactive", () => {
+  it("current personal radius 10, other personal 8, tracked regular 12 with initials; the pushed revision on the current personal branch is marked pushed and one on main is not; under ctxRewound the synced feature-t node shows the rewind icon; another user's revealed-archived personal node is not interactive", () => {
     expect(
       resolveNodeAppearance(revisionNode(cases.nodes.currentPersonal), ctx)
         ?.radius
@@ -66,7 +66,7 @@ describe("resolveNodeAppearance", () => {
         revisionNode(cases.nodes.revealedArchivedPersonal),
         ctx
       )?.interactive
-    ).toBe(true);
+    ).toBe(false);
     expect(
       resolveNodeAppearance(revisionNode(cases.nodes.otherPersonal), ctx)
         ?.interactive

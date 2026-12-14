@@ -121,7 +121,6 @@ describe("resolveLabelAppearance", () => {
     ]);
     expect(attrKeys(cases.labels.otherPersonal)).toEqual(["data-personal"]);
     expect(attrKeys(cases.labels.revealedArchivedPersonal)).toEqual([
-      "data-interactive",
       "data-personal",
       "data-revealed-archived",
     ]);

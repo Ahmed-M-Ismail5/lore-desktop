@@ -200,14 +200,15 @@ describe("graphStyles", () => {
     );
   });
 
-  it("every edge of a branch brightens to 1.35 while the pointer is over any element of its group, scoped under graphRootClass", () => {
+  it("every edge of a branch brightens to 1.35 while the pointer is over any element of its group, except edges of another user's personal branch, scoped under graphRootClass", () => {
     const hoverRule = GRAPH_STYLE_RULES.find(
-      (rule) => rule.selector === "[data-branch-id]:hover .edge"
+      (rule) =>
+        rule.selector === "[data-branch-id]:hover .edge:not([data-inert])"
     );
     expect(hoverRule?.declarations).toEqual({ filter: "brightness(1.35)" });
     const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
     expect(css).toContain(
-      `.${graphRootClass} [data-branch-id]:hover .edge { filter: brightness(1.35); }`
+      `.${graphRootClass} [data-branch-id]:hover .edge:not([data-inert]) { filter: brightness(1.35); }`
     );
   });
 

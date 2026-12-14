@@ -69,6 +69,7 @@ export interface IExpectedEdge {
   dash: string | null;
   tooltip: string | string[] | null;
   interactive: boolean;
+  clickable: boolean;
 }
 
 export interface IExpectedNode {
@@ -338,20 +339,30 @@ const solid = (
   color: HexColor,
   thickness: number,
   tooltip: string | string[] | null,
-  interactive = true
-): IExpectedEdge => ({ color, thickness, dash: null, tooltip, interactive });
+  interactive = true,
+  clickable = interactive
+): IExpectedEdge => ({
+  color,
+  thickness,
+  dash: null,
+  tooltip,
+  interactive,
+  clickable,
+});
 
 const dashed = (
   color: HexColor,
   thickness: number,
   tooltip: string | string[] | null,
-  interactive = true
+  interactive = true,
+  clickable = interactive
 ): IExpectedEdge => ({
   color,
   thickness,
   dash: getDashArray(thickness),
   tooltip,
   interactive,
+  clickable,
 });
 
 const node = (
@@ -429,7 +440,10 @@ export const buildAppearanceFixture = () => {
 
   const shared = {
     branchesWithColorById,
-    otherUsersPersonalBranchIds: toLookup(["personal-other"]),
+    otherUsersPersonalBranchIds: toLookup([
+      "personal-other",
+      "personal-archived-other",
+    ]),
     currentUserId: ME,
     skippedRevisionIds: new Set(["r3"]),
     pushedRevisionsMap: { pm1: true },
@@ -565,7 +579,8 @@ export const buildAppearanceFixture = () => {
       [cases.edges.otherPersonal]: solid(
         PERSONAL_BRANCH_HEX,
         1,
-        PERSONAL_OTHER_DISPLAY_NAME
+        PERSONAL_OTHER_DISPLAY_NAME,
+        false
       ),
       [cases.edges.mergeIntoFeature]: solid(MAIN_HEX, 4, "main"),
       [cases.edges.featureSpine]: solid(FEATURE_T_HEX, 2, "feature-t"),
@@ -585,7 +600,8 @@ export const buildAppearanceFixture = () => {
       [cases.edges.revealedArchivedPersonal]: solid(
         ARCHIVED_LINEAGE_HEX,
         1,
-        "archived_personal-archived-other"
+        "archived_personal-archived-other",
+        false
       ),
       [cases.edges.revealedArchivedRegular]: solid(
         ARCHIVED_LINEAGE_HEX,
@@ -630,7 +646,8 @@ export const buildAppearanceFixture = () => {
       [cases.nodes.feature]: node(FEATURE_T_HEX, NODE_RADIUS),
       [cases.nodes.revealedArchivedPersonal]: node(
         ARCHIVED_LINEAGE_HEX,
-        PERSONAL_BRANCH_NODE_RADIUS
+        PERSONAL_BRANCH_NODE_RADIUS,
+        { interactive: false }
       ),
       [cases.nodes.revealedArchivedRegular]: node(
         ARCHIVED_LINEAGE_HEX,

@@ -26,8 +26,11 @@ export interface IEdgeAppearanceContext {
   rewoundRevisionIds: Set<string>;
   revealedArchivedBranchIds: Record<string, true>;
   archivedBranches: Record<string, LoreBranchListEntryEventData>;
+  otherUsersPersonalBranchIds: Record<string, true>;
   t: TTranslate;
   menuEnabled: boolean;
+  switchEnabled: boolean;
+  selectEnabled: boolean;
 }
 
 export interface IEdgeVars {
@@ -59,6 +62,7 @@ export interface IEdgeAppearance {
   tooltipBranchName: string | undefined;
   tooltipBranchNames: string[] | undefined;
   interactive: boolean;
+  clickable: boolean;
 }
 
 const TRACKED_THICKNESS = 4;
@@ -129,7 +133,14 @@ export const resolveEdgeAppearance = (
     tooltipBranchName = undefined;
   }
 
-  const interactive = ctx.menuEnabled && !isArchivedLineage;
+  const isOtherUsersPersonal =
+    edge.ownerBranchId in ctx.otherUsersPersonalBranchIds;
+  const interactive =
+    ctx.menuEnabled && !isArchivedLineage && !isOtherUsersPersonal;
+  const clickable =
+    (ctx.menuEnabled || ctx.switchEnabled || ctx.selectEnabled) &&
+    !isOtherUsersPersonal &&
+    !isArchivedLineage;
   const isRevealedArchived =
     edge.ownerBranchId in ctx.revealedArchivedBranchIds;
   const vars: IEdgeVars = {
@@ -150,6 +161,7 @@ export const resolveEdgeAppearance = (
       "data-revealed-archived": isRevealedArchived,
       "data-same-branch": isSameBranchEdge,
       "data-interactive": interactive,
+      "data-inert": isOtherUsersPersonal,
     }),
     color,
     thickness,
@@ -159,5 +171,6 @@ export const resolveEdgeAppearance = (
     tooltipBranchName,
     tooltipBranchNames,
     interactive,
+    clickable,
   };
 };

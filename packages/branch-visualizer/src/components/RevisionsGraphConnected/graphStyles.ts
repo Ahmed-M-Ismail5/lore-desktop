@@ -60,7 +60,7 @@ export const GRAPH_STYLE_RULES: IStyleRule[] = [
     },
   },
   {
-    selector: "[data-branch-id]:hover .edge",
+    selector: "[data-branch-id]:hover .edge:not([data-inert])",
     declarations: { filter: EDGE_HOVER_BRIGHTNESS },
   },
   {

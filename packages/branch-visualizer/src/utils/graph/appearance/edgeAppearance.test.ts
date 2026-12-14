@@ -35,13 +35,14 @@ describe("resolveEdgeAppearance", () => {
       tooltip:
         appearance.tooltipBranchNames ?? appearance.tooltipBranchName ?? null,
       interactive: appearance.interactive,
+      clickable: appearance.clickable,
     };
 
   const expectCase = (edgeId: string, want: IExpectedEdge, context = ctx) => {
     expect(asComparable(resolve(edgeId, context)), edgeId).toEqual(want);
   };
 
-  it("tracked edge 4 wide and solid; tracked restored edge 4 wide with dash 4 8; archived-lineage edge on the tracked branch 1 wide; sync-into-personal edge dashed with no tooltip; the archived-chain edge not interactive while still carrying its tooltip name list, another user's personal edge interactive as today; under ctxRewound the feature-t edges after the current revision are dashed rewind-coloured", () => {
+  it("tracked edge 4 wide and solid; tracked restored edge 4 wide with dash 4 8; archived-lineage edge on the tracked branch 1 wide; sync-into-personal edge dashed with no tooltip; the archived-chain edge not interactive while still carrying its tooltip name list, another user's personal edge not interactive; under ctxRewound the feature-t edges after the current revision are dashed rewind-coloured", () => {
     expectCase(
       cases.edges.trackedSolid,
       expected.edges[cases.edges.trackedSolid]
@@ -61,7 +62,7 @@ describe("resolveEdgeAppearance", () => {
     expect(
       resolve(cases.edges.syncIntoPersonal)?.isSyncIntoPersonalBranch
     ).toBe(true);
-    expect(resolve(cases.edges.otherPersonal)?.interactive).toBe(true);
+    expect(resolve(cases.edges.otherPersonal)?.interactive).toBe(false);
 
     for (const [edgeId, want] of Object.entries(expected.edges)) {
       expectCase(edgeId, want);
@@ -91,6 +92,27 @@ describe("resolveEdgeAppearance", () => {
     ).toBeNull();
     const withoutMenu = { ...ctx, menuEnabled: false };
     expect(resolve(cases.edges.feature, withoutMenu)?.interactive).toBe(false);
+  });
+
+  it("a lane is clickable when the host passes a menu, a switch or a select handler, and not when it passes none; the archived-chain lane and another user's personal lane are never clickable", () => {
+    const none = {
+      ...ctx,
+      menuEnabled: false,
+      switchEnabled: false,
+      selectEnabled: false,
+    };
+    expect(resolve(cases.edges.feature, none)?.clickable).toBe(false);
+    for (const only of [
+      { menuEnabled: true },
+      { switchEnabled: true },
+      { selectEnabled: true },
+    ]) {
+      expect(
+        resolve(cases.edges.feature, { ...none, ...only })?.clickable
+      ).toBe(true);
+    }
+    expect(resolve(cases.edges.archivedChain)?.clickable).toBe(false);
+    expect(resolve(cases.edges.otherPersonal)?.clickable).toBe(false);
   });
 
   it("vars equal today's stroke, width and dash for every fixture edge, including tracked restored and tracked archived-lineage; attrs carry the semantic flags", () => {
@@ -126,7 +148,7 @@ describe("resolveEdgeAppearance", () => {
       "data-sync-into-personal",
     ]);
     expect(attrKeys(cases.edges.otherPersonal)).toEqual([
-      "data-interactive",
+      "data-inert",
       "data-personal",
       "data-same-branch",
     ]);

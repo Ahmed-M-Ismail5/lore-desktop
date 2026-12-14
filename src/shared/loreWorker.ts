@@ -48,7 +48,8 @@ export type WorkerOutbound =
       // on its own. Kill-based cancels never produce a result message; the
       // manager synthesizes their cancelled flag from its own cancel bookkeeping.
       cancelled?: boolean;
-    };
+    }
+  | { type: "shutdown"; status: number };
 
 // repositoryStatus serves both the cheap count and the long filesystem scan.
 function isScanningStatus(args: InvokeArguments): boolean {

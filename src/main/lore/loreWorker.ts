@@ -43,11 +43,33 @@ const inFlight: Record<string, AsyncIterator<unknown> | undefined> =
 // carry cancelled: true.
 const cancelRequested = new Set<string>();
 
+let shuttingDown = false;
+
+function shutdownLore(): number {
+  try {
+    lore.shutdown();
+    return 0;
+  } catch (error) {
+    const returnCode = (error as { returnCode?: unknown } | null)?.returnCode;
+    return typeof returnCode === "number" && returnCode !== 0 ? returnCode : 1;
+  }
+}
+
 async function run(args: InvokeArguments, correlationId: string) {
   const { commandId } = args;
 
   // Defence in depth: lore.ts refuses these before routing here, but the worker
   // must not turn an unchecked name into an SDK call if it ever gets one.
+  if (shuttingDown) {
+    post({
+      type: "result",
+      commandId,
+      status: 1,
+      errorMessage: "Lore worker is shutting down",
+    });
+    return;
+  }
+
   if (!isLoreCommandName(args.loreLibCall)) {
     post({
       type: "result",
@@ -126,8 +148,10 @@ process.parentPort.on("message", (e) => {
       void inFlight[msg.commandId]?.return?.(undefined)?.catch(() => {});
     }
   } else if (msg.type === "shutdown") {
-    // A normal exit runs native teardown, unlike the parent's kill; also spares
-    // the parent its full grace window on an idle worker.
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const status = shutdownLore();
+    post({ type: "shutdown", status });
+    if (status === 0) process.exit(0);
   }
 });

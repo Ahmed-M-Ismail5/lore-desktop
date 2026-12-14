@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  DEDICATED_EXIT_GRACE_MS,
+  WORKER_EXIT_GRACE_MS,
   IDLE_EVICT_MS,
   cancel,
   recycleWorkers,
@@ -24,6 +24,12 @@ class FakeChild extends EventEmitter {
   pid = 4242;
   postMessage = vi.fn();
   kill = vi.fn(() => true);
+}
+
+function shutdownRequests(child: FakeChild): number {
+  return child.postMessage.mock.calls.filter(
+    ([msg]) => (msg as { type?: string }).type === "shutdown"
+  ).length;
 }
 
 const { forkMock, getChildren } = vi.hoisted(() => {
@@ -154,13 +160,14 @@ describe("runInWorker with an id already running", () => {
 });
 
 describe("recycleWorkers", () => {
-  it("kills an idle shared worker so the next call forks a fresh one", () => {
+  it("asks an idle shared worker to shut down so the next call forks a fresh one", () => {
     runInWorker(listArgs({ commandId: "a" }), vi.fn());
     const first = getChildren()[0];
     first.emit("message", { type: "result", commandId: "a", status: 0 });
 
     recycleWorkers();
-    expect(first.kill).toHaveBeenCalled();
+    expect(shutdownRequests(first)).toBe(1);
+    expect(first.kill).not.toHaveBeenCalled();
 
     runInWorker(listArgs({ commandId: "b" }), vi.fn());
     expect(forkMock).toHaveBeenCalledTimes(2);
@@ -176,7 +183,8 @@ describe("recycleWorkers", () => {
 
     first.emit("message", { type: "result", commandId: "a", status: 0 });
     expect(await p).toEqual({ status: 0, errorMessage: undefined });
-    expect(first.kill).toHaveBeenCalled();
+    expect(shutdownRequests(first)).toBe(1);
+    expect(first.kill).not.toHaveBeenCalled();
   });
 
   it("routes calls made after a recycle to a new worker", () => {
@@ -237,13 +245,14 @@ describe("recycleWorkers", () => {
 
   // revisionHistory reads go remote, so this worker keeps stale credentials
   // just as the shared one does and has to be recycled with it.
-  it("kills an idle revisionHistory worker so the next read forks a fresh one", () => {
+  it("asks an idle revisionHistory worker to shut down so the next read forks a fresh one", () => {
     runInWorker(revisionArgs({ commandId: "r1" }), vi.fn());
     const first = getChildren()[0];
     first.emit("message", { type: "result", commandId: "r1", status: 0 });
 
     recycleWorkers();
-    expect(first.kill).toHaveBeenCalled();
+    expect(shutdownRequests(first)).toBe(1);
+    expect(first.kill).not.toHaveBeenCalled();
 
     runInWorker(revisionArgs({ commandId: "r2" }), vi.fn());
     expect(forkMock).toHaveBeenCalledTimes(2);
@@ -274,7 +283,8 @@ describe("recycleWorkers", () => {
 
     first.emit("message", { type: "result", commandId: "r1", status: 0 });
     expect(await p1).toEqual({ status: 0, errorMessage: undefined });
-    expect(first.kill).toHaveBeenCalled();
+    expect(shutdownRequests(first)).toBe(1);
+    expect(first.kill).not.toHaveBeenCalled();
   });
 
   // The #747 guarantee: cancelling every command on a revisionHistory worker
@@ -479,7 +489,7 @@ describe("runInWorker — clone and scan (dedicated workers)", () => {
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
     await p;
     child.emit("exit", 0);
-    vi.advanceTimersByTime(DEDICATED_EXIT_GRACE_MS * 2);
+    vi.advanceTimersByTime(WORKER_EXIT_GRACE_MS * 2);
     expect(child.kill).not.toHaveBeenCalled();
   });
 
@@ -488,10 +498,163 @@ describe("runInWorker — clone and scan (dedicated workers)", () => {
     const child = getChildren()[0];
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
     await p;
-    vi.advanceTimersByTime(DEDICATED_EXIT_GRACE_MS - 1);
+    vi.advanceTimersByTime(WORKER_EXIT_GRACE_MS - 1);
     expect(child.kill).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(child.kill).toHaveBeenCalled();
+  });
+});
+
+function branchDiffArgs(over: Partial<InvokeArguments> = {}): InvokeArguments {
+  return {
+    commandId: "cmd-1",
+    loreLibCall: "branchDiff" as InvokeArguments["loreLibCall"],
+    loreLibArgs: {},
+    repositoryPath: "/repo",
+    ...over,
+  };
+}
+
+describe("dedicated worker shutdown after its result", () => {
+  it.each([
+    ["status --scan", scanArgs],
+    ["clone", cloneArgs],
+    ["branchDiff", branchDiffArgs],
+  ])(
+    "%s: resolves the result, then shuts the worker down and lets it exit",
+    async (_label, makeArgs) => {
+      const p = runInWorker(makeArgs(), vi.fn());
+      const child = getChildren()[0];
+
+      child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+      expect(await p).toEqual({ status: 0, errorMessage: undefined });
+      expect(shutdownRequests(child)).toBe(1);
+
+      child.emit("message", { type: "shutdown", status: 0 });
+      child.emit("exit", 0);
+      vi.advanceTimersByTime(WORKER_EXIT_GRACE_MS * 2);
+
+      expect(child.kill).not.toHaveBeenCalled();
+    }
+  );
+
+  it("kills the worker when its shutdown returns non-zero", async () => {
+    const p = runInWorker(branchDiffArgs(), vi.fn());
+    const child = getChildren()[0];
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+
+    child.emit("message", { type: "shutdown", status: 25 });
+
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(WORKER_EXIT_GRACE_MS * 2);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps its exit window when the app quits during its shutdown", async () => {
+    const p = runInWorker(cloneArgs(), vi.fn());
+    const child = getChildren()[0];
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+
+    const done = shutdownLoreWorker();
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(1);
+
+    child.emit("message", { type: "shutdown", status: 0 });
+    child.emit("exit", 0);
+    await done;
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("gives the next command a fresh worker", async () => {
+    const p = runInWorker(scanArgs(), vi.fn());
+    const first = getChildren()[0];
+    first.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+
+    runInWorker(scanArgs({ commandId: "cmd-2" }), vi.fn());
+
+    expect(getChildren()).toHaveLength(2);
+    expect(first.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.objectContaining({ commandId: "cmd-2" }),
+      })
+    );
+  });
+});
+
+describe("long-lived worker shutdown", () => {
+  it("kills an idle-evicted worker whose shutdown returns non-zero", async () => {
+    const p = runInWorker(listArgs(), vi.fn());
+    const child = getChildren()[0];
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+    vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
+    expect(shutdownRequests(child)).toBe(1);
+
+    child.emit("message", { type: "shutdown", status: 25 });
+
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("kills an idle-evicted worker that does not exit within the grace window", async () => {
+    const p = runInWorker(listArgs(), vi.fn());
+    const child = getChildren()[0];
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+    vi.advanceTimersByTime(IDLE_EVICT_MS);
+    expect(shutdownRequests(child)).toBe(1);
+
+    vi.advanceTimersByTime(WORKER_EXIT_GRACE_MS - 1);
+    expect(child.kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("still kills a recycled worker whose cancelled read has not resolved", () => {
+    runInWorker(listArgs(), vi.fn());
+    const child = getChildren()[0];
+    cancel("cmd-1");
+
+    recycleWorkers();
+
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(shutdownRequests(child)).toBe(0);
+  });
+
+  it("shuts down idle shared and revisionHistory workers at quit without a kill", async () => {
+    const pList = runInWorker(listArgs({ commandId: "l1" }), vi.fn());
+    const pHistory = runInWorker(revisionArgs({ commandId: "r1" }), vi.fn());
+    const [shared, history] = getChildren();
+    shared.emit("message", { type: "result", commandId: "l1", status: 0 });
+    history.emit("message", { type: "result", commandId: "r1", status: 0 });
+    await Promise.all([pList, pHistory]);
+
+    const done = shutdownLoreWorker();
+    expect(shutdownRequests(shared)).toBe(1);
+    expect(shutdownRequests(history)).toBe(1);
+
+    shared.emit("message", { type: "shutdown", status: 0 });
+    history.emit("message", { type: "shutdown", status: 0 });
+    shared.emit("exit", 0);
+    history.emit("exit", 0);
+    await done;
+
+    expect(shared.kill).not.toHaveBeenCalled();
+    expect(history.kill).not.toHaveBeenCalled();
+  });
+
+  it("forks fresh workers for commands after a quit-time shutdown", async () => {
+    warmupLoreWorker();
+    const shared = getChildren()[0];
+    const done = shutdownLoreWorker();
+    shared.emit("exit", 0);
+    await done;
+
+    runInWorker(listArgs(), vi.fn());
+    expect(getChildren()).toHaveLength(2);
   });
 });
 
@@ -1017,7 +1180,7 @@ describe("cancel", () => {
 });
 
 describe("shutdownLoreWorker", () => {
-  it("graceful-cancels the shared worker, resolves when it exits", async () => {
+  it("cancels the shared worker's in-flight command and kills it, resolving when it exits", async () => {
     runInWorker(listArgs(), vi.fn());
     const child = getChildren()[0];
     const done = shutdownLoreWorker();
@@ -1025,9 +1188,10 @@ describe("shutdownLoreWorker", () => {
       type: "cancel",
       commandId: "cmd-1",
     });
+    expect(shutdownRequests(child)).toBe(0);
+    expect(child.kill).toHaveBeenCalledTimes(1);
     child.emit("exit", 0);
     await done;
-    expect(child.kill).not.toHaveBeenCalled();
   });
 
   // cancel() reaches only in-flight commands. Without an explicit shutdown
@@ -1048,17 +1212,29 @@ describe("shutdownLoreWorker", () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it("still asks the shared worker to exit after cancelling its in-flight commands", async () => {
-    runInWorker(listArgs(), vi.fn());
+  it("kills a shared worker whose shutdown returns non-zero", async () => {
+    warmupLoreWorker();
+    const child = getChildren()[0];
+    const done = shutdownLoreWorker();
+    expect(shutdownRequests(child)).toBe(1);
+    expect(child.kill).not.toHaveBeenCalled();
+
+    child.emit("message", { type: "shutdown", status: 7 });
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    child.emit("exit", 1);
+    await done;
+  });
+
+  it("forks a fresh shared worker for a command issued after shutdown started", async () => {
+    warmupLoreWorker();
     const child = getChildren()[0];
     const done = shutdownLoreWorker();
 
-    expect(child.postMessage).toHaveBeenCalledWith({
-      type: "cancel",
-      commandId: "cmd-1",
-    });
-    expect(child.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
-
+    runInWorker(listArgs({ commandId: "late" }), vi.fn());
+    expect(getChildren()).toHaveLength(2);
+    expect(child.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "invoke" })
+    );
     child.emit("exit", 0);
     await done;
   });
@@ -1164,40 +1340,44 @@ describe("shutdownLoreWorker", () => {
   });
 
   // reapIfRetired detaches a recycled shared worker the same way.
-  it("awaits a retired shared worker whose kill has not exited", async () => {
+  it("awaits a retired shared worker whose shutdown has not exited", async () => {
     runInWorker(listArgs({ commandId: "a" }), vi.fn());
     const child = getChildren()[0];
 
     recycleWorkers();
     child.emit("message", { type: "result", commandId: "a", status: 0 });
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(shutdownRequests(child)).toBe(1);
+    expect(child.kill).not.toHaveBeenCalled();
 
     const done = shutdownLoreWorker();
-    // Grace window plus the bounded wait for the forced kill's exit.
     await vi.advanceTimersByTimeAsync(4500);
+    expect(child.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(WORKER_EXIT_GRACE_MS);
     await done;
 
-    expect(child.kill).toHaveBeenCalledTimes(2);
+    expect(child.kill).toHaveBeenCalled();
   });
 
   // Recycling an idle shared worker detaches it too, so that kill must go
   // through killDetached or a kill that does not land leaves the process
   // invisible to shutdown.
-  it("awaits an idle shared worker detached by a recycle whose kill has not exited", async () => {
+  it("awaits an idle shared worker detached by a recycle whose shutdown has not exited", async () => {
     const p = runInWorker(listArgs({ commandId: "a" }), vi.fn());
     const child = getChildren()[0];
     child.emit("message", { type: "result", commandId: "a", status: 0 });
     await p;
 
     recycleWorkers();
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(shutdownRequests(child)).toBe(1);
 
     const done = shutdownLoreWorker();
-    // Grace window plus the bounded wait for the forced kill's exit.
     await vi.advanceTimersByTimeAsync(4500);
+    expect(child.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(WORKER_EXIT_GRACE_MS);
     await done;
 
-    expect(child.kill).toHaveBeenCalledTimes(2);
+    expect(shutdownRequests(child)).toBe(1);
+    expect(child.kill).toHaveBeenCalled();
   });
 
   // A busy revisionHistory worker is retired rather than killed, and the
@@ -1223,13 +1403,14 @@ describe("idle eviction of long-lived workers", () => {
     child.emit("message", { type: "result", commandId, status: 0 });
   }
 
-  it("kills an idle shared worker after the idle window and forks fresh next time", async () => {
+  it("shuts down an idle shared worker after the idle window and forks fresh next time", async () => {
     const p = runInWorker(listArgs(), vi.fn());
     const child = getChildren()[0];
     finish(child);
     await p;
     vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(shutdownRequests(child)).toBe(1);
+    expect(child.kill).not.toHaveBeenCalled();
 
     const onEvent = vi.fn();
     const p2 = runInWorker(listArgs({ commandId: "cmd-2" }), onEvent);
@@ -1265,15 +1446,15 @@ describe("idle eviction of long-lived workers", () => {
     vi.advanceTimersByTime(IDLE_EVICT_MS - 10);
     const p2 = runInWorker(listArgs({ commandId: "cmd-2" }), vi.fn());
     vi.advanceTimersByTime(IDLE_EVICT_MS * 2);
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(0);
     expect(getChildren()).toHaveLength(1);
 
     finish(child, "cmd-2");
     await expect(p2).resolves.toEqual({ status: 0, errorMessage: undefined });
     vi.advanceTimersByTime(IDLE_EVICT_MS - 1);
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(0);
     vi.advanceTimersByTime(2);
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(shutdownRequests(child)).toBe(1);
   });
 
   it("evicts an idle revisionHistory worker", async () => {
@@ -1282,7 +1463,8 @@ describe("idle eviction of long-lived workers", () => {
     finish(child);
     await p;
     vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(shutdownRequests(child)).toBe(1);
+    expect(child.kill).not.toHaveBeenCalled();
 
     const p2 = runInWorker(revisionArgs({ commandId: "cmd-2" }), vi.fn());
     expect(getChildren()).toHaveLength(2);
@@ -1471,7 +1653,7 @@ describe("worker roles and lifecycle", () => {
     const child = spawned();
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
     vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
-    expect(child.kill).toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(1);
     child.emit("exit", 0);
 
     expect(exits()).toMatchObject([
@@ -1523,7 +1705,7 @@ describe("worker roles and lifecycle", () => {
     const child = spawned();
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
     recycleWorkers();
-    expect(child.kill).toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(1);
     child.emit("exit", 0);
 
     expect(exits()).toMatchObject([
@@ -1531,13 +1713,13 @@ describe("worker roles and lifecycle", () => {
     ]);
   });
 
-  it("dod2: reports a retired worker killed once its last read finishes as recycle", () => {
+  it("dod2: reports a retired worker shut down once its last read finishes as recycle", () => {
     void runInWorker(revisionArgs(), vi.fn());
     const child = spawned();
     recycleWorkers();
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(0);
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
-    expect(child.kill).toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(1);
     child.emit("exit", 0);
 
     expect(exits()).toMatchObject([
@@ -1564,9 +1746,9 @@ describe("worker roles and lifecycle", () => {
     void runInWorker(listArgs(), vi.fn());
     const child = spawned();
     recycleWorkers();
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(shutdownRequests(child)).toBe(0);
     child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(shutdownRequests(child)).toBe(1);
     child.emit("exit", 0);
 
     expect(exits()).toMatchObject([

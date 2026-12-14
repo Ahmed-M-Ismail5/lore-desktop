@@ -13,7 +13,10 @@ const { logConfigureMock, loreCallMock } = vi.hoisted(() => ({
   loreCallMock: vi.fn(),
 }));
 
-const { refusedSdkMock } = vi.hoisted(() => ({ refusedSdkMock: vi.fn() }));
+const { refusedSdkMock, shutdownMock } = vi.hoisted(() => ({
+  refusedSdkMock: vi.fn(),
+  shutdownMock: vi.fn(),
+}));
 
 vi.mock("@lore-vcs/sdk", () => ({
   lore: {
@@ -22,7 +25,7 @@ vi.mock("@lore-vcs/sdk", () => ({
     storageGetFile: (...args: unknown[]) => refusedSdkMock(...args),
     storagePutFile: (...args: unknown[]) => refusedSdkMock(...args),
     repositoryDelete: (...args: unknown[]) => refusedSdkMock(...args),
-    shutdown: (...args: unknown[]) => refusedSdkMock(...args),
+    shutdown: (...args: unknown[]) => shutdownMock(...args),
   },
 }));
 
@@ -133,6 +136,7 @@ beforeEach(() => {
   installParentPort();
   loreCallMock.mockReset();
   logConfigureMock.mockReset();
+  shutdownMock.mockReset();
   vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
     exitCode = code;
     return undefined as never;
@@ -344,6 +348,7 @@ describe("loreWorker command allow-list", () => {
     await flush();
 
     expect(refusedSdkMock).not.toHaveBeenCalled();
+    expect(shutdownMock).not.toHaveBeenCalled();
     expect(logConfigureMock).not.toHaveBeenCalled();
     expect(loreCallMock).not.toHaveBeenCalled();
     expect(posted).toEqual([
@@ -450,6 +455,90 @@ describe("loreWorker shutdown", () => {
 
     send({ type: "shutdown" });
 
+    expect(shutdownMock).toHaveBeenCalledTimes(1);
     expect(exitCode).toBe(0);
+  });
+
+  it("posts the result, then calls lore.shutdown(), then exits", async () => {
+    const order: string[] = [];
+    const stream = controllableStream();
+    loreCallMock.mockReturnValue(stream.iterable);
+    shutdownMock.mockImplementation(() => {
+      order.push("lore.shutdown");
+      return 0;
+    });
+    vi.mocked(process.exit).mockImplementation(((code?: number) => {
+      exitCode = code;
+      order.push(`exit ${code}`);
+      return undefined as never;
+    }) as never);
+    await importWorker();
+
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
+    await flush();
+    stream.push({ tag: LoreEventTag.COMPLETE, data: { status: 0 } });
+    stream.end();
+    await flush();
+    order.push(posted.at(-1)?.type ?? "none");
+
+    send({ type: "shutdown" });
+
+    expect(order).toEqual(["result", "lore.shutdown", "exit 0"]);
+    expect(posted.at(-1)).toEqual({ type: "shutdown", status: 0 });
+  });
+
+  it("reports a non-zero shutdown and stays up for the parent's kill", async () => {
+    shutdownMock.mockImplementation(() => {
+      throw Object.assign(new Error("Lore error"), { returnCode: 25 });
+    });
+    await importWorker();
+
+    send({ type: "shutdown" });
+
+    expect(posted).toEqual([{ type: "shutdown", status: 25 }]);
+    expect(exitCode).toBeUndefined();
+  });
+
+  it("reports a shutdown that throws without a return code as non-zero", async () => {
+    shutdownMock.mockImplementation(() => {
+      throw new Error("boom");
+    });
+    await importWorker();
+
+    send({ type: "shutdown" });
+
+    expect(posted).toEqual([{ type: "shutdown", status: 1 }]);
+    expect(exitCode).toBeUndefined();
+  });
+
+  it("refuses an invoke that arrives after shutdown started", async () => {
+    shutdownMock.mockImplementation(() => {
+      throw Object.assign(new Error("Lore error"), { returnCode: 25 });
+    });
+    await importWorker();
+    send({ type: "shutdown" });
+
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
+    await flush();
+
+    expect(loreCallMock).not.toHaveBeenCalled();
+    expect(posted.at(-1)).toEqual({
+      type: "result",
+      commandId: "cmd-1",
+      status: 1,
+      errorMessage: "Lore worker is shutting down",
+    });
+  });
+
+  it("calls lore.shutdown() once for a repeated shutdown message", async () => {
+    shutdownMock.mockImplementation(() => {
+      throw Object.assign(new Error("Lore error"), { returnCode: 25 });
+    });
+    await importWorker();
+
+    send({ type: "shutdown" });
+    send({ type: "shutdown" });
+
+    expect(shutdownMock).toHaveBeenCalledTimes(1);
   });
 });

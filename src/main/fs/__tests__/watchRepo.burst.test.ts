@@ -57,15 +57,43 @@ const {
 const REPO = resolve("/repo");
 const join = (...segments: string[]) => [REPO, ...segments].join(PATH_SEP);
 const emit = (relative: string) => watchListener.current?.("change", relative);
+const emitRename = (relative: string) =>
+  watchListener.current?.("rename", relative);
 const fileStat = {
   isDirectory: () => false,
   isFile: () => true,
   isSymbolicLink: () => false,
-  mtimeMs: 1,
+  get mtimeMs() {
+    return Date.now();
+  },
   size: 1,
   birthtimeMs: 1,
-  ctimeMs: 1,
+  get ctimeMs() {
+    return Date.now();
+  },
 };
+const OLD = 1;
+const dirStat = (mtimeMs: number) => ({
+  isDirectory: () => true,
+  isFile: () => false,
+  isSymbolicLink: () => false,
+  mtimeMs,
+  size: 0,
+  birthtimeMs: OLD,
+  ctimeMs: mtimeMs,
+});
+const oldFileStat = (
+  overrides: { mtimeMs?: number; ctimeMs?: number } = {}
+) => ({
+  isDirectory: () => false,
+  isFile: () => true,
+  isSymbolicLink: () => false,
+  mtimeMs: OLD,
+  size: 1,
+  birthtimeMs: OLD,
+  ctimeMs: OLD,
+  ...overrides,
+});
 
 const originalPlatform = process.platform;
 
@@ -255,6 +283,211 @@ describe("watchRepo bursts", () => {
     const changes = onChanges.mock.calls[0]?.[0] as FsChangeSet;
     const reported = [...changes.added, ...changes.modified];
     expect(reported).toEqual([join("node_modules_backup", "x.js")]);
+    handle.close();
+  });
+});
+
+describe("watchRepo folder and first events", () => {
+  const flushOnce = async () => {
+    await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+  };
+  const reportedChanges = (onChanges: ReturnType<typeof vi.fn>) =>
+    onChanges.mock.calls.map((call) => call[0] as FsChangeSet);
+
+  it("never reports an existing folder on its first change event", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue(dirStat(Date.now()));
+
+    emit(["Game", "Plugins"].join(PATH_SEP));
+    await flushOnce();
+
+    expect(onChanges).not.toHaveBeenCalled();
+    handle.close();
+  });
+
+  it("never reports a folder as modified when its mtime changes", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    const folder = ["Game", "Source"].join(PATH_SEP);
+    lstat.mockResolvedValue(dirStat(OLD));
+    emit(folder);
+    await flushOnce();
+
+    lstat.mockResolvedValue(dirStat(Date.now()));
+    emit(folder);
+    await flushOnce();
+
+    expect(onChanges).not.toHaveBeenCalled();
+    handle.close();
+  });
+
+  it("still reports a new folder as added", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue({
+      ...dirStat(Date.now()),
+      birthtimeMs: Date.now(),
+    });
+
+    emitRename("NewFolder");
+    emit("NewFolder");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [join("NewFolder")], modified: [], deleted: [] },
+    ]);
+    handle.close();
+  });
+
+  it("reports a folder that replaced a file as added", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    emit("thing");
+    await flushOnce();
+    onChanges.mockClear();
+
+    lstat.mockResolvedValue(dirStat(Date.now()));
+    emit("thing");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [join("thing")], modified: [], deleted: [] },
+    ]);
+    handle.close();
+  });
+
+  it("skips an existing file not written since the watcher started", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue(oldFileStat());
+
+    emit("Default.uprojectdirs");
+    await flushOnce();
+    expect(onChanges).not.toHaveBeenCalled();
+
+    lstat.mockResolvedValue(
+      oldFileStat({ mtimeMs: Date.now(), ctimeMs: Date.now() })
+    );
+    emit("Default.uprojectdirs");
+    await flushOnce();
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [], modified: [join("Default.uprojectdirs")], deleted: [] },
+    ]);
+    handle.close();
+  });
+
+  it("reports an existing file whose ctime moved even if mtime did not", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue(oldFileStat({ ctimeMs: Date.now() }));
+
+    emit("kept-mtime.ini");
+    await flushOnce();
+
+    const [changes] = reportedChanges(onChanges);
+    expect([...changes.added, ...changes.modified]).toEqual([
+      join("kept-mtime.ini"),
+    ]);
+    handle.close();
+  });
+
+  it("reports a folder moved into the repository as added", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue(dirStat(Date.now()));
+
+    emitRename("MovedIn");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [join("MovedIn")], modified: [], deleted: [] },
+    ]);
+    handle.close();
+  });
+
+  it("never reports an existing folder whose ctime moved on a rename event", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    const folder = join("Game", "Source");
+    lstat.mockImplementation(async (target: string) =>
+      target === folder
+        ? { ...dirStat(OLD), ctimeMs: Date.now() }
+        : dirStat(OLD)
+    );
+
+    emitRename(["Game", "Source"].join(PATH_SEP));
+    await flushOnce();
+
+    expect(onChanges).not.toHaveBeenCalled();
+    expect(lstat).toHaveBeenCalledWith(join("Game"));
+    handle.close();
+  });
+
+  it("reports a folder moved in with an old birthtime when its parent changed", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    const folder = join("Content", "MovedIn");
+    lstat.mockImplementation(async (target: string) =>
+      target === folder
+        ? { ...dirStat(OLD), ctimeMs: Date.now() }
+        : dirStat(Date.now())
+    );
+
+    emitRename(["Content", "MovedIn"].join(PATH_SEP));
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [folder], modified: [], deleted: [] },
+    ]);
+    handle.close();
+  });
+
+  it("reports an indexed folder that was deleted", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue(dirStat(OLD));
+    emit("Gone");
+    await flushOnce();
+    expect(onChanges).not.toHaveBeenCalled();
+
+    lstat.mockRejectedValue(
+      Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+    );
+    emitRename("Gone");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [], modified: [], deleted: [join("Gone")] },
+    ]);
+    handle.close();
+  });
+
+  it("reports a symlinked folder that appears and is retargeted", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    const symlinkStat = (mtimeMs: number) => ({
+      isDirectory: () => false,
+      isFile: () => false,
+      isSymbolicLink: () => true,
+      mtimeMs,
+      size: 8,
+      birthtimeMs: mtimeMs,
+      ctimeMs: mtimeMs,
+    });
+    const created = Date.now();
+    lstat.mockResolvedValue(symlinkStat(created));
+    emitRename("Linked");
+    await flushOnce();
+
+    lstat.mockResolvedValue(symlinkStat(created + 1000));
+    emit("Linked");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [join("Linked")], modified: [], deleted: [] },
+      { added: [], modified: [join("Linked")], deleted: [] },
+    ]);
     handle.close();
   });
 });

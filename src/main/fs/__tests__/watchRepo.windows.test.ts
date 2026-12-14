@@ -312,6 +312,33 @@ describe("watchRepo on Windows", () => {
     expect(at(join(REPO, "Late"))).toBeUndefined();
   });
 
+  it("keeps the event type from a top-level watcher, so only a folder that appeared is added", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [".lore"], onChanges, vi.fn(), vi.fn());
+    const now = Date.now();
+    lstat.mockImplementation(async (path: string) => ({
+      isDirectory: () => true,
+      isFile: () => false,
+      isSymbolicLink: () => false,
+      mtimeMs: now,
+      size: 0,
+      birthtimeMs: path.endsWith("Existing") ? 1 : now,
+      ctimeMs: now,
+    }));
+
+    writeAt("change", join("Content", "Existing"));
+    writeAt("rename", join("Content", "Appeared"));
+    await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+
+    expect(onChanges).toHaveBeenCalledTimes(1);
+    expect(onChanges.mock.calls[0][0]).toEqual({
+      added: [join(REPO, "Content", "Appeared")],
+      modified: [],
+      deleted: [],
+    });
+    handle.close();
+  });
+
   it("keeps one recursive repository watcher off Windows", () => {
     Object.defineProperty(process, "platform", { value: "linux" });
     const handle = watchRepo(REPO, [".lore"], vi.fn(), vi.fn(), vi.fn());

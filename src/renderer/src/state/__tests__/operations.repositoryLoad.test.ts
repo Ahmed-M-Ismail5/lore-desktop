@@ -162,6 +162,7 @@ const baseState = (overrides: { isCommitting?: boolean } = {}) =>
     },
     revisions: { isCommitting: overrides.isCommitting ?? false },
     submitFlow: {},
+    filesTree: { list: {}, files: {} },
   }) as unknown as RootState;
 
 // Runs dispatched thunks for real, so their pending actions carry the args.

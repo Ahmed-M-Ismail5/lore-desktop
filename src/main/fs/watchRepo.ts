@@ -173,7 +173,7 @@ export function watchRepo(
   const startTime = Date.now();
 
   const index = new Map<string, EntryInfo>();
-  const pending = new Set<string>();
+  const pending = new Map<string, boolean>();
   // Set once a burst passes MAX_PENDING_PATHS; pending stays empty until flush.
   let overflowFolder: string | null = null;
   // Every cause of the pending overflow was a nameless (dropped-events) one.
@@ -186,6 +186,22 @@ export function watchRepo(
   // A set walked by ancestor, not scanned: an ignore file can report
   // thousands of folders, and every watcher event is checked against them.
   let dynamicExcluded = new Set<string>();
+
+  const changedSinceStart = (st: { mtimeMs: number; ctimeMs?: number }) =>
+    Math.max(st.mtimeMs, st.ctimeMs ?? 0) >=
+    startTime - EXTRA_CREATED_TIME_WINDOW;
+
+  const bornBeforeStart = (st: { birthtimeMs: number }) =>
+    st.birthtimeMs < startTime - EXTRA_CREATED_TIME_WINDOW;
+
+  const parentListingChangedSinceStart = async (p: string) => {
+    try {
+      const parent = await fsp.lstat(dirname(p));
+      return parent.mtimeMs >= startTime - EXTRA_CREATED_TIME_WINDOW;
+    } catch {
+      return true;
+    }
+  };
 
   const foldCase = (p: string) =>
     process.platform === "win32" ? p.toLowerCase() : p;
@@ -240,11 +256,11 @@ export function watchRepo(
     const modified: string[] = [];
     const deleted: string[] = [];
 
-    const paths = Array.from(pending);
+    const entries = Array.from(pending);
     pending.clear();
     const deletedDirs: string[] = [];
 
-    for (const p of paths) {
+    for (const [p, renamed] of entries) {
       if (isStaticExcluded(p) || isDynamicExcluded(p)) continue;
 
       const prev = index.get(p);
@@ -275,10 +291,20 @@ export function watchRepo(
               st.mtimeMs < startTime - EXTRA_CREATED_TIME_WINDOW;
 
           index.set(p, info);
-          if (existedBefore) {
-            modified.push(p);
-          } else {
+          if (isDir) {
+            if (
+              renamed &&
+              !existedBefore &&
+              (!isBirthtimeReliable ||
+                !bornBeforeStart(st) ||
+                (await parentListingChangedSinceStart(p)))
+            ) {
+              added.push(p);
+            }
+          } else if (!existedBefore) {
             added.push(p);
+          } else if (changedSinceStart(st)) {
+            modified.push(p);
           }
         } else {
           if (
@@ -287,7 +313,8 @@ export function watchRepo(
             prev.isDir !== info.isDir
           ) {
             index.set(p, info);
-            modified.push(p);
+            if (!isDir) modified.push(p);
+            else if (!prev.isDir) added.push(p);
           }
         }
       } catch {
@@ -343,16 +370,16 @@ export function watchRepo(
     flushTimer = undefined;
   };
 
-  const addPending = (full: string) => {
+  const addPending = (full: string, appeared: boolean) => {
     if (overflowFolder !== null) {
       overflowFolder = commonAncestor(overflowFolder, dirname(full));
       overflowUnknown = false;
       return;
     }
-    pending.add(full);
+    pending.set(full, Boolean(pending.get(full)) || appeared);
     if (pending.size <= MAX_PENDING_PATHS) return;
     let folder = dirname(full);
-    for (const p of pending) folder = commonAncestor(folder, dirname(p));
+    for (const p of pending.keys()) folder = commonAncestor(folder, dirname(p));
     // Never wider than the repository, even if a path sits at its root.
     overflowFolder = folder.length < repoAbs.length ? repoAbs : folder;
     overflowUnknown = false;
@@ -377,7 +404,8 @@ export function watchRepo(
       overflowFolder === null ? folder : commonAncestor(overflowFolder, folder);
     // Paths already pending sit outside a narrower watcher's folder; the
     // rescan must still cover them.
-    for (const p of pending) widened = commonAncestor(widened, dirname(p));
+    for (const p of pending.keys())
+      widened = commonAncestor(widened, dirname(p));
     overflowFolder = widened.length < repoAbs.length ? repoAbs : widened;
     overflowUnknown = wasIdle ? unknown : overflowUnknown && unknown;
     pending.clear();
@@ -396,7 +424,7 @@ export function watchRepo(
   // `fileName` is relative to the repository; null when the OS dropped events.
   // `scope` is the folder that watcher covers.
   const onWatchEvent = (
-    _event: string,
+    event: string,
     fileName: string | null,
     scope: string
   ) => {
@@ -427,7 +455,7 @@ export function watchRepo(
     }
     if (isDynamicExcluded(full)) return;
 
-    addPending(full);
+    addPending(full, event === "rename");
     scheduleFlush();
   };
 
@@ -461,18 +489,18 @@ export function watchRepo(
     recursive: boolean,
     // Metadata folders are watched shallowly: Lore's own index writes there
     // overflow a recursive Windows watcher.
-    onNamed: (name: string) => void = (name) =>
-      onWatchEvent("change", relative(repoAbs, join(folder, name)), folder),
+    onNamed: (name: string, event: string) => void = (name, event) =>
+      onWatchEvent(event, relative(repoAbs, join(folder, name)), folder),
     // Set for a folder whose failure must not take the other watchers down.
     onError?: (err: unknown) => void
   ): FSWatcher => {
     const startedIn = generation;
-    const next = watch(folder, { recursive }, (_event, name) => {
+    const next = watch(folder, { recursive }, (event, name) => {
       if (closed) return;
       const fileName = name ? name.toString() : null;
       if (fileName) {
         failedRestarts = 0;
-        onNamed(fileName);
+        onNamed(fileName, event);
       } else {
         if (folder === repoAbs && process.platform === "win32") {
           reconcileTopLevel();
@@ -562,7 +590,7 @@ export function watchRepo(
     }
   };
 
-  const onRootEntry = (name: string) => {
+  const onRootEntry = (name: string, event: string) => {
     const first = name.split(/[\\/]/, 1)[0];
     if (first === name) {
       // A new or removed top-level entry: attach or drop its recursive watcher.
@@ -578,7 +606,7 @@ export function watchRepo(
         }
       );
     }
-    onWatchEvent("rename", name, repoAbs);
+    onWatchEvent(event, name, repoAbs);
   };
 
   const closeWatchers = () => {

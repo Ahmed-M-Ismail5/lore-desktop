@@ -221,6 +221,144 @@ describe("repositoryFsMiddleware", () => {
     } as unknown as ReturnType<typeof lastLoadedRepositorySelector>);
   }
 
+  describe("folder events", () => {
+    const listedTree = {
+      list: {
+        "hash-1": [
+          {
+            name: "Source",
+            relativePath: "Source",
+            fullPath: "/repo/Source",
+            type: "directory",
+            children: [
+              {
+                name: "a.cpp",
+                relativePath: "Source/a.cpp",
+                fullPath: "/repo/Source/a.cpp",
+                type: "file",
+              },
+            ],
+          },
+          {
+            name: "Collapsed",
+            relativePath: "Collapsed",
+            fullPath: "/repo/Collapsed",
+            type: "directory",
+          },
+        ],
+      },
+      files: {},
+    };
+
+    it("never marks a modified folder dirty", async () => {
+      const { storeApi } = makeStoreApi({ filesTree: listedTree });
+      const { fsCallback } = install(storeApi);
+
+      await fsCallback()(null, {
+        added: [],
+        deleted: [],
+        modified: ["/repo/Source", "/repo/Collapsed"],
+      });
+
+      for (const [arg] of vi.mocked(loreMarkDirty).mock.calls) {
+        expect(arg.paths).not.toContain("/repo/Source");
+        expect(arg.paths).not.toContain("/repo/Collapsed");
+      }
+    });
+
+    it("marks the modified files of the same batch dirty but not the folder", async () => {
+      const { storeApi } = makeStoreApi({ filesTree: listedTree });
+      const { fsCallback } = install(storeApi);
+
+      await fsCallback()(null, {
+        added: [],
+        deleted: [],
+        modified: ["/repo/Source", "/repo/Source/a.cpp"],
+      });
+
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo",
+        paths: ["/repo/Source/a.cpp"],
+      });
+    });
+
+    it("still marks added and deleted folders dirty", async () => {
+      const { storeApi } = makeStoreApi({ filesTree: listedTree });
+      const { fsCallback } = install(storeApi);
+
+      await fsCallback()(null, {
+        added: ["/repo/New"],
+        deleted: ["/repo/Source"],
+        modified: [],
+      });
+
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo",
+        paths: ["/repo/New", "/repo/Source"],
+      });
+    });
+
+    it("never marks the repository root dirty", async () => {
+      const { storeApi } = makeStoreApi({ filesTree: listedTree });
+      const { fsCallback } = install(storeApi);
+
+      await fsCallback()(null, {
+        added: [],
+        deleted: [],
+        modified: ["/repo", "/repo/Source/a.cpp"],
+      });
+
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo",
+        paths: ["/repo/Source/a.cpp"],
+      });
+    });
+
+    it("skips marking and the status read for a folder-only batch", async () => {
+      const { storeApi } = makeStoreApi({ filesTree: listedTree });
+      const { fsCallback } = install(storeApi);
+
+      await fsCallback()(null, {
+        added: [],
+        deleted: [],
+        modified: ["/repo/Source"],
+      });
+
+      expect(filesTreeListDirectories).toHaveBeenCalledWith({
+        hashId: "hash-1",
+        paths: ["/Source"],
+      });
+      expect(loreMarkDirty).not.toHaveBeenCalled();
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+    });
+
+    it("does not buffer a modified folder for marking during an operation", async () => {
+      const flags = { filesTree: listedTree, isCommitting: true };
+      const { storeApi } = makeStoreApi(flags);
+      const { fsCallback, handler } = install(storeApi);
+
+      await fsCallback()(null, {
+        added: [],
+        deleted: [],
+        modified: ["/repo/Source", "/repo/Source/a.cpp"],
+      });
+      expect(loreMarkDirty).not.toHaveBeenCalled();
+
+      flags.isCommitting = false;
+      handler({
+        type: "lore/loadRepository/fulfilled",
+        meta: { arg: { statusArgs: { staged: true, checkDirty: true } } },
+      });
+
+      await vi.waitFor(() =>
+        expect(loreMarkDirty).toHaveBeenCalledWith({
+          repositoryPath: "/repo",
+          paths: ["/repo/Source/a.cpp"],
+        })
+      );
+    });
+  });
+
   it("marks changed files dirty and reads status on a file change", async () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback } = install(storeApi);
@@ -803,6 +941,7 @@ describe("repositoryFsMiddleware", () => {
                 isSyncing: false,
               },
               submitFlow: {},
+              filesTree: { list: {}, files: {} },
             }) as unknown as RootState
         ),
         dispatch,
@@ -851,6 +990,7 @@ describe("repositoryFsMiddleware", () => {
                 isSyncing: false,
               },
               submitFlow: {},
+              filesTree: { list: {}, files: {} },
             }) as unknown as RootState
         ),
         dispatch,
@@ -921,6 +1061,7 @@ describe("repositoryFsMiddleware", () => {
               branches: { isSwitchingBranch: false, isMergingBranch: false },
               revisions: { isCommitting: false, isSyncing: false },
               submitFlow: {},
+              filesTree: { list: {}, files: {} },
             }) as unknown as RootState
         ),
         dispatch,
@@ -1021,6 +1162,7 @@ describe("repositoryFsMiddleware", () => {
               branches: { isSwitchingBranch: false, isMergingBranch: false },
               revisions: { isCommitting: false, isSyncing: false },
               submitFlow: {},
+              filesTree: { list: {}, files: {} },
             }) as unknown as RootState
         ),
         dispatch,

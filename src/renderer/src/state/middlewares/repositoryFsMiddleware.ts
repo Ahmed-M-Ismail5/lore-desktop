@@ -90,6 +90,28 @@ const isLoadedDirectory = (nodes: FsNode[], path: string): boolean => {
   return true;
 };
 
+const folderPathsByTree = new WeakMap<FsNode[], Set<string>>();
+
+const knownFolderPaths = (nodes: FsNode[]): Set<string> => {
+  let paths = folderPathsByTree.get(nodes);
+  if (paths) return paths;
+  const collected = new Set<string>();
+  const walk = (list: FsNode[]) => {
+    for (const node of list) {
+      if (node.type !== "directory") continue;
+      collected.add(node.relativePath);
+      if (node.children) walk(node.children);
+    }
+  };
+  walk(nodes);
+  paths = collected;
+  folderPathsByTree.set(nodes, paths);
+  return paths;
+};
+
+const isKnownFolder = (nodes: FsNode[], path: string): boolean =>
+  path === "/" || knownFolderPaths(nodes).has(path.slice(1));
+
 const isUnder = (path: string, scope: string): boolean =>
   scope === "/" || path === scope || path.startsWith(`${scope}/`);
 
@@ -613,6 +635,14 @@ export const repositoryFsMiddleware: Middleware =
           ...deletedInRepository,
         ];
         if (allChanged.length === 0) return;
+        const tree = state.filesTree.list[hashId] ?? [];
+        const dirtyPaths = [
+          ...addedInRepository,
+          ...modifiedInRepository.filter(
+            (p) => !isKnownFolder(tree, relativeToRepo(repositoryPath, p))
+          ),
+          ...deletedInRepository,
+        ];
 
         // Stale the cache first — even mid-operation: this batch is never
         // re-delivered, a same-revision switch keeps this bucket, and a
@@ -632,13 +662,14 @@ export const repositoryFsMiddleware: Middleware =
         // issues the authoritative read on the terminal action. The buffered
         // paths flush after that read settles.
         const bufferChanged = (waitsForPostOpRefresh: boolean) => {
+          if (dirtyPaths.length === 0) return;
           if (suppressedFsBatch?.repositoryPath !== repositoryPath) {
             suppressedFsBatch = { repositoryPath, paths: new Set() };
           }
           if (waitsForPostOpRefresh) {
             suppressedFsBatch.waitsForPostOpRefresh = true;
           }
-          for (const p of allChanged) suppressedFsBatch.paths.add(p);
+          for (const p of dirtyPaths) suppressedFsBatch.paths.add(p);
           if (suppressedFsBatch.paths.size > MAX_PENDING_PATHS) {
             foldBufferedPathsIntoOverflow(repositoryPath);
           }
@@ -683,7 +714,6 @@ export const repositoryFsMiddleware: Middleware =
           relativeToRepo(repositoryPath, dir)
         );
         if (listingPaths.length > MAX_BATCH_LISTINGS) {
-          const tree = state.filesTree.list[hashId] ?? [];
           listingPaths = listingPaths.filter((dir) =>
             isLoadedDirectory(tree, dir)
           );
@@ -694,6 +724,8 @@ export const repositoryFsMiddleware: Middleware =
           );
         }
 
+        if (dirtyPaths.length === 0) return;
+
         // Only the lore write waits on a scan; the disk reads above don't.
         if (isScanInFlight(storeApi.getState())) {
           bufferChanged(false);
@@ -702,7 +734,7 @@ export const repositoryFsMiddleware: Middleware =
 
         // Mark only changed files dirty so the next status read can skip the
         // full filesystem scan.
-        if (!(await markDirtyOrWarn(repositoryPath, allChanged))) {
+        if (!(await markDirtyOrWarn(repositoryPath, dirtyPaths))) {
           return;
         }
 

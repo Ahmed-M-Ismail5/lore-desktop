@@ -67,11 +67,7 @@ describe("squashByAncestry", () => {
     expect(squashByAncestry(paths)).toEqual([p("repo")]);
   });
 
-  // `added` batches carry no parent directories: a directory already in the
-  // index lands in `modified` when its mtime changes, never in `added`. Nothing
-  // here is squashable, so the guard is that producing that answer stays cheap.
-  // The timeout is the assertion — an inline wall-clock expect is flaky under a
-  // parallel suite, and a reintroduced quadratic takes ~19 s at this size.
+  // The timeout is the assertion: a quadratic ancestor lookup takes ~19 s here.
   it("stays linear on 20k parentless paths", () => {
     const paths: string[] = [];
     for (let dir = 1; dir <= 200; dir++) {

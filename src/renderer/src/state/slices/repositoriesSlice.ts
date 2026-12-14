@@ -85,10 +85,16 @@ export interface SliceRepository {
   // the repository is over the auto-scan limit. folderRelativePath "" is the
   // root. Kept apart from scanState, which every load rebuilds from
   // lastScannedAt.
-  unscannedChanges?: { folderPath: string; folderRelativePath: string };
+  unscannedChanges?: {
+    folderPath: string;
+    folderRelativePath: string;
+    remainingPaths?: string[];
+  };
   // In-flight scan's commandId, so any mount of the banner can stop a scan it
   // didn't start (a local ref dies on remount). Cleared when the scan settles.
   scanCommandId?: string;
+  // When the in-flight scan started (ms epoch); session-only, drives elapsed/ETA.
+  scanStartedAt?: number;
   // Set when a branch switch starts under a running scan, so a cancelled scan
   // is reported as unscanned changes rather than as a user Stop.
   scanInterruptedBySwitch?: boolean;
@@ -105,6 +111,8 @@ export interface SliceRepository {
   // Last successful full-repo scan (ms epoch). Folder scans don't update it —
   // they don't refresh the rest of the tree.
   lastScannedAt?: number;
+  // Duration (ms) of the last completed scan; persisted to estimate ETA.
+  lastScanDurationMs?: number;
   // Tracked-tree file count from loreRepositoryCount; persisted so the count
   // runs once per repo. Undefined means "not yet counted".
   fileCount?: number;
@@ -444,13 +452,22 @@ const repositoriesSlice = createSlice({
       if (!repo) return;
       const { folderPath, folderRelativePath } = action.payload;
       const previous = repo.unscannedChanges;
+      const mergedFolderRelativePath = previous
+        ? commonFolder(previous.folderRelativePath, folderRelativePath)
+        : folderRelativePath;
+      const mergedRemaining =
+        previous?.remainingPaths &&
+        mergedFolderRelativePath === "" &&
+        folderRelativePath
+          ? Array.from(
+              new Set([...previous.remainingPaths, folderRelativePath])
+            )
+          : undefined;
       repo.unscannedChanges = previous
         ? {
             folderPath: commonFolder(previous.folderPath, folderPath),
-            folderRelativePath: commonFolder(
-              previous.folderRelativePath,
-              folderRelativePath
-            ),
+            folderRelativePath: mergedFolderRelativePath,
+            ...(mergedRemaining ? { remainingPaths: mergedRemaining } : {}),
           }
         : { folderPath, folderRelativePath };
     },
@@ -620,8 +637,10 @@ const repositoriesSlice = createSlice({
           isFavorite: previous?.isFavorite,
           fileCount: action.payload.fileCount ?? previous?.fileCount,
           lastScannedAt: carriedLastScannedAt,
+          lastScanDurationMs: previous?.lastScanDurationMs,
           scanState: carriedScanState,
           scanCommandId: previous?.scanCommandId,
+          scanStartedAt: scanInFlight ? previous.scanStartedAt : undefined,
           scanInterruptedBySwitch: previous?.scanInterruptedBySwitch,
           scanScopePath: scanInFlight ? previous.scanScopePath : undefined,
           unscannedChanges: previous?.unscannedChanges,
@@ -738,11 +757,17 @@ const repositoriesSlice = createSlice({
       // The thunk uses requestId as its lore commandId, so Stop can cancel the
       // exact command without the dispatcher having to hand its id around.
       repo.scanCommandId = action.meta.requestId;
+      repo.scanStartedAt = Date.now();
       repo.scanInterruptedBySwitch = undefined;
-      const scopePath = action.meta.arg.folderRelativePath;
-      if (scopePath) {
+      const scopePaths = action.meta.arg.folderRelativePaths?.length
+        ? action.meta.arg.folderRelativePaths
+        : action.meta.arg.folderRelativePath
+          ? [action.meta.arg.folderRelativePath]
+          : [];
+      if (scopePaths.length > 0) {
         repo.scanState = "scanning-folder";
-        repo.scanScopePath = scopePath;
+        repo.scanScopePath =
+          scopePaths.length === 1 ? scopePaths[0] : undefined;
       } else {
         repo.scanState = "scanning";
         repo.scanScopePath = undefined;
@@ -756,20 +781,29 @@ const repositoriesSlice = createSlice({
       // slow one settling late must not clear a newer scan's cancel handle,
       // overwrite its results, or flip scanState while it's still running.
       if (repo.scanCommandId !== action.meta.requestId) return;
+      const finishedAt = Date.now();
+      if (typeof repo.scanStartedAt === "number") {
+        repo.lastScanDurationMs = Math.max(0, finishedAt - repo.scanStartedAt);
+      }
       repo.scanCommandId = undefined;
+      repo.scanStartedAt = undefined;
       repo.scanInterruptedBySwitch = undefined;
       const base = baseOf(repo);
-      const scopePath = action.payload.folderRelativePath;
-      if (scopePath) {
+      const scopePaths = action.payload.folderRelativePaths?.length
+        ? action.payload.folderRelativePaths
+        : action.payload.folderRelativePath
+          ? [action.payload.folderRelativePath]
+          : [];
+      if (scopePaths.length > 0) {
         // Folder scope: SDK only emits events for files under the scope.
         // Drop existing in-scope entries (clean files won't be re-reported),
-        // keep the rest, append the new payload. Don't update lastScannedAt —
-        // the rest of the tree wasn't refreshed.
-        const isInScope = createIsInScope([scopePath]);
+        // keep the rest, append the new payload. Multi-folder user scans on
+        // large repos also mark the session scanned so commit unlocks.
+        const isInScope = createIsInScope(scopePaths);
         const mergedStatusFiles = mergeScopedStatusFiles(
           base.statusFiles,
           action.payload.statusFiles,
-          [scopePath]
+          scopePaths
         );
         const mergedIgnoredPaths = base.ignoredPaths
           .filter((p) => !isInScope(p))
@@ -794,14 +828,58 @@ const repositoriesSlice = createSlice({
           mergedOutOfViewPaths,
           isSamePathSet
         );
-        repo.scanState = repo.lastScannedAt ? "scanned" : "unscanned";
-        repo.scanScopePath = undefined;
-        if (
-          repo.unscannedChanges &&
-          isInScope(repo.unscannedChanges.folderRelativePath)
-        ) {
-          repo.unscannedChanges = undefined;
+        const isUserBannerScan = action.meta.arg.reason === "user";
+        const remainingFromScan =
+          action.payload.remainingFolderRelativePaths ??
+          action.meta.arg.remainingFolderRelativePaths;
+        if (isUserBannerScan) {
+          repo.scanState = "scanned";
+          repo.lastScannedAt = finishedAt;
+          if (remainingFromScan && remainingFromScan.length > 0) {
+            repo.unscannedChanges = {
+              folderPath: repo.repositoryPath,
+              folderRelativePath: "",
+              remainingPaths: remainingFromScan,
+            };
+          } else {
+            repo.unscannedChanges = undefined;
+          }
+        } else {
+          repo.scanState = repo.lastScannedAt ? "scanned" : "unscanned";
+          if (repo.unscannedChanges) {
+            if (isInScope(repo.unscannedChanges.folderRelativePath)) {
+              repo.unscannedChanges = undefined;
+              if (!repo.lastScannedAt) {
+                repo.scanState = "scanned";
+                repo.lastScannedAt = finishedAt;
+              }
+            } else if (repo.unscannedChanges.folderRelativePath === "") {
+              const nextRemaining = repo.unscannedChanges.remainingPaths
+                ? repo.unscannedChanges.remainingPaths.filter(
+                    (p) => !isInScope(p)
+                  )
+                : remainingFromScan;
+              if (nextRemaining !== undefined) {
+                if (nextRemaining.length > 0) {
+                  repo.unscannedChanges = {
+                    folderPath: repo.repositoryPath,
+                    folderRelativePath: "",
+                    remainingPaths: nextRemaining,
+                  };
+                  if (!repo.lastScannedAt) {
+                    repo.scanState = "scanned";
+                    repo.lastScannedAt = finishedAt;
+                  }
+                } else {
+                  repo.unscannedChanges = undefined;
+                  repo.scanState = "scanned";
+                  repo.lastScannedAt = finishedAt;
+                }
+              }
+            }
+          }
         }
+        repo.scanScopePath = undefined;
       } else {
         repo.statusFiles = preserveReference(
           base.statusFiles,
@@ -820,7 +898,7 @@ const repositoriesSlice = createSlice({
         );
         repo.scanState = "scanned";
         repo.scanScopePath = undefined;
-        repo.lastScannedAt = Date.now();
+        repo.lastScannedAt = finishedAt;
         repo.unscannedChanges = undefined;
       }
     });
@@ -834,6 +912,7 @@ const repositoriesSlice = createSlice({
       if (repo.scanCommandId !== action.meta.requestId) return;
       const interruptedBySwitch = repo.scanInterruptedBySwitch;
       repo.scanCommandId = undefined;
+      repo.scanStartedAt = undefined;
       repo.scanInterruptedBySwitch = undefined;
       repo.scanScopePath = undefined;
       if (interruptedBySwitch) {
@@ -843,13 +922,22 @@ const repositoriesSlice = createSlice({
           folderRelativePath: folderRelativePath ?? "",
         };
         const previous = repo.unscannedChanges;
+        const mergedFolderRelativePath = previous
+          ? commonFolder(previous.folderRelativePath, scope.folderRelativePath)
+          : scope.folderRelativePath;
+        const mergedRemaining =
+          previous?.remainingPaths &&
+          mergedFolderRelativePath === "" &&
+          scope.folderRelativePath
+            ? Array.from(
+                new Set([...previous.remainingPaths, scope.folderRelativePath])
+              )
+            : undefined;
         repo.unscannedChanges = previous
           ? {
               folderPath: commonFolder(previous.folderPath, scope.folderPath),
-              folderRelativePath: commonFolder(
-                previous.folderRelativePath,
-                scope.folderRelativePath
-              ),
+              folderRelativePath: mergedFolderRelativePath,
+              ...(mergedRemaining ? { remainingPaths: mergedRemaining } : {}),
             }
           : scope;
       }

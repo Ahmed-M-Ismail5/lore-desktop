@@ -178,4 +178,24 @@ describe("BackgroundProcessesToastConnected — cancel", () => {
 
     expect(screen.queryByRole("button", { name: CANCEL_LABEL })).toBeNull();
   });
+
+  it("cancels a running repository scan via window.api.loreCancel", () => {
+    const store = createStore();
+    store.dispatch(
+      addBackgroundProcess({
+        id: "scan-req-1",
+        baseType: "lore/repositoryScan",
+        status: ProcessStatus.RUNNING,
+        messageKey: "filesTree.toast.scanning",
+      })
+    );
+
+    renderToast(store);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "filesTree.scanBanner.stop" })
+    );
+
+    expect(loreCancelMock).toHaveBeenCalledWith("scan-req-1");
+  });
 });

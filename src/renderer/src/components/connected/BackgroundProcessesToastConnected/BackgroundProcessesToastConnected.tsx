@@ -122,8 +122,12 @@ function progressDetail(progress: SyncProgress, t: TFunction): string {
 // anything; suppressing the formatter keeps "100%" off it.
 const hideProgressValue = () => null;
 
-// Only clones register an abort handle (see cloneCancellation).
-const CANCELLABLE_TYPES = new Set(["lore/repositoryClone"]);
+// Clones cancel via their thunk's abort handle (auth, retries, cleanup); scans
+// run under their requestId as lore commandId and cancel directly via loreCancel.
+const CANCELLABLE_TYPES = new Set([
+  "lore/repositoryClone",
+  "lore/repositoryScan",
+]);
 
 const cancelButtonSize = themeVars.size.dimension.px[20];
 // EDS high-density label row height (internal token); the app is high-density globally.
@@ -149,16 +153,27 @@ const progressIndicatorCancellableStyle: CssProps = {
 };
 
 const CancelProcessButton = memo(function CancelProcessButton({
+  baseType,
   requestIds,
 }: {
+  baseType: string;
   requestIds: readonly string[];
 }) {
   const { t } = useTranslation();
   // A collapsed row stands for several requests; stop them all.
   const handleClick = useCallback(() => {
-    for (const requestId of requestIds) cancelClone(requestId);
-  }, [requestIds]);
-  const label = t("clone.toast.cancel");
+    for (const requestId of requestIds) {
+      if (baseType === "lore/repositoryScan") {
+        window.api.loreCancel(requestId);
+      } else {
+        cancelClone(requestId);
+      }
+    }
+  }, [baseType, requestIds]);
+  const label =
+    baseType === "lore/repositoryScan"
+      ? t("filesTree.scanBanner.stop")
+      : t("clone.toast.cancel");
   return (
     <Tooltip label={label}>
       <IconButton
@@ -270,7 +285,10 @@ export const BackgroundProcessesToastConnected = () => {
               valueFormatter={isFailed ? hideProgressValue : undefined}
             />
             {isCancellable ? (
-              <CancelProcessButton requestIds={row.requestIds} />
+              <CancelProcessButton
+                baseType={row.baseType}
+                requestIds={row.requestIds}
+              />
             ) : null}
             {progress ? (
               <Text css={progressDetailStyle} variant="uiSM" color="secondary">

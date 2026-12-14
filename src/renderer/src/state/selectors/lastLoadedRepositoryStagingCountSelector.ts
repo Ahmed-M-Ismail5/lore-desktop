@@ -3,19 +3,22 @@
 
 import { createSelector } from "@reduxjs/toolkit";
 
-import { lastLoadedRepositorySelector } from "./lastLoadedRepositorySelector";
+import { lastLoadedRepositoryStatusFilesSelector } from "./lastLoadedRepositorySelector";
 import { selectLastLoadedRepositoryStatusFileIndexes } from "./lastLoadedRepositoryStatusFileIndexesSelector";
 
 export const lastLoadedRepositoryStagingCountSelector = createSelector(
-  [lastLoadedRepositorySelector, selectLastLoadedRepositoryStatusFileIndexes],
-  (repository, lookups) => {
-    if (!repository || !lookups) {
+  [
+    lastLoadedRepositoryStatusFilesSelector,
+    selectLastLoadedRepositoryStatusFileIndexes,
+  ],
+  (statusFiles, lookups) => {
+    if (!statusFiles || !lookups) {
       return { staged: 0, total: 0 };
     }
 
-    const total = repository.statusFiles.length;
+    const total = statusFiles.length;
 
-    const staged = repository.statusFiles.filter((status) => {
+    const staged = statusFiles.filter((status) => {
       if (lookups.stagedPathsSet.has(status.path)) {
         return true;
       }

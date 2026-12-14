@@ -4,11 +4,15 @@
 import { createSelector } from "@reduxjs/toolkit";
 import { viewRulesExcludeAnything } from "@renderer/utils/repositoryViewRules";
 import { STABLE_EMPTY_ARRAY } from "@renderer/utils/stableReferences";
+import { filterViewEmptiedDeletedDirectories } from "@renderer/utils/viewEmptiedDirectories";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 
 import type { BranchListStatus } from "../slices/branchesSlice";
 import type { RootState } from "../store";
 import type { BranchListLocation } from "@renderer/utils/branchListScope";
+import type { FsNode } from "@shared/fs";
+
+const EMPTY_FS_NODES: readonly FsNode[] = Object.freeze([]);
 
 export const lastLoadedRepositorySelector = createSelector(
   [
@@ -23,9 +27,29 @@ export const lastLoadedRepositorySelector = createSelector(
 // scanState / scanScopePath flips. Without them, the scan-pending reducer
 // invalidates every selector taking `repository` as input, blocking the
 // renderer for seconds on large statusFiles lists.
-export const lastLoadedRepositoryStatusFilesSelector = createSelector(
+const lastLoadedRepositoryRawStatusFilesSelector = createSelector(
   [lastLoadedRepositorySelector],
   (repository) => repository?.statusFiles
+);
+
+// Filters out view-emptied deleted directories so they never appear in the
+// submit list, status counts, or Stage all. Returns the raw array reference
+// unchanged when nothing is filtered so downstream selectors stay memoized.
+export const lastLoadedRepositoryStatusFilesSelector = createSelector(
+  [
+    lastLoadedRepositoryRawStatusFilesSelector,
+    (state: RootState) => lastLoadedRepositorySelector(state)?.activeViewRules,
+    (state: RootState) =>
+      lastLoadedRepositorySelector(state)?.outOfViewPaths ?? STABLE_EMPTY_ARRAY,
+  ],
+  (statusFiles, activeViewRules, outOfViewPaths) =>
+    statusFiles
+      ? filterViewEmptiedDeletedDirectories(
+          statusFiles,
+          activeViewRules,
+          outOfViewPaths
+        )
+      : statusFiles
 );
 
 // SDK-reported ignore paths; feeds the files-tree decoration and watcher-exclude middleware.
@@ -216,10 +240,33 @@ export const currentRepositoryScanCommandIdSelector = createSelector(
   (repository) => repository?.scanCommandId
 );
 
+// When the in-flight scan started (ms epoch); drives elapsed / ETA display.
+export const currentRepositoryScanStartedAtSelector = createSelector(
+  [lastLoadedRepositorySelector],
+  (repository) => repository?.scanStartedAt
+);
+
+// Duration (ms) of the last completed scan; drives ETA on subsequent scans.
+export const currentRepositoryLastScanDurationMsSelector = createSelector(
+  [lastLoadedRepositorySelector],
+  (repository) => repository?.lastScanDurationMs
+);
+
 // Repo-relative folder being scanned while scanState === "scanning-folder".
 export const currentRepositoryScanScopePathSelector = createSelector(
   [lastLoadedRepositorySelector],
   (repository) => repository?.scanScopePath
+);
+
+// Root nodes of the active revision's loaded files tree; used to scope manual
+// scans on repositories over SCAN_AUTO_THRESHOLD.
+export const currentRepositoryFilesTreeNodesSelector = createSelector(
+  [
+    lastLoadedRepositoryRevisionLocalSelector,
+    (state: RootState) => state.filesTree.list,
+  ],
+  (revisionLocal, filesList): readonly FsNode[] =>
+    (revisionLocal ? filesList[revisionLocal] : undefined) ?? EMPTY_FS_NODES
 );
 
 export const currentRepositoryUnscannedChangesSelector = createSelector(

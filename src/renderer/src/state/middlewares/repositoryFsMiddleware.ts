@@ -7,6 +7,7 @@ import { commonFolder } from "@renderer/utils/commonFolder";
 import i18nInstance from "@renderer/utils/i18n";
 import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
 import { startAfterRunningScans } from "@renderer/utils/runningScans";
+import { loadedDirectoriesUnder } from "@renderer/utils/scanScope";
 import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import { toRepositoryRelativePathOrNull } from "@renderer/utils/toRepositoryRelativePaths";
 import { safeDecode } from "@renderer/utils/urlHelpers";
@@ -66,22 +67,6 @@ const relativeToRepo = (repoPath: string, fullPath: string): string => {
 // reconciliation is invisible background work that can run for a while on a
 // large repo, so a global flag would hold back an unrelated repository's
 // watcher for that whole time if the user switched away mid-reconciliation.
-// Leading-slash paths of the directories whose children the tree has loaded
-// at or under `scope`: the only listings an overflowed burst can have staled.
-const loadedDirectoriesUnder = (nodes: FsNode[], scope: string): string[] => {
-  const dirs: string[] = scope === "/" ? ["/"] : [];
-  const prefix = scope === "/" ? "/" : `${scope}/`;
-  const walk = (list: FsNode[]) => {
-    for (const node of list) {
-      if (node.type !== "directory" || !node.children) continue;
-      const path = `/${node.relativePath}`;
-      if (path === scope || path.startsWith(prefix)) dirs.push(path);
-      walk(node.children);
-    }
-  };
-  walk(nodes);
-  return dirs;
-};
 
 // Above this many listings in one batch, only folders the tree has loaded are
 // re-listed: a listing is dropped unless its folder is already in the tree, so

@@ -57,23 +57,28 @@ describe("selectPersistableState", () => {
     expect(repo).not.toHaveProperty("scanCommandId");
   });
 
-  it("still persists the durable scan fields", () => {
+  it("still persists the durable scan fields and strips scanStartedAt", () => {
     const persisted = selectPersistableState(
       stateWithRepo({
         repositoryPath: "/repo",
         scanState: "scanned",
         lastScannedAt: 1_700_000_000_000,
+        lastScanDurationMs: 18_500,
+        scanStartedAt: 1_700_000_005_000,
         fileCount: 42,
         statusFiles: [],
         ignoredPaths: [],
       })
     );
 
-    expect(persisted.repositories.list[REPO_KEY]).toMatchObject({
+    const repo = persisted.repositories.list[REPO_KEY];
+    expect(repo).toMatchObject({
       scanState: "scanned",
       lastScannedAt: 1_700_000_000_000,
+      lastScanDurationMs: 18_500,
       fileCount: 42,
     });
+    expect(repo).not.toHaveProperty("scanStartedAt");
   });
 
   it("drops the recomputed status arrays", () => {

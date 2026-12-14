@@ -21,10 +21,13 @@ vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => {
   const tag = (key: string) => Object.assign(() => undefined, { _key: key });
   return {
     currentRepositoryFileCountSelector: tag("fileCount"),
+    currentRepositoryFilesTreeNodesSelector: tag("filesTreeNodes"),
     currentRepositoryIsBigRepoSelector: tag("isBigRepo"),
+    currentRepositoryLastScanDurationMsSelector: tag("lastScanDurationMs"),
     currentRepositoryLastScannedAtSelector: tag("lastScannedAt"),
     currentRepositoryScanCommandIdSelector: tag("scanCommandId"),
     currentRepositoryScanScopePathSelector: tag("scanScopePath"),
+    currentRepositoryScanStartedAtSelector: tag("scanStartedAt"),
     currentRepositoryScanStateSelector: tag("scanState"),
     currentRepositoryUnscannedChangesSelector: tag("unscannedChanges"),
     lastLoadedRepositoryIdSelector: tag("repositoryId"),
@@ -33,7 +36,10 @@ vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => {
 });
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, vars?: Record<string, unknown>) =>
+      vars ? `${key}:${JSON.stringify(vars)}` : key,
+  }),
 }));
 
 vi.mock("@renderer/state/actions/loreRepositoryScan", () => ({
@@ -52,8 +58,19 @@ function setState(over: Record<string, unknown>) {
       repositoryId: "repo-1",
       isBigRepo: true,
       fileCount: 2_000_000,
+      filesTreeNodes: [
+        {
+          name: "Content",
+          relativePath: "Content",
+          fullPath: "/repo/Content",
+          type: "directory",
+          children: [],
+        },
+      ],
       scanState: "scanning",
       scanCommandId: "cmd-1",
+      scanStartedAt: undefined,
+      lastScanDurationMs: undefined,
       lastScannedAt: undefined,
       scanScopePath: undefined,
     },
@@ -123,7 +140,9 @@ describe("ScanRepositoryBannerConnected — unscanned watcher changes", () => {
     render(<ScanRepositoryBannerConnected />);
 
     expect(
-      screen.getByText("filesTree.scanBanner.changesDetectedInFolder")
+      screen.getByText(
+        'filesTree.scanBanner.changesDetectedInFolder:{"folder":"Content"}'
+      )
     ).toBeTruthy();
     fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
 
@@ -138,5 +157,130 @@ describe("ScanRepositoryBannerConnected — unscanned watcher changes", () => {
         showProgress: true,
       },
     });
+  });
+
+  it("scopes root-level overflow Scan now on a large repo instead of scanning the full repo", () => {
+    setState({
+      scanState: "scanned",
+      scanCommandId: undefined,
+      lastScannedAt: Date.now(),
+      isBigRepo: true,
+      fileCount: 2_000_000,
+      filesTreeNodes: [
+        {
+          name: "Content",
+          relativePath: "Content",
+          fullPath: "/repo/Content",
+          type: "directory",
+          children: [],
+        },
+        {
+          name: "Source",
+          relativePath: "Source",
+          fullPath: "/repo/Source",
+          type: "directory",
+          children: [],
+        },
+      ],
+      unscannedChanges: {
+        folderPath: "/repo",
+        folderRelativePath: "",
+      },
+    });
+    render(<ScanRepositoryBannerConnected />);
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "lore/repositoryScan",
+      arg: {
+        reason: "user-folder",
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+        folderPaths: ["/repo/Content", "/repo/Source"],
+        folderRelativePaths: ["Content", "Source"],
+        remainingFolderRelativePaths: [],
+        showProgress: true,
+      },
+    });
+  });
+});
+
+describe("ScanRepositoryBannerConnected — large-repo scoping, progress/ETA, and folder cancel", () => {
+  it("scopes Scan now to loaded folders on large repos and never starts an unscoped scan", () => {
+    setState({
+      scanState: "unscanned",
+      scanCommandId: undefined,
+      isBigRepo: true,
+      fileCount: 2_000_000,
+      filesTreeNodes: [
+        {
+          name: "Engine",
+          relativePath: "Engine",
+          fullPath: "/repo/Engine",
+          type: "directory",
+          children: [],
+        },
+      ],
+    });
+    render(<ScanRepositoryBannerConnected />);
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "lore/repositoryScan",
+      arg: {
+        reason: "user",
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+        folderPath: "/repo/Engine",
+        folderRelativePath: "Engine",
+        showProgress: true,
+      },
+    });
+  });
+
+  it("shows guidance banner instead of running an unscoped scan when no folders are loaded on an uncounted repo", () => {
+    setState({
+      scanState: "unscanned",
+      scanCommandId: undefined,
+      isBigRepo: false,
+      fileCount: undefined,
+      filesTreeNodes: [],
+    });
+    render(<ScanRepositoryBannerConnected />);
+
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock.mock.calls[0]?.[0]?.type).not.toBe(
+      "lore/repositoryScan"
+    );
+  });
+
+  it("renders Stop and elapsed + ETA during a folder-scoped scan and cancels by commandId", () => {
+    const NOW = 1_700_000_010_000;
+    const dateSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
+    try {
+      setState({
+        scanState: "scanning-folder",
+        scanScopePath: "Content/Maps",
+        scanCommandId: "cmd-folder-9",
+        scanStartedAt: NOW - 10_000,
+        lastScanDurationMs: 40_000,
+      });
+      render(<ScanRepositoryBannerConnected />);
+
+      expect(
+        screen.getByText(
+          'filesTree.scanBanner.progressWithEta:{"elapsed":"10s","remaining":"30s"}'
+        )
+      ).toBeTruthy();
+
+      fireEvent.click(screen.getByText("filesTree.scanBanner.stop"));
+      expect(loreCancelMock).toHaveBeenCalledWith("cmd-folder-9");
+    } finally {
+      dateSpy.mockRestore();
+    }
   });
 });

@@ -12,19 +12,29 @@ import { loreRepositoryScan } from "@renderer/state/actions/loreRepositoryScan";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
   currentRepositoryFileCountSelector,
+  currentRepositoryFilesTreeNodesSelector,
   currentRepositoryIsBigRepoSelector,
+  currentRepositoryLastScanDurationMsSelector,
   currentRepositoryLastScannedAtSelector,
   currentRepositoryScanCommandIdSelector,
   currentRepositoryScanScopePathSelector,
+  currentRepositoryScanStartedAtSelector,
   currentRepositoryScanStateSelector,
   currentRepositoryUnscannedChangesSelector,
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { addAlertBanner } from "@renderer/state/slices/alertBannersSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { getFormattedDate } from "@renderer/utils/getFormattedDate";
+import {
+  collectRemainingScanPaths,
+  collectScanScopePaths,
+  formatScanDuration,
+} from "@renderer/utils/scanScope";
+import { toRepositoryFullPath } from "@renderer/utils/toRepositoryRelativePaths";
 import { SCAN_STALE_THRESHOLD_MS } from "@shared/scan";
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CssProps } from "@renderer/theme/styles";
@@ -68,6 +78,14 @@ const lastScanTextStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
 };
 
+const actionsStyle: CssProps = {
+  display: "flex",
+  flexDirection: "row",
+  alignItems: "center",
+  gap: spacing(2),
+  flexShrink: 0,
+};
+
 // Leaf folder name from a repo-relative path (avoids leaking full path).
 const folderLeaf = (path: string | undefined): string => {
   if (!path) return "";
@@ -76,12 +94,29 @@ const folderLeaf = (path: string | undefined): string => {
   return idx === -1 ? trimmed : trimmed.slice(idx + 1);
 };
 
+// Ticks once per second while a scan is active so elapsed time and ETA stay
+// current without pushing timestamps through Redux.
+const useScanElapsedMs = (startedAt: number | undefined): number => {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  if (startedAt === undefined) return 0;
+  return Math.max(0, now - startedAt);
+};
+
 export const ScanRepositoryBannerConnected = () => {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
 
   const isBigRepo = useAppSelector(currentRepositoryIsBigRepoSelector);
   const fileCount = useAppSelector(currentRepositoryFileCountSelector);
+  const filesTreeNodes = useAppSelector(
+    currentRepositoryFilesTreeNodesSelector
+  );
 
   const repositoryPath = useAppSelector(
     lastLoadedRepositoryRepositoryPathSelector
@@ -91,12 +126,121 @@ export const ScanRepositoryBannerConnected = () => {
   const lastScannedAt = useAppSelector(currentRepositoryLastScannedAtSelector);
   const scanScopePath = useAppSelector(currentRepositoryScanScopePathSelector);
   const scanCommandId = useAppSelector(currentRepositoryScanCommandIdSelector);
+  const scanStartedAt = useAppSelector(currentRepositoryScanStartedAtSelector);
+  const lastScanDurationMs = useAppSelector(
+    currentRepositoryLastScanDurationMsSelector
+  );
   const unscannedChanges = useAppSelector(
     currentRepositoryUnscannedChangesSelector
   );
 
+  // An unknown fileCount (still counting or count failed) is treated as large
+  // so the UI never kicks off an unscoped walk by accident.
+  const requiresScopedScan = fileCount === undefined || isBigRepo;
+
+  const isAnyScanning =
+    scanState === "scanning" || scanState === "scanning-folder";
+  const elapsedMs = useScanElapsedMs(isAnyScanning ? scanStartedAt : undefined);
+
+  const formatProgressSuffix = (): string => {
+    if (scanStartedAt === undefined) return "";
+    const elapsed = formatScanDuration(elapsedMs);
+    if (typeof lastScanDurationMs === "number" && lastScanDurationMs >= 1000) {
+      const remainingMs = lastScanDurationMs - elapsedMs;
+      if (remainingMs > 0) {
+        return t("filesTree.scanBanner.progressWithEta", {
+          elapsed,
+          remaining: formatScanDuration(remainingMs),
+        });
+      }
+    }
+    return t("filesTree.scanBanner.progressElapsed", { elapsed });
+  };
+
+  const dispatchScopedScan = useCallback(
+    (
+      reason: "user" | "user-folder",
+      relativePaths: string[],
+      remainingFolderRelativePaths?: string[]
+    ) => {
+      if (!repositoryPath || !repositoryId) return;
+      if (relativePaths.length === 0) {
+        dispatch(
+          addAlertBanner({
+            id: `scan-scope-empty:${repositoryPath}`,
+            status: "warning",
+            message: t("filesTree.scanBanner.openFolderToScan"),
+          })
+        );
+        return;
+      }
+      const remainingProp =
+        remainingFolderRelativePaths !== undefined
+          ? { remainingFolderRelativePaths }
+          : {};
+      if (relativePaths.length === 1) {
+        const [only] = relativePaths;
+        void dispatch(
+          loreRepositoryScan({
+            reason,
+            repositoryPath,
+            repositoryId,
+            folderPath: toRepositoryFullPath(repositoryPath, only),
+            folderRelativePath: only,
+            ...remainingProp,
+            showProgress: true,
+          })
+        );
+        return;
+      }
+      void dispatch(
+        loreRepositoryScan({
+          reason,
+          repositoryPath,
+          repositoryId,
+          folderPaths: relativePaths.map((p) =>
+            toRepositoryFullPath(repositoryPath, p)
+          ),
+          folderRelativePaths: relativePaths,
+          ...remainingProp,
+          showProgress: true,
+        })
+      );
+    },
+    [dispatch, repositoryId, repositoryPath, t]
+  );
+
+  const dispatchScopedScanFromTree = useCallback(
+    (reason: "user" | "user-folder", trackRemaining = false) => {
+      const nodes = filesTreeNodes ?? [];
+      const relativePaths = collectScanScopePaths(nodes);
+      const remaining = trackRemaining
+        ? collectRemainingScanPaths(nodes, relativePaths)
+        : undefined;
+      dispatchScopedScan(reason, relativePaths, remaining);
+    },
+    [dispatchScopedScan, filesTreeNodes]
+  );
+
   const handleScan = useCallback(() => {
     if (!repositoryPath || !repositoryId) {
+      return;
+    }
+    if (requiresScopedScan) {
+      if (unscannedChanges?.folderRelativePath) {
+        void dispatch(
+          loreRepositoryScan({
+            reason: "user",
+            repositoryPath,
+            repositoryId,
+            folderPath: unscannedChanges.folderPath,
+            folderRelativePath: unscannedChanges.folderRelativePath,
+            showProgress: true,
+          })
+        );
+        return;
+      }
+      dispatchScopedScanFromTree("user");
       return;
     }
     void dispatch(
@@ -107,21 +251,58 @@ export const ScanRepositoryBannerConnected = () => {
         showProgress: true,
       })
     );
-  }, [dispatch, repositoryPath, repositoryId]);
+  }, [
+    dispatch,
+    dispatchScopedScanFromTree,
+    repositoryId,
+    repositoryPath,
+    requiresScopedScan,
+    unscannedChanges,
+  ]);
 
   const handleScanChanges = useCallback(() => {
     if (!repositoryPath || !repositoryId || !unscannedChanges) return;
-    const { folderPath, folderRelativePath } = unscannedChanges;
+    const { folderPath, folderRelativePath, remainingPaths } = unscannedChanges;
+    if (folderRelativePath) {
+      void dispatch(
+        loreRepositoryScan({
+          reason: "user-folder",
+          repositoryPath,
+          repositoryId,
+          folderPath,
+          folderRelativePath,
+          showProgress: true,
+        })
+      );
+      return;
+    }
+    if (remainingPaths?.length) {
+      dispatchScopedScan("user-folder", remainingPaths, []);
+      return;
+    }
+    // Overflow widened to the repo root: on a large repo, scope to loaded
+    // folders in the tree instead of walking the entire repository.
+    if (requiresScopedScan) {
+      dispatchScopedScanFromTree("user-folder", true);
+      return;
+    }
     void dispatch(
       loreRepositoryScan({
-        reason: folderRelativePath ? "user-folder" : "user",
+        reason: "user",
         repositoryPath,
         repositoryId,
-        ...(folderRelativePath ? { folderPath, folderRelativePath } : {}),
         showProgress: true,
       })
     );
-  }, [dispatch, repositoryPath, repositoryId, unscannedChanges]);
+  }, [
+    dispatch,
+    dispatchScopedScan,
+    dispatchScopedScanFromTree,
+    repositoryId,
+    repositoryPath,
+    requiresScopedScan,
+    unscannedChanges,
+  ]);
 
   // Cancel by store commandId, not a local thunk handle: the banner unmounts on
   // navigation and scans start elsewhere too. Killing the worker fails the
@@ -160,12 +341,13 @@ export const ScanRepositoryBannerConnected = () => {
     );
   }
 
-  // Folder-scoped scan in flight: spinner only, no button.
+  // Folder-scoped scan in flight: elapsed/ETA + spinner + Stop button.
   if (scanState === "scanning-folder") {
     const folderName = folderLeaf(scanScopePath);
     const folderMessage = folderName
       ? t("filesTree.scanBanner.scanningFolder", { folder: folderName })
       : t("filesTree.scanBanner.scanningFolderUnknown");
+    const progressSuffix = formatProgressSuffix();
     return (
       <div css={containerStyle}>
         <div css={messageStyle}>
@@ -174,19 +356,36 @@ export const ScanRepositoryBannerConnected = () => {
           </div>
           <Text variant="paragraphSM" color="primary">
             {folderMessage}
+            {progressSuffix ? (
+              <>
+                {" "}
+                <span css={lastScanTextStyle}>{progressSuffix}</span>
+              </>
+            ) : null}
           </Text>
         </div>
-        <ProgressIndicator
-          variant="circular"
-          aria-label={folderMessage}
-          css={spinnerStyle}
-        />
+        <div css={actionsStyle}>
+          <ProgressIndicator
+            variant="circular"
+            aria-label={folderMessage}
+            css={spinnerStyle}
+          />
+          <Button
+            variant="outline"
+            size="md"
+            disabled={!scanCommandId}
+            onClick={handleStop}
+          >
+            {t("filesTree.scanBanner.stop")}
+          </Button>
+        </div>
       </div>
     );
   }
 
   if (unscannedChanges && scanState !== "scanning") {
     const folderName = folderLeaf(unscannedChanges.folderRelativePath);
+    const hasRemaining = Boolean(unscannedChanges.remainingPaths?.length);
     return (
       <div css={containerStyle}>
         <div css={messageStyle}>
@@ -198,11 +397,15 @@ export const ScanRepositoryBannerConnected = () => {
               ? t("filesTree.scanBanner.changesDetectedInFolder", {
                   folder: folderName,
                 })
-              : t("filesTree.scanBanner.changesDetected")}
+              : hasRemaining
+                ? t("filesTree.scanBanner.remainingChangesDetected")
+                : t("filesTree.scanBanner.changesDetected")}
           </Text>
         </div>
         <Button variant="solid" size="md" onClick={handleScanChanges}>
-          {t("filesTree.scanBanner.scanNow")}
+          {hasRemaining
+            ? t("filesTree.scanBanner.scanRemaining")
+            : t("filesTree.scanBanner.scanNow")}
         </Button>
       </div>
     );
@@ -255,6 +458,7 @@ export const ScanRepositoryBannerConnected = () => {
   }
 
   const isScanning = scanState === "scanning";
+  const progressSuffix = isScanning ? formatProgressSuffix() : "";
 
   return (
     <div css={containerStyle}>
@@ -266,20 +470,35 @@ export const ScanRepositoryBannerConnected = () => {
           {isScanning
             ? t("filesTree.scanBanner.scanningMessage")
             : t("filesTree.scanBanner.message")}
+          {progressSuffix ? (
+            <>
+              {" "}
+              <span css={lastScanTextStyle}>{progressSuffix}</span>
+            </>
+          ) : null}
         </Text>
       </div>
-      <Button
-        variant={isScanning ? "outline" : "solid"}
-        size="md"
-        // Nothing to cancel without an id (a restored "scanning" state whose
-        // command died with the last session). Grey out rather than no-op.
-        disabled={isScanning && !scanCommandId}
-        onClick={isScanning ? handleStop : handleScan}
-      >
-        {isScanning
-          ? t("filesTree.scanBanner.stop")
-          : t("filesTree.scanBanner.scanNow")}
-      </Button>
+      <div css={actionsStyle}>
+        {isScanning ? (
+          <ProgressIndicator
+            variant="circular"
+            aria-label={t("filesTree.scanBanner.scanningMessage")}
+            css={spinnerStyle}
+          />
+        ) : null}
+        <Button
+          variant={isScanning ? "outline" : "solid"}
+          size="md"
+          // Nothing to cancel without an id (a restored "scanning" state whose
+          // command died with the last session). Grey out rather than no-op.
+          disabled={isScanning && !scanCommandId}
+          onClick={isScanning ? handleStop : handleScan}
+        >
+          {isScanning
+            ? t("filesTree.scanBanner.stop")
+            : t("filesTree.scanBanner.scanNow")}
+        </Button>
+      </div>
     </div>
   );
 };

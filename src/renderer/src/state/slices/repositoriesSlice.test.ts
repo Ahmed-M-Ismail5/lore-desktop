@@ -1835,6 +1835,121 @@ describe("repositoriesSlice", () => {
         const cleared = reducer(scanningWithChanges, scanFulfilled());
         expect(cleared.list[REPO_KEY]?.unscannedChanges).toBeUndefined();
       });
+
+      it("tracks remaining paths after a partial root-overflow scan and clears when remaining paths complete", () => {
+        const rootOverflow = {
+          ...stateWithRepo,
+          list: {
+            [REPO_KEY]: {
+              ...repo,
+              outOfViewPaths: [],
+              scanState: "unscanned" as const,
+              unscannedChanges: {
+                folderPath: REPO_PATH,
+                folderRelativePath: "",
+              },
+            },
+          },
+        };
+        const firstArg = {
+          reason: "user-folder" as const,
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+          folderPath: `${REPO_PATH}/Content`,
+          folderRelativePath: "Content",
+          remainingFolderRelativePaths: ["Source", "Tools"],
+        };
+        const firstPending = reducer(
+          rootOverflow,
+          loreRepositoryScan.pending("req-partial-1", firstArg)
+        );
+        const firstSettled = reducer(
+          firstPending,
+          loreRepositoryScan.fulfilled(
+            {
+              repositoryPath: REPO_PATH,
+              repositoryId: "repo-1",
+              statusFiles: [],
+              ignoredPaths: [],
+              outOfViewPaths: [],
+              folderRelativePath: "Content",
+              remainingFolderRelativePaths: ["Source", "Tools"],
+            },
+            "req-partial-1",
+            firstArg
+          )
+        );
+
+        expect(firstSettled.list[REPO_KEY]?.scanState).toBe("scanned");
+        expect(firstSettled.list[REPO_KEY]?.unscannedChanges).toEqual({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+          remainingPaths: ["Source", "Tools"],
+        });
+
+        const secondArg = {
+          reason: "user-folder" as const,
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+          folderPath: `${REPO_PATH}/Source`,
+          folderRelativePath: "Source",
+        };
+        const secondPending = reducer(
+          firstSettled,
+          loreRepositoryScan.pending("req-partial-2", secondArg)
+        );
+        const secondSettled = reducer(
+          secondPending,
+          loreRepositoryScan.fulfilled(
+            {
+              repositoryPath: REPO_PATH,
+              repositoryId: "repo-1",
+              statusFiles: [],
+              ignoredPaths: [],
+              outOfViewPaths: [],
+              folderRelativePath: "Source",
+            },
+            "req-partial-2",
+            secondArg
+          )
+        );
+
+        expect(secondSettled.list[REPO_KEY]?.unscannedChanges).toEqual({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+          remainingPaths: ["Tools"],
+        });
+
+        const thirdArg = {
+          reason: "user-folder" as const,
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+          folderPath: `${REPO_PATH}/Tools`,
+          folderRelativePath: "Tools",
+        };
+        const thirdPending = reducer(
+          secondSettled,
+          loreRepositoryScan.pending("req-partial-3", thirdArg)
+        );
+        const thirdSettled = reducer(
+          thirdPending,
+          loreRepositoryScan.fulfilled(
+            {
+              repositoryPath: REPO_PATH,
+              repositoryId: "repo-1",
+              statusFiles: [],
+              ignoredPaths: [],
+              outOfViewPaths: [],
+              folderRelativePath: "Tools",
+            },
+            "req-partial-3",
+            thirdArg
+          )
+        );
+
+        expect(thirdSettled.list[REPO_KEY]?.unscannedChanges).toBeUndefined();
+        expect(thirdSettled.list[REPO_KEY]?.scanState).toBe("scanned");
+      });
     });
 
     it("sets scanState to counting via setRepositoryScanState", () => {
@@ -1877,21 +1992,31 @@ describe("repositoriesSlice", () => {
     });
 
     it("sets scanState to scanning on loreRepositoryScan.pending", () => {
-      const action = loreRepositoryScan.pending("req-1", {
-        repositoryPath: REPO_PATH,
-        repositoryId: "repo-1",
-      });
+      const NOW = 1_700_000_000_000;
+      const dateSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
+      try {
+        const action = loreRepositoryScan.pending("req-1", {
+          reason: "user",
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+        });
 
-      test(stateWithRepo, action, {
-        ...stateWithRepo,
-        list: {
-          [REPO_KEY]: {
-            ...repo,
-            scanState: "scanning",
-            scanCommandId: "req-1",
+        test(stateWithRepo, action, {
+          ...stateWithRepo,
+          list: {
+            [REPO_KEY]: {
+              ...repo,
+              scanState: "scanning",
+              scanCommandId: "req-1",
+              scanStartedAt: NOW,
+              scanInterruptedBySwitch: undefined,
+              scanScopePath: undefined,
+            },
           },
-        },
-      });
+        });
+      } finally {
+        dateSpy.mockRestore();
+      }
     });
 
     // Stop reads this id from the store, so it survives a banner remount and
@@ -2145,6 +2270,84 @@ describe("repositoriesSlice", () => {
       });
     });
 
+    it("merges multi-folder scoped scans, marks user scans scanned, and records lastScanDurationMs", () => {
+      const START = 1_700_000_000_000;
+      const END = START + 25_000;
+      const dateSpy = vi.spyOn(Date, "now").mockReturnValue(START);
+      try {
+        const seeded = {
+          ...stateWithRepo,
+          list: {
+            [REPO_KEY]: {
+              ...repo,
+              statusFiles: [
+                { path: "a/old.txt" },
+                { path: "c/keep.txt" },
+              ] as SliceRepository["statusFiles"],
+              ignoredPaths: ["a/dist", "c/ignored"],
+              outOfViewPaths: ["b/excluded", "c/excluded"],
+            },
+          },
+        };
+        const pending = reducer(
+          seeded,
+          loreRepositoryScan.pending("req-multi", {
+            reason: "user",
+            repositoryPath: REPO_PATH,
+            repositoryId: "repo-1",
+            folderPaths: [`${REPO_PATH}/a`, `${REPO_PATH}/b`],
+            folderRelativePaths: ["a", "b"],
+          })
+        );
+        expect(pending.list[REPO_KEY]?.scanState).toBe("scanning-folder");
+        expect(pending.list[REPO_KEY]?.scanScopePath).toBeUndefined();
+        expect(pending.list[REPO_KEY]?.scanStartedAt).toBe(START);
+
+        dateSpy.mockReturnValue(END);
+        const fulfilled = reducer(
+          pending,
+          loreRepositoryScan.fulfilled(
+            {
+              repositoryPath: REPO_PATH,
+              repositoryId: "repo-1",
+              statusFiles: [
+                { path: "a/new.txt" },
+                { path: "b/new.txt" },
+              ] as SliceRepository["statusFiles"],
+              ignoredPaths: ["b/build"],
+              outOfViewPaths: [],
+              folderRelativePaths: ["a", "b"],
+            },
+            "req-multi",
+            {
+              reason: "user",
+              repositoryPath: REPO_PATH,
+              repositoryId: "repo-1",
+              folderPaths: [`${REPO_PATH}/a`, `${REPO_PATH}/b`],
+              folderRelativePaths: ["a", "b"],
+            }
+          )
+        );
+
+        expect(fulfilled.list[REPO_KEY]?.scanState).toBe("scanned");
+        expect(fulfilled.list[REPO_KEY]?.lastScannedAt).toBe(END);
+        expect(fulfilled.list[REPO_KEY]?.lastScanDurationMs).toBe(25_000);
+        expect(fulfilled.list[REPO_KEY]?.scanStartedAt).toBeUndefined();
+        expect(
+          fulfilled.list[REPO_KEY]?.statusFiles.map((f) => f.path)
+        ).toEqual(["c/keep.txt", "a/new.txt", "b/new.txt"]);
+        expect(fulfilled.list[REPO_KEY]?.ignoredPaths).toEqual([
+          "c/ignored",
+          "b/build",
+        ]);
+        expect(fulfilled.list[REPO_KEY]?.outOfViewPaths).toEqual([
+          "c/excluded",
+        ]);
+      } finally {
+        dateSpy.mockRestore();
+      }
+    });
+
     it("optimistically appends a new path via addIgnoredPaths", () => {
       const stateWithIgnores = {
         ...stateWithRepo,
@@ -2317,6 +2520,56 @@ describe("repositoriesSlice", () => {
           folderPath: REPO_PATH,
           folderRelativePath: "",
         });
+      });
+
+      it("falls back to repo-root unscanned changes and restores scanState when a multi-folder scan is interrupted with existing pending work", () => {
+        const priorScanAt = 1_700_000_000_000;
+        const multiArg = {
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+          reason: "user-folder" as const,
+          folderPaths: [`${REPO_PATH}/Content`, `${REPO_PATH}/Source`],
+          folderRelativePaths: ["Content", "Source"],
+        };
+        const seeded = {
+          ...stateWithRepo,
+          list: {
+            [REPO_KEY]: {
+              ...repo,
+              lastScannedAt: priorScanAt,
+              scanState: "scanned" as const,
+              unscannedChanges: {
+                folderPath: `${REPO_PATH}/Docs`,
+                folderRelativePath: "Docs",
+              },
+            },
+          },
+        };
+        const pending = reducer(
+          seeded,
+          loreRepositoryScan.pending("req-multi-sw", multiArg)
+        );
+        expect(pending.list[REPO_KEY]?.scanState).toBe("scanning-folder");
+
+        const switched = reducer(pending, switchPending);
+        const rejected = reducer(
+          switched,
+          loreRepositoryScan.rejected(
+            new Error("Aborted"),
+            "req-multi-sw",
+            multiArg
+          )
+        );
+
+        expect(rejected.list[REPO_KEY]?.unscannedChanges).toEqual({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+        });
+        expect(rejected.list[REPO_KEY]?.scanState).toBe("scanned");
+        expect(rejected.list[REPO_KEY]?.scanCommandId).toBeUndefined();
+        expect(
+          rejected.list[REPO_KEY]?.scanInterruptedBySwitch
+        ).toBeUndefined();
       });
 
       it("keeps the interruption across a repository reload", () => {

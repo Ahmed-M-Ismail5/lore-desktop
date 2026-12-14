@@ -31,6 +31,7 @@ import {
 } from "@renderer/state/slices/submitFlowSlice";
 import { history } from "@renderer/state/store";
 import { spacing } from "@renderer/theme/spacing";
+import { criticalDialogTextStyle } from "@renderer/theme/styles";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
@@ -38,6 +39,7 @@ import {
   buildRevisionsUrl,
   matchSubmitFlowPath,
 } from "@renderer/utils/urlHelpers";
+import { findStagedTopLevelDeletedFolders } from "@renderer/utils/viewEmptiedDirectories";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -344,6 +346,38 @@ export const SubmitChangesFormConnected = () => {
   const onSubmit = useCallback(
     async ({ summary, description }: FieldValues) => {
       if (repositoryId) {
+        const deletedTopLevelFolders = findStagedTopLevelDeletedFolders(
+          statusFiles ?? [],
+          optimisticStaging
+        );
+        if (deletedTopLevelFolders.length > 0) {
+          const dialogResult = await dispatch(
+            confirmationDialog({
+              title: t("submit.deleteTopLevelFolder.dialog.title"),
+              content: (
+                <div>
+                  <Text variant="paragraphMD">
+                    {t("submit.deleteTopLevelFolder.dialog.text", {
+                      count: deletedTopLevelFolders.length,
+                      folders: deletedTopLevelFolders.join(", "),
+                    })}
+                  </Text>
+                  <Text variant="paragraphMD" css={criticalDialogTextStyle}>
+                    {t("submit.deleteTopLevelFolder.dialog.warning")}
+                  </Text>
+                </div>
+              ),
+              confirmButtonText: t(
+                "submit.deleteTopLevelFolder.dialog.confirm"
+              ),
+              confirmButtonVariant: "critical",
+            })
+          ).unwrap();
+          if (dialogResult.response !== ConfirmationDialogResponse.CONFIRM) {
+            return;
+          }
+        }
+
         // Flush any pending debounced draft so Redux state is consistent
         flushDraft();
         const operation = openOperation("commit", "user");
@@ -376,7 +410,17 @@ export const SubmitChangesFormConnected = () => {
         }
       }
     },
-    [dispatch, flushDraft, repositoryId, repositoryPath, reset, store]
+    [
+      dispatch,
+      flushDraft,
+      optimisticStaging,
+      repositoryId,
+      repositoryPath,
+      reset,
+      statusFiles,
+      store,
+      t,
+    ]
   );
 
   return (

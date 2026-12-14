@@ -46,6 +46,12 @@ export interface LoreRepositoryScanRequest {
   folderPath?: string;
   // Repo-relative form of folderPath. Drives reducer merge logic and banner.
   folderRelativePath?: string;
+  // Absolute paths when scanning multiple folders in one call (e.g. loaded
+  // tree folders on a large repository). Takes precedence over folderPath.
+  folderPaths?: string[];
+  // Repo-relative counterparts of folderPaths.
+  folderRelativePaths?: string[];
+  remainingFolderRelativePaths?: string[];
   // Shows a "Scanning repository" entry in the status bar.
   showProgress?: boolean;
   // Ref of the operation this scan runs for (toOperationRef).
@@ -60,6 +66,8 @@ export interface LoreRepositoryScanResult {
   outOfViewPaths: string[];
   // Echoed so the reducer can pick replace vs merge.
   folderRelativePath?: string;
+  folderRelativePaths?: string[];
+  remainingFolderRelativePaths?: string[];
 }
 
 // On-demand FS scan; loreLoadRepository no longer scans on load. Runs in its own
@@ -76,19 +84,27 @@ export const loreRepositoryScan = createAsyncThunk<
       repositoryId,
       folderPath,
       folderRelativePath,
+      folderPaths,
+      folderRelativePaths,
+      remainingFolderRelativePaths,
       operation: operationRef,
     },
     { signal, requestId }
   ) => {
     const operation = fromOperationRef(operationRef);
     logScanStart(requestId, reason);
+    const scopeAbsolutePaths = folderPaths?.length
+      ? folderPaths
+      : folderPath
+        ? [folderPath]
+        : undefined;
     // The key is built from these flags, so scans with different flags/paths
     // stay distinct.
     const statusArgs: LoreRepositoryStatusArgs = {
       staged: true,
       scan: true,
       // SDK expects absolute paths here.
-      ...(folderPath ? { paths: [folderPath] } : {}),
+      ...(scopeAbsolutePaths ? { paths: scopeAbsolutePaths } : {}),
     };
 
     // requestId, not a fresh ulid, so the pending reducer publishes the same id
@@ -169,6 +185,10 @@ export const loreRepositoryScan = createAsyncThunk<
         ignoredPaths,
         outOfViewPaths,
         folderRelativePath,
+        ...(folderRelativePaths?.length ? { folderRelativePaths } : {}),
+        ...(remainingFolderRelativePaths !== undefined
+          ? { remainingFolderRelativePaths }
+          : {}),
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Scan failed";

@@ -158,6 +158,35 @@ describe("loreRepositoryScan", () => {
     expect(loreRepositoryScan.rejected.match(action)).toBe(true);
     expect(action.error?.message).toBe("Error during repository scan");
   });
+
+  it("passes folderPaths to repositoryStatus and echoes folderRelativePaths", async () => {
+    resolveWith([fileEvent("Content/a.txt"), fileEvent("Source/b.cpp")]);
+
+    const action = await loreRepositoryScan({
+      reason: "user",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      folderPaths: [`${REPO_PATH}/Content`, `${REPO_PATH}/Source`],
+      folderRelativePaths: ["Content", "Source"],
+      showProgress: true,
+    })(vi.fn(), vi.fn(), undefined);
+
+    expect(loreRepositoryScan.fulfilled.match(action)).toBe(true);
+    expect(awaitLoreInvokeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.objectContaining({
+          loreLibArgs: expect.objectContaining({
+            scan: true,
+            staged: true,
+            paths: [`${REPO_PATH}/Content`, `${REPO_PATH}/Source`],
+          }),
+        }),
+      })
+    );
+    expect(action.payload).toMatchObject({
+      folderRelativePaths: ["Content", "Source"],
+    });
+  });
 });
 
 // Cancel is the kind of code that looks right until someone hits Stop at the

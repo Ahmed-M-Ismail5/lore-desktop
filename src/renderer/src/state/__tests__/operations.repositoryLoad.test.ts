@@ -437,10 +437,20 @@ describe("LoginPage", () => {
   });
 });
 
+// The middlewares act only on a repository this session has loaded; a scoped
+// read keeps it from counting as an own repo-wide read.
+const markSessionLoaded = (run: (action: never) => unknown) =>
+  run(
+    loreLoadRepository.fulfilled({} as never, "req-session", {
+      path: "/repo",
+      statusArgs: { paths: ["x"] },
+    } as never) as never
+  );
+
 describe("background refreshes", () => {
   it("opens an fsChange refresh for a watcher batch", async () => {
     const { storeApi, actions } = makeStoreApi();
-    repositoryFsMiddleware(storeApi)(vi.fn((a) => a));
+    markSessionLoaded(repositoryFsMiddleware(storeApi)(vi.fn((a) => a)));
 
     await fsCallback?.(undefined, {
       added: [],
@@ -460,7 +470,7 @@ describe("background refreshes", () => {
 
   it("opens a metaChange refresh carrying the changed kinds", async () => {
     const { storeApi, actions } = makeStoreApi();
-    repositoryMetaMiddleware(storeApi)(vi.fn((a) => a));
+    markSessionLoaded(repositoryMetaMiddleware(storeApi)(vi.fn((a) => a)));
 
     await metaCallback?.({ kinds: ["lock", "view"] });
     await flush();
@@ -477,7 +487,7 @@ describe("background refreshes", () => {
 
   it("settles a metaChange refresh once, from the middleware", async () => {
     const { storeApi } = makeStoreApi();
-    repositoryMetaMiddleware(storeApi)(vi.fn((a) => a));
+    markSessionLoaded(repositoryMetaMiddleware(storeApi)(vi.fn((a) => a)));
 
     await metaCallback?.({ kinds: ["lock"] });
     await flush();
@@ -583,7 +593,7 @@ describe("metadata signal outcomes", () => {
 
   it("counts a signal dropped while an in-app write is in flight", async () => {
     const { storeApi } = makeStoreApi(baseState({ isCommitting: true }));
-    repositoryMetaMiddleware(storeApi)(vi.fn((a) => a));
+    markSessionLoaded(repositoryMetaMiddleware(storeApi)(vi.fn((a) => a)));
 
     await metaCallback?.({ kinds: ["config"] });
 

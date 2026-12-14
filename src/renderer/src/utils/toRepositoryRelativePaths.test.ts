@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isInRepository,
   toRepositoryFullPath,
   toRepositoryRelativePath,
   toRepositoryRelativePathOrNull,
@@ -171,5 +172,28 @@ describe("toRepositoryFullPath", () => {
         toRepositoryFullPath("/repo-other", "a.txt")
       )
     ).toBeNull();
+  });
+});
+
+describe("isInRepository", () => {
+  it("accepts the root and paths beneath it", () => {
+    expect(isInRepository("/repo", "/repo")).toBe(true);
+    expect(isInRepository("/repo/", "/repo/")).toBe(true);
+    expect(isInRepository("/repo", "/repo/src/a.txt")).toBe(true);
+  });
+
+  it("rejects a sibling sharing the name prefix", () => {
+    expect(isInRepository("/repo", "/repo-other/a.txt")).toBe(false);
+  });
+
+  it("rejects an unrelated path", () => {
+    expect(isInRepository("/repo", "/elsewhere/a.txt")).toBe(false);
+  });
+
+  it("handles mixed separators", () => {
+    expect(isInRepository("C:\\work\\repo", "C:/work/repo/a.txt")).toBe(true);
+    expect(isInRepository("C:/work/repo", "C:\\work\\repo-x\\a.txt")).toBe(
+      false
+    );
   });
 });

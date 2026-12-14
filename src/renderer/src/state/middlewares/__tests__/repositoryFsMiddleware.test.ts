@@ -166,7 +166,15 @@ type FsOverflowCallback = (
   folder: string
 ) => Promise<void> | void;
 
-function install(storeApi: MiddlewareAPI<AppDispatch, RootState>) {
+const loadedAction = {
+  type: "lore/loadRepository/fulfilled",
+  meta: { arg: { path: "/repo" } },
+};
+
+function install(
+  storeApi: MiddlewareAPI<AppDispatch, RootState>,
+  options: { loaded?: boolean } = {}
+) {
   let captured: FsChangeCallback | undefined;
   let capturedOverflow: FsOverflowCallback | undefined;
   (window as unknown as { api: Record<string, unknown> }).api = {
@@ -179,6 +187,7 @@ function install(storeApi: MiddlewareAPI<AppDispatch, RootState>) {
   };
   const next = vi.fn((a) => a);
   const handler = repositoryFsMiddleware(storeApi)(next);
+  if (options.loaded ?? true) handler(loadedAction);
   return {
     fsCallback: () => captured!,
     overflowCallback: () => capturedOverflow!,
@@ -1116,10 +1125,33 @@ describe("repositoryFsMiddleware", () => {
       expect(listedPaths()).toEqual(["/src"]);
     });
 
-    it("falls back to the root for a path outside the repository", async () => {
+    it("drops a path outside the repository", async () => {
       await runAdd("/repo", ["/repo-other/src/a.txt"]);
 
-      expect(listedPaths()).toEqual(["/"]);
+      expect(listedPaths()).toEqual([]);
+    });
+
+    // A batch flushed by the previous repository's watcher after a switch into
+    // a nested one: its outside paths must not fall back to listing "/".
+    it("lists only in-repository directories from a mixed batch", async () => {
+      mockRepository({ repositoryPath: "/repo/nested" });
+      const { storeApi } = makeStoreApi();
+      const { fsCallback } = install(storeApi);
+      await fsCallback()(null, {
+        added: ["/repo/outside-added.txt", "/repo/nested/src/a.txt"],
+        deleted: ["/repo/outside-deleted.txt", "/repo/nested/lib/b.txt"],
+        modified: ["/repo/outside-dir", "/repo/nested/docs"],
+      });
+
+      expect(listedPaths()).toEqual(["/src", "/lib", "/docs"]);
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo/nested",
+        paths: [
+          "/repo/nested/src/a.txt",
+          "/repo/nested/docs",
+          "/repo/nested/lib/b.txt",
+        ],
+      });
     });
 
     it("reloads the open file when it is the one that changed", async () => {
@@ -1645,6 +1677,100 @@ describe("repositoryFsMiddleware", () => {
     expect(filesTreeListDirectories).toHaveBeenCalledWith({
       hashId: "hash-1",
       paths: ["/Unloaded", "/Other"],
+    });
+  });
+  describe("repository restored from saved state", () => {
+    const callCounts = () =>
+      [
+        loreLoadRepository,
+        loreMarkDirty,
+        loreRepositoryScan,
+        invalidateFiles,
+        filesTreeListDirectories,
+      ].reduce((n, fn) => n + vi.mocked(fn).mock.calls.length, 0);
+
+    it("runs no Lore call for it before this session loads a repository", async () => {
+      const { storeApi, dispatch } = makeStoreApi();
+      const { fsCallback, overflowCallback } = install(storeApi, {
+        loaded: false,
+      });
+
+      await fsCallback()(null, aChange);
+      await overflowCallback()(null, "/repo");
+
+      expect(callCounts()).toBe(0);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "a rejected load",
+        {
+          type: "lore/loadRepository/rejected",
+          meta: { arg: { path: "/repo" } },
+        },
+      ],
+      [
+        "a load that does not activate",
+        {
+          type: "lore/loadRepository/fulfilled",
+          meta: { arg: { path: "/repo", activate: false } },
+        },
+      ],
+    ])("still runs no Lore call for it after %s", async (_name, action) => {
+      const { storeApi, dispatch } = makeStoreApi();
+      const { fsCallback, overflowCallback, handler } = install(storeApi, {
+        loaded: false,
+      });
+      handler(action);
+
+      await fsCallback()(null, aChange);
+      await overflowCallback()(null, "/repo");
+
+      expect(callCounts()).toBe(0);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("acts on the opened repository once it is loaded", async () => {
+      const { storeApi } = makeStoreApi();
+      const { fsCallback, overflowCallback, handler } = install(storeApi, {
+        loaded: false,
+      });
+      mockRepository({
+        id: "repo-b",
+        repositoryPath: "/repo-b",
+      });
+      handler(loadedAction);
+
+      await overflowCallback()(null, "/repo-b");
+      expect(loreRepositoryScan).toHaveBeenCalledWith(
+        expect.objectContaining({ repositoryPath: "/repo-b" })
+      );
+
+      await fsCallback()(null, {
+        added: ["/repo-b/a.txt"],
+        deleted: [],
+        modified: [],
+      });
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo-b",
+        paths: ["/repo-b/a.txt"],
+      });
+    });
+
+    it("drops changes and overflows outside the loaded repository", async () => {
+      const { storeApi } = makeStoreApi();
+      const { fsCallback, overflowCallback } = install(storeApi);
+
+      await fsCallback()(null, {
+        added: ["/repo-other/a.txt"],
+        deleted: [],
+        modified: ["/elsewhere/b.txt"],
+      });
+      await overflowCallback()(null, "/repo-other");
+      await overflowCallback()(null, "/elsewhere");
+
+      expect(callCounts()).toBe(0);
     });
   });
 });

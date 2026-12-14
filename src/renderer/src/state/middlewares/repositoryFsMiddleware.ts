@@ -9,13 +9,17 @@ import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
 import { startAfterRunningScans } from "@renderer/utils/runningScans";
 import { loadedDirectoriesUnder } from "@renderer/utils/scanScope";
 import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
-import { toRepositoryRelativePathOrNull } from "@renderer/utils/toRepositoryRelativePaths";
+import {
+  isInRepository,
+  toRepositoryRelativePathOrNull,
+} from "@renderer/utils/toRepositoryRelativePaths";
 import { safeDecode } from "@renderer/utils/urlHelpers";
 import { ConflictResolutionSide } from "@shared/conflicts";
 import { MAX_PENDING_PATHS } from "@shared/fs";
 import { isRepositoryNotLoadedError } from "@shared/loreErrors";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 
+import { createSessionLoadedRepository } from "./sessionLoadedRepository";
 import { filesTreeListDirectories } from "../actions/filesTreeListDirectories";
 import { filesTreeLoadFile } from "../actions/filesTreeLoadFile";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
@@ -133,6 +137,7 @@ const openFsRefreshOperation = (): string =>
 
 export const repositoryFsMiddleware: Middleware =
   (storeApi: MiddlewareAPI<AppDispatch, RootState>) => (next) => {
+    const sessionLoaded = createSessionLoadedRepository(storeApi.getState);
     // Watcher batches buffered during a multi-step operation for a
     // post-operation flush. They can't just be dropped: batches are never
     // re-delivered, and the terminal checkDirty refresh only re-examines
@@ -525,10 +530,11 @@ export const repositoryFsMiddleware: Middleware =
 
     window.api.onRepositoryFsOverflow(async (_ipcEvent, folder) => {
       const state = storeApi.getState();
-      const repository = lastLoadedRepositorySelector(state);
+      const repository = sessionLoaded.current();
       const repositoryPath = repository?.repositoryPath;
       const hashId = repository?.statusRevision?.revisionLocal;
       if (!repositoryPath || !hashId) return;
+      if (!isInRepository(repositoryPath, folder)) return;
 
       // Cached file contents under the folder can no longer be trusted. The
       // cache, not the burst, bounds this walk.
@@ -551,7 +557,7 @@ export const repositoryFsMiddleware: Middleware =
     window.api.onRepositoryFsChange(
       async (_ipcEvent, { added, deleted, modified }) => {
         const state = storeApi.getState();
-        const repository = lastLoadedRepositorySelector(state);
+        const repository = sessionLoaded.current();
         const repositoryPath = repository?.repositoryPath;
         const selectedFilePath = fileTreeSelectedPathSelector(state);
         const hashId = repository?.statusRevision?.revisionLocal;
@@ -567,7 +573,20 @@ export const repositoryFsMiddleware: Middleware =
           selectedFilePath
         );
 
-        const allChanged = [...added, ...modified, ...deleted];
+        // Filter every category: a batch flushed by the previous repository's
+        // watcher can land after a switch, and its paths would otherwise fall
+        // back to "/" below and list the root.
+        const inRepository = (paths: string[]) =>
+          paths.filter((p) => isInRepository(repositoryPath, p));
+        const addedInRepository = inRepository(added);
+        const modifiedInRepository = inRepository(modified);
+        const deletedInRepository = inRepository(deleted);
+        const allChanged = [
+          ...addedInRepository,
+          ...modifiedInRepository,
+          ...deletedInRepository,
+        ];
+        if (allChanged.length === 0) return;
 
         // Stale the cache first — even mid-operation: this batch is never
         // re-delivered, a same-revision switch keeps this bucket, and a
@@ -621,12 +640,12 @@ export const repositoryFsMiddleware: Middleware =
         };
 
         const affectedDirs = new Set<string>();
-        for (const p of [...added, ...deleted]) {
+        for (const p of [...addedInRepository, ...deletedInRepository]) {
           affectedDirs.add(parentDir(p));
           // Sometimes modified files are detected as added ones
           reloadCurrentFileIfNeeded(p);
         }
-        for (const p of [...modified]) {
+        for (const p of modifiedInRepository) {
           affectedDirs.add(p);
           reloadCurrentFileIfNeeded(p);
         }
@@ -727,6 +746,7 @@ export const repositoryFsMiddleware: Middleware =
 
     return (action) => {
       const result = next(action);
+      sessionLoaded.observe(action);
       if (
         conflictDeferredOverflow &&
         loreLoadRepository.fulfilled.match(action)

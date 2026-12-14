@@ -11,6 +11,7 @@ import { REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 import { anyRevisionFetchUnconfirmed } from "./anyRevisionFetchUnconfirmed";
 import { revisionFetchOutcome } from "./refreshRevisionsMiddleware";
 import { isRepositoryWrite } from "./repositoryWriteActions";
+import { createSessionLoadedRepository } from "./sessionLoadedRepository";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreMarkDirty } from "../actions/loreMarkDirty";
 import { loreRevisionHistory } from "../actions/loreRevisionHistory";
@@ -86,6 +87,7 @@ const isCompletedRepoWideRead = (action: unknown): boolean =>
 export const repositoryMetaMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
+  const sessionLoaded = createSessionLoadedRepository(storeApi.getState);
   let lastOwnWriteAt = 0;
   // Mark-dirty writes .lore once per chunk but settles once, after the last
   // chunk, so a slow run would outlast the window from its earlier writes.
@@ -152,7 +154,7 @@ export const repositoryMetaMiddleware: Middleware = (
     }
 
     const state = storeApi.getState();
-    const repository = lastLoadedRepositorySelector(state);
+    const repository = sessionLoaded.current();
     const repositoryPath = repository?.repositoryPath;
     if (!repositoryPath) return;
 
@@ -310,6 +312,7 @@ export const repositoryMetaMiddleware: Middleware = (
 
   return (next) => (action) => {
     const result = next(action);
+    sessionLoaded.observe(action);
     if (repositoryRouteExited.match(action)) {
       routeExited = true;
       endLifecycle();

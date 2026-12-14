@@ -112,7 +112,16 @@ type Recorded = { kind: string; operationId?: string; outcome?: string };
 let openedKeys: string[] = [];
 let recorded: Recorded[] = [];
 
-function install(storeApi: MiddlewareAPI<AppDispatch, RootState>) {
+// Scoped statusArgs keep it from counting as an own repo-wide read.
+const loadedAction = {
+  type: "lore/loadRepository/fulfilled",
+  meta: { requestId: "session-load", arg: { statusArgs: { paths: ["x"] } } },
+};
+
+function install(
+  storeApi: MiddlewareAPI<AppDispatch, RootState>,
+  options: { loaded?: boolean } = {}
+) {
   let captured: MetaCallback | undefined;
   (window as unknown as { api: unknown }).api = {
     onRepositoryMetaChange: (cb: MetaCallback) => {
@@ -128,6 +137,7 @@ function install(storeApi: MiddlewareAPI<AppDispatch, RootState>) {
   };
   const next = vi.fn((a) => a);
   const invoke = repositoryMetaMiddleware(storeApi)(next);
+  if (options.loaded ?? true) invoke(loadedAction);
   return { metaCallback: () => captured!, invoke };
 }
 
@@ -1289,6 +1299,66 @@ describe("repositoryMetaMiddleware", () => {
       await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
 
       expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+    });
+  });
+  describe("repository restored from saved state", () => {
+    it("sends no Lore call for it before this session loads a repository", async () => {
+      const { storeApi, dispatch } = makeStoreApi();
+      const { metaCallback } = install(storeApi, { loaded: false });
+
+      await metaCallback()();
+
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "a rejected load",
+        {
+          type: "lore/loadRepository/rejected",
+          meta: { requestId: "session-load", arg: {} },
+        },
+      ],
+      [
+        "a load that does not activate",
+        {
+          type: "lore/loadRepository/fulfilled",
+          meta: {
+            requestId: "session-load",
+            arg: { activate: false, statusArgs: { paths: ["x"] } },
+          },
+        },
+      ],
+    ])("still sends no Lore call for it after %s", async (_name, action) => {
+      const { storeApi, dispatch } = makeStoreApi();
+      const { metaCallback, invoke } = install(storeApi, { loaded: false });
+      invoke(action);
+
+      await metaCallback()();
+
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("refreshes the opened repository once it is loaded", async () => {
+      const { storeApi } = makeStoreApi();
+      const { metaCallback, invoke } = install(storeApi, { loaded: false });
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+        id: "repo-b",
+        repositoryPath: "/repo-b",
+        isLocalOnly: false,
+      } as unknown as ReturnType<typeof lastLoadedRepositorySelector>);
+      invoke(loadedAction);
+
+      await metaCallback()();
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+      expect(loreLoadRepository).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "/repo-b" })
+      );
     });
   });
 });

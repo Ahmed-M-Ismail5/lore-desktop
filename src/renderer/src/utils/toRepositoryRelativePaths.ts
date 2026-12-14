@@ -22,6 +22,12 @@ export const toRepositoryRelativePathOrNull = (
     : null;
 };
 
+// The repository root itself counts as inside: an overflow can name the root.
+export const isInRepository = (repositoryPath: string, path: string): boolean =>
+  toForwardSlashes(path).replace(/\/+$/, "") ===
+    normalizeRepositoryPath(repositoryPath) ||
+  toRepositoryRelativePathOrNull(repositoryPath, path) !== null;
+
 // Write actions carry absolute paths, but the SDK reports and accepts
 // repository-relative ones (repositoryStatus.paths, status file events). Callers
 // may already hold a relative path, so a path outside the repo passes through

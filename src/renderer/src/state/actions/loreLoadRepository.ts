@@ -38,6 +38,7 @@ import {
   needsReauth,
 } from "./authResult";
 import { clearAuthIdentity } from "./clearAuthIdentity";
+import { adoptRepositoryScopedState } from "../adoptRepositoryScopedState";
 
 import type { SliceRepository } from "../slices/repositoriesSlice";
 import type { RootState } from "../store";
@@ -955,6 +956,7 @@ export const loreLoadRepository = createAsyncThunk<
         ) {
           throw new Error(`Could not open ${repositoryPath} as a repository`);
         }
+        adoptRepositoryScopedState(thunkAPI.dispatch);
         // After the switch: main only reads the repository it has loaded.
         activeViewRules = await readActiveViewRules(repositoryPath, operation);
         isVirtualized = await readIsVirtualized();

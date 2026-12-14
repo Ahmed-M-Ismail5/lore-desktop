@@ -14,6 +14,7 @@ import {
 import { hydrateState } from "./actions/hydrateState";
 import { loreFileWrite } from "./actions/loreFileWrite";
 import { resetState } from "./actions/resetState";
+import { scopedStateRestored } from "./actions/scopedStateRestored";
 import { autoUpdatesMiddleware } from "./middlewares/autoUpdatesMiddleware";
 import { backgroundFailureMiddleware } from "./middlewares/backgroundFailureMiddleware";
 import { backgroundProcessesMiddleware } from "./middlewares/backgroundProcessesMiddleware";
@@ -28,10 +29,10 @@ import { longRunningOperationsMiddleware } from "./middlewares/longRunningOperat
 import { loreMiddleware } from "./middlewares/loreMiddleware";
 import { observabilityConsentMiddleware } from "./middlewares/observabilityConsentMiddleware";
 import { observabilityContextMiddleware } from "./middlewares/observabilityContextMiddleware";
+import { orgPluginLifecycleMiddleware } from "./middlewares/orgPluginLifecycleMiddleware";
 import { pendingViewApplyPersistMiddleware } from "./middlewares/pendingViewApplyPersistMiddleware";
 import { pluginPageActivationMiddleware } from "./middlewares/pluginPageActivationMiddleware";
 import { getRendererPluginRuntime } from "../plugins/RendererPluginRuntime";
-import { orgPluginLifecycleMiddleware } from "./middlewares/orgPluginLifecycleMiddleware";
 import { pluginsScreenMiddleware } from "./middlewares/pluginsScreenMiddleware";
 import { refreshRepositoryStatusMiddleware } from "./middlewares/refreshRepositoryStatusMiddleware";
 import { refreshRevisionsMiddleware } from "./middlewares/refreshRevisionsMiddleware";
@@ -52,6 +53,7 @@ import { uefnDialogMiddleware } from "./middlewares/uefnDialogMiddleware";
 import { usersResolverMiddleware } from "./middlewares/usersResolverMiddleware";
 import { watcherExcludeMiddleware } from "./middlewares/watcherExcludeMiddleware";
 import { resetPersistedSlices } from "./resetPersistedSlices";
+import { restoreScopedSlices } from "./restoreScopedSlices";
 import alertBannersReducer, {
   addAlertBanner,
 } from "./slices/alertBannersSlice";
@@ -140,6 +142,14 @@ const rootReducer = (state: any, action: PayloadAction<unknown>) => {
       Object.entries(payload).filter(([key]) => knownReducerKeys.has(key))
     );
     return deepmerge()(state, sanitized) as RootState;
+  }
+
+  if (scopedStateRestored.match(action)) {
+    return restoreScopedSlices(
+      state,
+      action.payload,
+      combinedReducer(undefined, action)
+    );
   }
 
   if (resetState.match(action)) {

@@ -51,6 +51,12 @@ vi.mock("@renderer/utils/cancelSupersededStatusReads", () => ({
     cancelSupersededStatusReadsMock(...args),
 }));
 
+const adoptRepositoryScopedStateMock = vi.fn();
+vi.mock("../adoptRepositoryScopedState", () => ({
+  adoptRepositoryScopedState: (...args: unknown[]) =>
+    adoptRepositoryScopedStateMock(...args),
+}));
+
 // Route responses by the config key each repositoryConfigGet reads, replaying a
 // matching REPOSITORY_CONFIG_GET event (or none) like the real invoke.
 const withConfig = (config: { remote_url?: string }) => {
@@ -2136,5 +2142,61 @@ describe("noBlock status reads", () => {
     expect(abortedResult.meta.requestStatus).toBe("rejected");
     expect(keptResult.meta.requestStatus).toBe("fulfilled");
     expect(statusCalls).toHaveLength(1);
+  });
+});
+
+describe("repository saved state", () => {
+  const loadLocalOnly = async (activate?: boolean) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const calls: string[] = [];
+    adoptRepositoryScopedStateMock.mockReset();
+    adoptRepositoryScopedStateMock.mockImplementation(() =>
+      calls.push("adopt")
+    );
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => {
+        calls.push("loadRepository");
+        return Promise.resolve(true);
+      },
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const dispatch = vi.fn();
+    await loreLoadRepository({
+      path: "/repoSaved",
+      localOnly: true,
+      activate,
+    })(
+      dispatch as never,
+      (() => ({ repositories: { list: {} } })) as never,
+      undefined
+    );
+    return { calls, dispatch };
+  };
+
+  it("restores the repository's saved state right after main loads it", async () => {
+    const { calls, dispatch } = await loadLocalOnly();
+
+    expect(calls).toEqual(["loadRepository", "adopt"]);
+    expect(adoptRepositoryScopedStateMock).toHaveBeenCalledWith(dispatch);
+  });
+
+  it("restores nothing for a load that does not activate the repository", async () => {
+    const { calls } = await loadLocalOnly(false);
+
+    expect(calls).toEqual([]);
   });
 });

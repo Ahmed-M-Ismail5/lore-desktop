@@ -55,6 +55,7 @@ import type {
   PluginRendererEntryRegisteredPayload,
 } from "@shared/plugins/pluginManagementIpc";
 import type {
+  AdoptReduxStateScopeResult,
   ReduxStateSlices,
   SaveReduxStateSyncResult,
 } from "@shared/reduxStateSlices";
@@ -138,6 +139,9 @@ export interface Api {
   // Blocks until main has written; only for beforeunload, where an async save
   // would not finish.
   saveReduxStateSync(slices: ReduxStateSlices): SaveReduxStateSyncResult;
+  // Blocks, so no save can go out between main switching to the loaded
+  // repository's saved state and the renderer applying what it returns.
+  adoptReduxStateScope(): AdoptReduxStateScopeResult;
   backupReduxState(): Promise<void>;
   loadAppSettings(): Promise<AppSettings>;
   loadRuntimeSettings(): Promise<RuntimeSettings>;
@@ -388,6 +392,8 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.SAVE_REDUX_STATE, slices),
   saveReduxStateSync: (slices) =>
     ipcRenderer.sendSync(ipcEvent.SAVE_REDUX_STATE_SYNC, slices),
+  adoptReduxStateScope: () =>
+    ipcRenderer.sendSync(ipcEvent.ADOPT_REDUX_STATE_SCOPE),
   backupReduxState: () => ipcRenderer.invoke(ipcEvent.BACKUP_REDUX_STATE),
   loadAppSettings: () => ipcRenderer.invoke(ipcEvent.LOAD_APP_SETTINGS),
   saveAppSettings: (appSettings: AppSettings) =>

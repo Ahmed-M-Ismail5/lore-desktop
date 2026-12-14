@@ -68,6 +68,10 @@ export enum ipcEvent {
   // not finish before the page goes. Replies with SaveReduxStateSyncResult.
   SAVE_REDUX_STATE_SYNC = "redux:save-state-sync",
   LOAD_REDUX_STATE = "redux:load-state",
+  // sendSync, so no save can leave the renderer between main switching the
+  // save scope and the renderer applying the slices it returns. Replies with
+  // AdoptReduxStateScopeResult.
+  ADOPT_REDUX_STATE_SCOPE = "redux:adopt-state-scope",
   BACKUP_REDUX_STATE = "redux:backup-state",
   SAVE_APP_SETTINGS = "app:save-settings",
   LOAD_APP_SETTINGS = "app:load-settings",

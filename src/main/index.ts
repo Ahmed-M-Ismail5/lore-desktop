@@ -25,7 +25,11 @@ import {
 import log from "electron-log";
 import { debounce, throttle } from "radash";
 
-import { applyAppIdentity } from "./appIdentity";
+import {
+  applyAppIdentity,
+  applySpawnedSessionData,
+  cleanupStaleInstanceCaches,
+} from "./appIdentity";
 import { checkForUpdates, initAutoUpdater } from "./autoUpdater/autoUpdater";
 import {
   initAutoUpdaterIPC,
@@ -47,6 +51,8 @@ import {
   registerOpenInstance,
   removeRecentProject,
   saveAppSettings,
+  deferReduxStateScope,
+  setReduxStateScope,
   setupDatabase,
   shutdownDbIPC,
   unregisterOpenInstance,
@@ -245,6 +251,8 @@ if (!process.env.LORE_SPAWNED) {
     app.quit();
   }
 }
+
+const instanceSessionDataDir = applySpawnedSessionData();
 
 // handleOpenRepo awaits an SDK check for a markerless repository; two quick
 // opens could otherwise both see !repositoryPath as true and both load.
@@ -446,6 +454,7 @@ async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
   } else if (isValidRepositoryPath) {
     shutdownFsIPC();
     repositoryPath = newPath;
+    deferReduxStateScope(newPath);
     if (repositoryPath) {
       initFsIPC(ipcMain, repositoryPath, () => [mainWindow.webContents]);
     }
@@ -639,6 +648,7 @@ app
         observability.onRepositoryUnloaded(repositoryPath);
       }
       repositoryPath = "";
+      setReduxStateScope("");
     });
 
     ipcMain.handle(ipcEvent.LOAD_REPOSITORY, (_event, repoPath: unknown) =>
@@ -731,7 +741,9 @@ app
       });
     }
     setupDatabase();
+    setReduxStateScope(repositoryPathFromArgs);
     cleanupStaleInstances();
+    cleanupStaleInstanceCaches(instanceSessionDataDir);
     rebuildMenuWithRecentProjects();
 
     const appSettings = await loadAppSettings();

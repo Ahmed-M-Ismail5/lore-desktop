@@ -6,7 +6,11 @@ import path from "path";
 import { ipcEvent } from "@shared/ipcEvents";
 import { OBSERVABILITY_CONSENT_SETTING_KEYS } from "@shared/observability";
 import { PERFORMANCE_SETTING_KEYS } from "@shared/performanceSettings";
-import { isPersistedSliceKey } from "@shared/reduxStateSlices";
+import {
+  ADOPTED_SCOPED_SLICE_KEYS,
+  isPersistedSliceKey,
+  SCOPED_SLICE_KEYS,
+} from "@shared/reduxStateSlices";
 import Database from "better-sqlite3";
 import { app } from "electron";
 import log from "electron-log";
@@ -17,13 +21,75 @@ import { backupReduxState } from "./reduxStateBackup";
 import { splitReduxStateIntoSlices } from "./reduxStateSlicesMigration";
 
 import type { AppSettings } from "@shared/appSettings";
-import type { SaveReduxStateSyncResult } from "@shared/reduxStateSlices";
+import type {
+  AdoptReduxStateScopeResult,
+  ReduxStateSlices,
+  SaveReduxStateSyncResult,
+} from "@shared/reduxStateSlices";
 import type { Database as SQLiteDB } from "better-sqlite3";
 
 export type RecentProject = { path: string; name: string; openedAt: number };
 
 let db: SQLiteDB;
+let reduxStateScope: string | null = null;
+let pendingReduxStateScope: string | null = null;
 const MAX_RECENT_PROJECTS = 10;
+
+// Case-insensitive filesystems map one repository to several spellings.
+export const reduxStateScopeForRepository = (
+  repoPath: string
+): string | null =>
+  repoPath
+    ? process.platform === "win32"
+      ? repoPath.toLowerCase()
+      : repoPath
+    : null;
+
+// Saves also write the scoped slices under this repository, and loads prefer
+// them. Null (no repository) keeps the shared rows only.
+export const setReduxStateScope = (repoPath: string) => {
+  reduxStateScope = reduxStateScopeForRepository(repoPath);
+  pendingReduxStateScope = null;
+};
+
+// For a repository opened in a running instance: its renderer still holds the
+// previous state, which would overwrite the repository's scoped rows. Saves
+// keep to the shared rows until the renderer adopts the scope, or a reloaded
+// renderer loads the whole state.
+export const deferReduxStateScope = (repoPath: string) => {
+  const scope = reduxStateScopeForRepository(repoPath);
+  if (scope && scope === reduxStateScope) return;
+  reduxStateScope = null;
+  pendingReduxStateScope = scope;
+};
+
+// Activates the deferred scope and returns its slices for the renderer to
+// apply. A failed read throws before activation, leaving saves on the shared
+// rows rather than writing stale state into the scope.
+export const adoptReduxStateScope = (): ReduxStateSlices => {
+  const scope = pendingReduxStateScope;
+  if (!scope) return {};
+  const scoped = readScopedSlices(scope);
+  const slices: ReduxStateSlices = {};
+  for (const key of ADOPTED_SCOPED_SLICE_KEYS) {
+    if (Object.hasOwn(scoped, key)) slices[key] = scoped[key];
+  }
+  reduxStateScope = scope;
+  pendingReduxStateScope = null;
+  return slices;
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const scopedPayload = (key: string, value: unknown): unknown =>
+  key === "repositories"
+    ? {
+        lastLoadedRepositoryHash: isRecord(value)
+          ? (value.lastLoadedRepositoryHash ?? "")
+          : "",
+      }
+    : value;
 
 export const setupDatabase = () => {
   const dbPath = path.join(app.getPath("userData"), "app_state.db");
@@ -52,6 +118,17 @@ CREATE TABLE IF NOT EXISTS redux_state (
 CREATE TABLE IF NOT EXISTS redux_state_slices (
   slice TEXT PRIMARY KEY,
   state TEXT NOT NULL CHECK (json_valid(state))
+)
+`
+  ).run();
+
+  db.prepare(
+    `
+CREATE TABLE IF NOT EXISTS redux_state_scoped_slices (
+  scope TEXT NOT NULL,
+  slice TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (json_valid(state)),
+  PRIMARY KEY (scope, slice)
 )
 `
   ).run();
@@ -175,10 +252,28 @@ export const saveReduxStateSlices = (slices: unknown) => {
     key,
     JSON.stringify(value),
   ]);
+  const scope = reduxStateScope;
+  const scopedRows = scope
+    ? entries
+        .filter(([key]) =>
+          (SCOPED_SLICE_KEYS as readonly string[]).includes(key)
+        )
+        .map(([key, value]): [string, string] => [
+          key,
+          JSON.stringify(scopedPayload(key, value)),
+        ])
+    : [];
+  const upsertScoped = db.prepare(`
+    INSERT INTO redux_state_scoped_slices (scope, slice, state) VALUES (?, ?, json(?))
+    ON CONFLICT(scope, slice) DO UPDATE SET state = excluded.state
+  `);
   const writeStart = performance.now();
   db.transaction(() => {
     for (const [key, json] of rows) {
       upsert.run(key, json);
+    }
+    for (const [key, json] of scopedRows) {
+      upsertScoped.run(scope, key, json);
     }
   })();
   const writeEnd = performance.now();
@@ -196,7 +291,41 @@ export const saveReduxStateSlices = (slices: unknown) => {
   }
 };
 
-export const loadReduxState = () => {
+const readScopedSlices = (scope: string): Record<string, unknown> => {
+  const rows = db
+    .prepare(
+      "SELECT slice, state FROM redux_state_scoped_slices WHERE scope = ?"
+    )
+    .all(scope) as { slice: string; state: string }[];
+  const slices: Record<string, unknown> = {};
+  for (const row of rows) {
+    if (!(SCOPED_SLICE_KEYS as readonly string[]).includes(row.slice)) continue;
+    try {
+      slices[row.slice] = JSON.parse(row.state);
+    } catch {
+      log.warn(`Ignoring invalid scoped Redux state slice ${row.slice}`);
+    }
+  }
+  return slices;
+};
+
+const overlayScopedSlices = (state: Record<string, unknown>) => {
+  if (!reduxStateScope) return state;
+  for (const [slice, value] of Object.entries(
+    readScopedSlices(reduxStateScope)
+  )) {
+    state[slice] =
+      slice === "repositories"
+        ? {
+            ...(isRecord(state.repositories) ? state.repositories : {}),
+            ...(isRecord(value) ? value : {}),
+          }
+        : value;
+  }
+  return state;
+};
+
+const loadSharedReduxState = () => {
   const slices = db
     .prepare("SELECT slice, state FROM redux_state_slices")
     .all() as { slice: string; state: string }[];
@@ -235,6 +364,16 @@ export const loadReduxState = () => {
 
   log.debug("No Redux state found in SQLite");
   return {};
+};
+
+export const loadReduxState = () => {
+  // A renderer that loads everything holds no stale state to keep out.
+  if (pendingReduxStateScope) {
+    reduxStateScope = pendingReduxStateScope;
+    pendingReduxStateScope = null;
+  }
+  const state = loadSharedReduxState();
+  return isRecord(state) ? overlayScopedSlices(state) : state;
 };
 
 // Merges over the stored row: callers save only the keys they own (main's
@@ -489,6 +628,17 @@ export function initDbIPC(ipcMain: Electron.IpcMain) {
 
   ipcMain.handle(ipcEvent.LOAD_REDUX_STATE, () => {
     return loadReduxState();
+  });
+
+  ipcMain.on(ipcEvent.ADOPT_REDUX_STATE_SCOPE, (event) => {
+    let result: AdoptReduxStateScopeResult;
+    try {
+      result = { ok: true, slices: adoptReduxStateScope() };
+    } catch (error) {
+      log.error("Could not adopt the repository's saved state:", error);
+      result = { ok: false, error: String((error as Error)?.message ?? error) };
+    }
+    event.returnValue = result;
   });
 
   // Plugins can reach raw ipcRenderer, so main bounds this itself: the

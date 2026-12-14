@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
+import { LoreError } from "@lore-vcs/sdk";
+import {
+  LoreErrorCode,
+  LoreEventTag,
+  LoreLogLevel,
+} from "@lore-vcs/sdk/types/enums";
+import log from "electron-log";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -122,6 +128,7 @@ describe("performanceSettingsIPC", () => {
       sharedStorePath: "",
       useBackgroundService: true,
       serviceRunning: true,
+      serviceAvailable: true,
       serviceBinaryPath: "/usr/local/bin/lore",
     });
   });
@@ -210,7 +217,11 @@ describe("performanceSettingsIPC", () => {
     const result = await makeController().applyUpdate({ useSharedStore: true });
 
     expect(result.saved).toBe(false);
-    expect(result.error).toContain("permission denied");
+    expect(result.error).toBe("sharedStoreUpdateFailed");
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining("permission denied")
+    );
     expect(result.settings.useSharedStore).toBe(false);
   });
 
@@ -232,7 +243,7 @@ describe("performanceSettingsIPC", () => {
     });
 
     expect(result.saved).toBe(false);
-    expect(result.error).toContain("disk full");
+    expect(result.error).toBe("saveFailed");
     expect(sdk.serviceStart).not.toHaveBeenCalled();
     expect(sdk.serviceSetUseAutomatically).not.toHaveBeenCalled();
   });
@@ -277,7 +288,7 @@ describe("performanceSettingsIPC", () => {
     });
 
     expect(result.saved).toBe(false);
-    expect(result.error).toContain("daemon binary missing");
+    expect(result.error).toBe("serviceStartFailed");
     expect(stored.performanceUseBackgroundService).toBeUndefined();
     expect(sdk.serviceSetUseAutomatically).not.toHaveBeenCalled();
   });
@@ -292,7 +303,7 @@ describe("performanceSettingsIPC", () => {
     });
 
     expect(result.saved).toBe(false);
-    expect(result.error).toContain("config write failed");
+    expect(result.error).toBe("serviceUpdateFailed");
     expect(sdk.serviceStart).toHaveBeenCalledTimes(1);
     expect(sdk.serviceStop).toHaveBeenCalledTimes(1);
     expect(stored.performanceUseBackgroundService).toBeUndefined();
@@ -308,11 +319,168 @@ describe("performanceSettingsIPC", () => {
     });
 
     expect(result.saved).toBe(false);
-    expect(result.error).toContain("service unreachable");
+    expect(result.error).toBe("serviceStatusFailed");
     expect(sdk.serviceStart).not.toHaveBeenCalled();
     expect(sdk.serviceStop).not.toHaveBeenCalled();
     expect(sdk.serviceSetUseAutomatically).not.toHaveBeenCalled();
     expect(stored.performanceUseBackgroundService).toBeUndefined();
+  });
+
+  describe("when no service executable is set", () => {
+    const UNAVAILABLE_MESSAGE =
+      "Lore service unavailable: no service executable set; set one under [service] executable in the global config, or in LORE_SERVICE_EXECUTABLE";
+    const UNAVAILABLE_LOCATION = "lore/src/remote/service_process.rs:42:6";
+
+    // Mirrors the SDK: COMPLETE carries the code, then asyncIter() throws a
+    // LoreError whose message holds the location and config keys.
+    const unavailableStart = () => ({
+      asyncIter: async function* () {
+        yield {
+          tag: LoreEventTag.COMPLETE,
+          data: {
+            status: LoreErrorCode.SERVICE_UNAVAILABLE,
+            error: {
+              errorCode: LoreErrorCode.SERVICE_UNAVAILABLE,
+              message: UNAVAILABLE_MESSAGE,
+              traceLocations: [],
+            },
+          },
+        } as unknown as LoreEvent;
+        throw new LoreError(LoreErrorCode.SERVICE_UNAVAILABLE, {
+          errorCode: LoreErrorCode.SERVICE_UNAVAILABLE,
+          message: `${UNAVAILABLE_MESSAGE}\n    at ${UNAVAILABLE_LOCATION}`,
+          traceLocations: [],
+        });
+      },
+    });
+
+    beforeEach(() => {
+      vi.mocked(log.warn).mockClear();
+      sdk.serviceStart = vi.fn(unavailableStart);
+    });
+
+    it("maps the start failure to a code and logs the raw error in main", async () => {
+      const result = await makeController().applyUpdate({
+        useBackgroundService: true,
+      });
+
+      expect(result.saved).toBe(false);
+      expect(result.error).toBe("serviceUnavailable");
+      expect(JSON.stringify(result)).not.toMatch(
+        /service_process|LORE_SERVICE_EXECUTABLE|\[service\]|Lore error/
+      );
+      expect(result.settings.serviceAvailable).toBe(false);
+      expect(result.settings.useBackgroundService).toBe(false);
+      expect(stored.performanceUseBackgroundService).toBeUndefined();
+      expect(sdk.serviceSetUseAutomatically).not.toHaveBeenCalled();
+      expect(vi.mocked(log.warn)).toHaveBeenCalledWith(
+        expect.stringContaining("service start"),
+        expect.stringContaining(UNAVAILABLE_MESSAGE)
+      );
+    });
+
+    it("refuses later enables without a dialog or SDK call, but still allows disabling", async () => {
+      const controller = makeController();
+      await controller.applyUpdate({ useBackgroundService: true });
+      showMessageBox.mockClear();
+
+      const retry = await controller.applyUpdate({
+        useBackgroundService: true,
+      });
+      expect(retry.error).toBe("serviceUnavailable");
+      expect(showMessageBox).not.toHaveBeenCalled();
+      expect(sdk.serviceStart).toHaveBeenCalledTimes(1);
+
+      const disabled = await controller.applyUpdate({
+        useBackgroundService: false,
+      });
+      expect(disabled.saved).toBe(true);
+      expect(stored.performanceUseBackgroundService).toBe(false);
+    });
+
+    it("applies the other fields of a compound update and still reports the service error", async () => {
+      const controller = makeController();
+      await controller.applyUpdate({ useBackgroundService: true });
+      showMessageBox.mockClear();
+      stored.performanceSharedStorePath = "/custom/store";
+
+      const result = await controller.applyUpdate({
+        useBackgroundService: true,
+        useSharedStore: true,
+        clearSharedStorePath: true,
+      });
+
+      expect(result.saved).toBe(false);
+      expect(result.error).toBe("serviceUnavailable");
+      expect(showMessageBox).toHaveBeenCalledTimes(1);
+      expect(showMessageBox.mock.calls[0][1].detail).not.toMatch(
+        /background service/
+      );
+      expect(sdk.sharedStoreSetUseAutomatically).toHaveBeenCalledWith(
+        {},
+        { enabled: true }
+      );
+      expect(stored.performanceSharedStorePath).toBe("");
+      expect(sdk.serviceStart).toHaveBeenCalledTimes(1);
+      expect(sdk.serviceSetUseAutomatically).not.toHaveBeenCalled();
+      expect(stored.performanceUseBackgroundService).toBeUndefined();
+    });
+
+    it("reports the service available again once it is seen running", async () => {
+      const controller = makeController();
+      await controller.applyUpdate({ useBackgroundService: true });
+      expect((await controller.readState()).serviceAvailable).toBe(false);
+
+      sdk.serviceStatus = vi.fn(() =>
+        iter([
+          {
+            tag: LoreEventTag.SERVICE_STATUS,
+            data: { running: 1, binaryPath: "/opt/lore/lore" },
+          } as unknown as LoreEvent,
+          complete(0),
+        ])
+      );
+      expect((await controller.readState()).serviceAvailable).toBe(true);
+    });
+  });
+
+  it("maps other start failures that the SDK throws to a generic start error", async () => {
+    sdk.serviceStart = vi.fn(() => ({
+      asyncIter: async function* () {
+        yield complete(LoreErrorCode.INTERNAL);
+        throw new LoreError(LoreErrorCode.INTERNAL);
+      },
+    }));
+
+    const result = await makeController().applyUpdate({
+      useBackgroundService: true,
+    });
+
+    expect(result.error).toBe("serviceStartFailed");
+    expect(result.settings.serviceAvailable).toBe(true);
+  });
+
+  it("returns a code when saving the picked shared store folder fails", async () => {
+    showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: ["/Volumes/FastSSD/lore-store"],
+    });
+    const controller = createPerformanceSettingsController({
+      sdk,
+      loadSettings: () => ({ ...stored }),
+      saveSettings: () => {
+        throw new Error("SQLITE_FULL: /Users/me/Library/app.db");
+      },
+      showOpenDialog,
+      showMessageBox,
+      now: () => clock,
+      pathExists: () => true,
+    });
+
+    expect(await controller.pickSharedStorePath(null)).toEqual({
+      canceled: false,
+      error: "saveFailed",
+    });
   });
 
   it("refuses updates when the user cancels main's confirmation dialog and enforces cooldown", async () => {

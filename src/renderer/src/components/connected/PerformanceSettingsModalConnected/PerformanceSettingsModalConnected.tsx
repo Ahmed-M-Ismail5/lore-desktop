@@ -23,8 +23,20 @@ import { useTranslation } from "react-i18next";
 
 import type {
   PerformanceSettings,
+  PerformanceSettingsError,
   PerformanceSettingsUpdate,
 } from "@shared/performanceSettings";
+
+const ERROR_MESSAGE_KEYS: Record<PerformanceSettingsError, string> = {
+  invalidUpdate: "performance.settings.saveFailed",
+  saveFailed: "performance.settings.saveFailed",
+  sharedStoreUpdateFailed: "performance.settings.sharedStore.updateFailed",
+  serviceUnavailable: "performance.settings.backgroundService.unavailable",
+  serviceStatusFailed: "performance.settings.backgroundService.statusFailed",
+  serviceStartFailed: "performance.settings.backgroundService.startFailed",
+  serviceStopFailed: "performance.settings.backgroundService.stopFailed",
+  serviceUpdateFailed: "performance.settings.backgroundService.updateFailed",
+};
 
 const contentStyle: CssProps = {
   display: "flex",
@@ -87,22 +99,21 @@ export const PerformanceSettingsModalConnected = () => {
   const [settings, setSettings] = useState<PerformanceSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A translation key; raw IPC and SDK messages are never shown.
+  const [errorKey, setErrorKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
     setLoading(true);
-    setError(null);
+    setErrorKey(null);
     window.api
       .getPerformanceSettings()
       .then((loaded) => {
         if (active) setSettings(loaded);
       })
-      .catch((err: unknown) => {
-        if (active) {
-          setError(err instanceof Error ? err.message : "");
-        }
+      .catch(() => {
+        if (active) setErrorKey("performance.settings.loadFailed");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -123,28 +134,21 @@ export const PerformanceSettingsModalConnected = () => {
     [handleClose]
   );
 
-  const applyUpdate = useCallback(
-    async (update: PerformanceSettingsUpdate) => {
-      setSaving(true);
-      setError(null);
-      try {
-        const result = await window.api.setPerformanceSettings(update);
-        setSettings(result.settings);
-        if (!result.saved && result.error) {
-          setError(result.error);
-        }
-      } catch (err: unknown) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : t("performance.settings.saveFailed")
-        );
-      } finally {
-        setSaving(false);
+  const applyUpdate = useCallback(async (update: PerformanceSettingsUpdate) => {
+    setSaving(true);
+    setErrorKey(null);
+    try {
+      const result = await window.api.setPerformanceSettings(update);
+      setSettings(result.settings);
+      if (!result.saved && result.error) {
+        setErrorKey(ERROR_MESSAGE_KEYS[result.error]);
       }
-    },
-    [t]
-  );
+    } catch {
+      setErrorKey("performance.settings.saveFailed");
+    } finally {
+      setSaving(false);
+    }
+  }, []);
 
   const handleBackgroundServiceChange = useCallback(
     (checked: boolean) => {
@@ -162,31 +166,33 @@ export const PerformanceSettingsModalConnected = () => {
 
   const handlePickSharedStorePath = useCallback(async () => {
     setSaving(true);
-    setError(null);
+    setErrorKey(null);
     try {
       const result = await window.api.pickPerformanceSharedStorePath();
       if (result.settings) {
         setSettings(result.settings);
       }
       if (result.error) {
-        setError(result.error);
+        setErrorKey(ERROR_MESSAGE_KEYS[result.error]);
       }
-    } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("performance.settings.saveFailed")
-      );
+    } catch {
+      setErrorKey("performance.settings.saveFailed");
     } finally {
       setSaving(false);
     }
-  }, [t]);
+  }, []);
 
   const handleResetSharedStorePath = useCallback(() => {
     void applyUpdate({ clearSharedStorePath: true });
   }, [applyUpdate]);
 
   if (!open) return null;
+
+  // Turning the service off stays possible so a saved "on" is never stuck.
+  const serviceUnavailable =
+    settings !== null &&
+    !settings.serviceAvailable &&
+    !settings.useBackgroundService;
 
   return (
     <EDSProvider themeClass={highDensityThemeClass}>
@@ -216,7 +222,7 @@ export const PerformanceSettingsModalConnected = () => {
                 <div css={sectionStyle}>
                   <Switch
                     checked={settings.useBackgroundService}
-                    disabled={saving}
+                    disabled={saving || serviceUnavailable}
                     onChange={handleBackgroundServiceChange}
                     label={t("performance.settings.backgroundService.label")}
                   />
@@ -228,6 +234,12 @@ export const PerformanceSettingsModalConnected = () => {
                       ? t("performance.settings.backgroundService.running")
                       : t("performance.settings.backgroundService.stopped")}
                   </Text>
+                  {serviceUnavailable &&
+                  errorKey !== ERROR_MESSAGE_KEYS.serviceUnavailable ? (
+                    <Text variant="uiSM" color="secondary">
+                      {t("performance.settings.backgroundService.unavailable")}
+                    </Text>
+                  ) : null}
                 </div>
 
                 <div css={dividerStyle} />
@@ -281,10 +293,10 @@ export const PerformanceSettingsModalConnected = () => {
               </>
             ) : null}
 
-            {error !== null ? (
+            {errorKey !== null ? (
               <div role="alert">
                 <Text variant="uiSM" color="critical">
-                  {error || t("performance.settings.loadFailed")}
+                  {t(errorKey)}
                 </Text>
               </div>
             ) : null}

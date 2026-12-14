@@ -6,8 +6,22 @@ export interface PerformanceSettings {
   sharedStorePath: string;
   useBackgroundService: boolean;
   serviceRunning: boolean;
+  // False once a start attempt found no service executable to launch.
+  serviceAvailable: boolean;
   serviceBinaryPath: string;
 }
+
+// Main returns a code, not SDK text, so file paths and config keys from Lore
+// errors never reach the UI; the renderer translates it.
+export type PerformanceSettingsError =
+  | "invalidUpdate"
+  | "saveFailed"
+  | "sharedStoreUpdateFailed"
+  | "serviceUnavailable"
+  | "serviceStatusFailed"
+  | "serviceStartFailed"
+  | "serviceStopFailed"
+  | "serviceUpdateFailed";
 
 export interface PerformanceSettingsUpdate {
   useSharedStore?: boolean;
@@ -18,13 +32,13 @@ export interface PerformanceSettingsUpdate {
 export interface PerformanceSettingsResult {
   settings: PerformanceSettings;
   saved: boolean;
-  error?: string;
+  error?: PerformanceSettingsError;
 }
 
 export interface PerformanceSharedStorePickResult {
   canceled: boolean;
   settings?: PerformanceSettings;
-  error?: string;
+  error?: PerformanceSettingsError;
 }
 
 export const PERFORMANCE_SETTING_KEYS = [

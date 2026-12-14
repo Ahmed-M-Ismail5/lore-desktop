@@ -105,6 +105,7 @@ describe("PerformanceSettingsModalConnected", () => {
       sharedStorePath: "",
       useBackgroundService: false,
       serviceRunning: false,
+      serviceAvailable: true,
       serviceBinaryPath: "",
     };
     getPerformanceSettings.mockReset().mockResolvedValue(currentSettings);
@@ -219,7 +220,7 @@ describe("PerformanceSettingsModalConnected", () => {
     setPerformanceSettings.mockResolvedValue({
       settings: currentSettings,
       saved: false,
-      error: "Service failed to start",
+      error: "serviceStartFailed",
     });
 
     render(<PerformanceSettingsModalConnected />);
@@ -230,10 +231,96 @@ describe("PerformanceSettingsModalConnected", () => {
     fireEvent.click(serviceSwitch);
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Service failed to start"
+      "performance.settings.backgroundService.startFailed"
     );
 
     fireEvent.click(screen.getByRole("button", { name: "close" }));
     expect(dispatch).toHaveBeenCalledWith(closePerformanceSettings());
+  });
+
+  it("disables the toggle and explains why when the service is unavailable", async () => {
+    getPerformanceSettings.mockResolvedValue({
+      ...currentSettings,
+      serviceAvailable: false,
+    });
+
+    render(<PerformanceSettingsModalConnected />);
+
+    const serviceSwitch = await screen.findByRole("switch", {
+      name: "performance.settings.backgroundService.label",
+    });
+    expect((serviceSwitch as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      screen.getByText("performance.settings.backgroundService.unavailable")
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the toggle usable to turn a saved service off when unavailable", async () => {
+    getPerformanceSettings.mockResolvedValue({
+      ...currentSettings,
+      useBackgroundService: true,
+      serviceAvailable: false,
+    });
+
+    render(<PerformanceSettingsModalConnected />);
+
+    const serviceSwitch = await screen.findByRole("switch", {
+      name: "performance.settings.backgroundService.label",
+    });
+    expect((serviceSwitch as HTMLButtonElement).disabled).toBe(false);
+    expect(
+      screen.queryByText("performance.settings.backgroundService.unavailable")
+    ).toBeNull();
+  });
+
+  it("shows the unavailable message once, as an alert, after a failed start", async () => {
+    setPerformanceSettings.mockResolvedValue({
+      settings: { ...currentSettings, serviceAvailable: false },
+      saved: false,
+      error: "serviceUnavailable",
+    });
+
+    render(<PerformanceSettingsModalConnected />);
+
+    fireEvent.click(
+      await screen.findByRole("switch", {
+        name: "performance.settings.backgroundService.label",
+      })
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "performance.settings.backgroundService.unavailable"
+    );
+    expect(
+      screen.getAllByText("performance.settings.backgroundService.unavailable")
+    ).toHaveLength(1);
+    expect(
+      (
+        screen.getByRole("switch", {
+          name: "performance.settings.backgroundService.label",
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true);
+  });
+
+  it("shows a translated message, not the raw IPC error, when a call rejects", async () => {
+    setPerformanceSettings.mockRejectedValue(
+      new Error(
+        "Error invoking remote method: Lore error 32 at lore/src/remote/service_process.rs:42:6"
+      )
+    );
+
+    render(<PerformanceSettingsModalConnected />);
+
+    fireEvent.click(
+      await screen.findByRole("switch", {
+        name: "performance.settings.backgroundService.label",
+      })
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "performance.settings.saveFailed"
+    );
   });
 });

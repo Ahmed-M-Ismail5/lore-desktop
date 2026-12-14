@@ -4,7 +4,11 @@
 import { existsSync } from "fs";
 
 import { lore } from "@lore-vcs/sdk";
-import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
+import {
+  LoreErrorCode,
+  LoreEventTag,
+  LoreLogLevel,
+} from "@lore-vcs/sdk/types/enums";
 import { ipcEvent } from "@shared/ipcEvents";
 import { stripLocationSuffix, stripVariantSuffix } from "@shared/loreErrors";
 import { BrowserWindow, dialog } from "electron";
@@ -15,6 +19,7 @@ import { loadAppSettings, saveAppSettings } from "./database/database";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type {
   PerformanceSettings,
+  PerformanceSettingsError,
   PerformanceSettingsResult,
   PerformanceSettingsUpdate,
   PerformanceSharedStorePickResult,
@@ -91,26 +96,49 @@ interface ClonePerformanceOverrides {
   sharedStorePath?: string;
 }
 
+interface SdkCallResult {
+  status: number;
+  errorMessage?: string;
+}
+
 async function runSdkCall(
   iterable: AsyncIterable<LoreEvent>,
   onEvent?: (event: LoreEvent) => void
-): Promise<{ status: number; errorMessage?: string }> {
+): Promise<SdkCallResult> {
   let status = 1;
+  let completed = false;
   let errorMessage: string | undefined;
-  for await (const event of iterable) {
-    onEvent?.(event);
-    if (event.tag === LoreEventTag.COMPLETE) {
-      status = event.data.status;
-    } else if (
-      event.tag === LoreEventTag.LOG &&
-      event.data.level === LoreLogLevel.ERROR
-    ) {
-      errorMessage = stripLocationSuffix(
-        stripVariantSuffix(event.data.message)
-      );
+  try {
+    for await (const event of iterable) {
+      onEvent?.(event);
+      if (event.tag === LoreEventTag.COMPLETE) {
+        status = event.data.status;
+        completed = true;
+        errorMessage ??= event.data.error?.message || undefined;
+      } else if (
+        event.tag === LoreEventTag.LOG &&
+        event.data.level === LoreLogLevel.ERROR
+      ) {
+        errorMessage = event.data.message;
+      }
     }
+  } catch (error) {
+    // The SDK rethrows a failed call as a LoreError after COMPLETE; its status
+    // is already recorded, and its message carries raw paths and config keys.
+    if (!completed || status === 0) throw error;
   }
-  return { status, errorMessage };
+  return {
+    status,
+    ...(errorMessage
+      ? {
+          errorMessage: stripLocationSuffix(stripVariantSuffix(errorMessage)),
+        }
+      : {}),
+  };
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export async function getClonePerformanceOverrides(
@@ -199,6 +227,10 @@ export function createPerformanceSettingsController(
   let pickDialogOpen = false;
   let updateInProgress = false;
   let confirmDeclinedAt = -Infinity;
+  // The SDK offers no way to ask whether a service executable is configured,
+  // so this is learned from a start that fails with SERVICE_UNAVAILABLE. Kept
+  // for the session: retrying cannot succeed until the user configures Lore.
+  let serviceExecutableMissing = false;
 
   const confirmUpdate = async (
     window: Electron.BrowserWindow | null,
@@ -271,6 +303,8 @@ export function createPerformanceSettingsController(
       log.warn("Could not read Lore service status:", error);
     }
 
+    if (serviceRunning) serviceExecutableMissing = false;
+
     const useBackgroundService =
       typeof stored.performanceUseBackgroundService === "boolean"
         ? stored.performanceUseBackgroundService
@@ -284,6 +318,7 @@ export function createPerformanceSettingsController(
           : "",
       useBackgroundService,
       serviceRunning,
+      serviceAvailable: serviceRunning || !serviceExecutableMissing,
       serviceBinaryPath,
     };
   };
@@ -302,7 +337,7 @@ export function createPerformanceSettingsController(
       return {
         settings: await readState(),
         saved: false,
-        error: "Invalid performance settings update",
+        error: "invalidUpdate",
       };
     }
 
@@ -313,18 +348,50 @@ export function createPerformanceSettingsController(
       };
     }
 
+    const serviceBlocked = Boolean(
+      update.useBackgroundService && serviceExecutableMissing
+    );
+    const applicable: PerformanceSettingsUpdate = serviceBlocked
+      ? { ...update, useBackgroundService: undefined }
+      : update;
+    if (
+      serviceBlocked &&
+      applicable.useSharedStore === undefined &&
+      !applicable.clearSharedStorePath
+    ) {
+      return {
+        settings: await readState(),
+        saved: false,
+        error: "serviceUnavailable",
+      };
+    }
+
     updateInProgress = true;
     try {
       // Plugins share window.api, so mutating machine-wide Lore service or
       // shared-store defaults requires an explicit user answer in main's dialog.
-      if (!(await confirmUpdate(window, update))) {
+      if (!(await confirmUpdate(window, applicable))) {
         return {
           settings: await readState(),
           saved: false,
         };
       }
 
-      const errors: string[] = [];
+      const errors: PerformanceSettingsError[] = [];
+      const fail = (
+        code: PerformanceSettingsError,
+        context: string,
+        detail: string
+      ) => {
+        log.warn(`Performance settings: ${context}:`, detail);
+        errors.push(code);
+      };
+      const failSdk = (
+        code: PerformanceSettingsError,
+        context: string,
+        res: SdkCallResult
+      ) =>
+        fail(code, context, `status ${res.status}: ${res.errorMessage ?? ""}`);
 
       if (update.useSharedStore !== undefined) {
         try {
@@ -337,13 +404,14 @@ export function createPerformanceSettingsController(
               .asyncIter()
           );
           if (res.status !== 0) {
-            errors.push(
-              res.errorMessage ||
-                `Could not update shared store setting (status ${res.status})`
-            );
+            failSdk("sharedStoreUpdateFailed", "shared store update", res);
           }
         } catch (error) {
-          errors.push(error instanceof Error ? error.message : String(error));
+          fail(
+            "sharedStoreUpdateFailed",
+            "shared store update",
+            describeError(error)
+          );
         }
       }
 
@@ -351,13 +419,17 @@ export function createPerformanceSettingsController(
         try {
           saveSettings({ performanceSharedStorePath: "" });
         } catch (error) {
-          errors.push(error instanceof Error ? error.message : String(error));
+          fail("saveFailed", "shared store path reset", describeError(error));
         }
       }
 
-      if (update.useBackgroundService !== undefined) {
+      if (serviceBlocked) {
+        errors.push("serviceUnavailable");
+      }
+
+      if (applicable.useBackgroundService !== undefined) {
         let wasRunning: boolean | undefined;
-        let statusError: string | undefined;
+        let statusFailed = false;
         try {
           const statusRes = await runSdkCall(
             sdk.serviceStatus({}, {}).asyncIter(),
@@ -368,82 +440,84 @@ export function createPerformanceSettingsController(
             }
           );
           if (statusRes.status !== 0 || wasRunning === undefined) {
-            statusError =
-              statusRes.errorMessage ||
-              `Could not read Lore background service status (status ${statusRes.status})`;
+            statusFailed = true;
+            failSdk("serviceStatusFailed", "service status", statusRes);
           }
         } catch (error) {
-          statusError = error instanceof Error ? error.message : String(error);
+          statusFailed = true;
+          fail("serviceStatusFailed", "service status", describeError(error));
         }
 
-        if (statusError || wasRunning === undefined) {
-          errors.push(
-            statusError || "Could not read Lore background service status"
-          );
-        } else {
+        if (!statusFailed && wasRunning !== undefined) {
+          const enable = applicable.useBackgroundService;
+          const runLifecycle = async (
+            start: boolean,
+            context: string
+          ): Promise<boolean> => {
+            const res = await runSdkCall(
+              (start
+                ? sdk.serviceStart({}, {})
+                : sdk.serviceStop({}, {})
+              ).asyncIter()
+            );
+            if (res.status === 0) return true;
+            if (start && res.status === LoreErrorCode.SERVICE_UNAVAILABLE) {
+              serviceExecutableMissing = true;
+              failSdk("serviceUnavailable", context, res);
+            } else {
+              failSdk(
+                start ? "serviceStartFailed" : "serviceStopFailed",
+                context,
+                res
+              );
+            }
+            return false;
+          };
+
           let priorSaved: boolean | undefined;
           let savedToDb = false;
           try {
             priorSaved = loadSettings().performanceUseBackgroundService;
-            saveSettings({
-              performanceUseBackgroundService: update.useBackgroundService,
-            });
+            saveSettings({ performanceUseBackgroundService: enable });
             savedToDb = true;
           } catch (error) {
-            errors.push(error instanceof Error ? error.message : String(error));
+            fail(
+              "saveFailed",
+              "background service setting",
+              describeError(error)
+            );
           }
 
           if (savedToDb) {
             let applied = false;
             try {
-              const lifecycleChanged =
-                wasRunning !== update.useBackgroundService;
-              const lifecycleRes = lifecycleChanged
-                ? await runSdkCall(
-                    (update.useBackgroundService
-                      ? sdk.serviceStart({}, {})
-                      : sdk.serviceStop({}, {})
-                    ).asyncIter()
-                  )
-                : { status: 0 };
-              if (lifecycleRes.status !== 0) {
-                errors.push(
-                  lifecycleRes.errorMessage ||
-                    `Could not ${update.useBackgroundService ? "start" : "stop"} Lore background service (status ${lifecycleRes.status})`
-                );
-              } else {
+              const lifecycleChanged = wasRunning !== enable;
+              const lifecycleOk =
+                !lifecycleChanged ||
+                (await runLifecycle(
+                  enable,
+                  enable ? "service start" : "service stop"
+                ));
+              if (lifecycleOk) {
                 const toggleRes = await runSdkCall(
                   sdk
-                    .serviceSetUseAutomatically(
-                      {},
-                      { enabled: update.useBackgroundService }
-                    )
+                    .serviceSetUseAutomatically({}, { enabled: enable })
                     .asyncIter()
                 );
                 if (toggleRes.status !== 0) {
-                  errors.push(
-                    toggleRes.errorMessage ||
-                      `Could not update background service setting (status ${toggleRes.status})`
+                  failSdk(
+                    "serviceUpdateFailed",
+                    "service auto-use update",
+                    toggleRes
                   );
                   if (lifecycleChanged) {
                     try {
-                      const revertRes = await runSdkCall(
-                        (wasRunning
-                          ? sdk.serviceStart({}, {})
-                          : sdk.serviceStop({}, {})
-                        ).asyncIter()
-                      );
-                      if (revertRes.status !== 0) {
-                        errors.push(
-                          revertRes.errorMessage ||
-                            `Could not restore Lore background service state (status ${revertRes.status})`
-                        );
-                      }
+                      await runLifecycle(wasRunning, "service state restore");
                     } catch (revertError) {
-                      errors.push(
-                        revertError instanceof Error
-                          ? revertError.message
-                          : String(revertError)
+                      fail(
+                        wasRunning ? "serviceStartFailed" : "serviceStopFailed",
+                        "service state restore",
+                        describeError(revertError)
                       );
                     }
                   }
@@ -452,8 +526,10 @@ export function createPerformanceSettingsController(
                 }
               }
             } catch (error) {
-              errors.push(
-                error instanceof Error ? error.message : String(error)
+              fail(
+                enable ? "serviceStartFailed" : "serviceStopFailed",
+                "service update",
+                describeError(error)
               );
             }
 
@@ -461,10 +537,10 @@ export function createPerformanceSettingsController(
               try {
                 saveSettings({ performanceUseBackgroundService: priorSaved });
               } catch (revertDbError) {
-                errors.push(
-                  revertDbError instanceof Error
-                    ? revertDbError.message
-                    : String(revertDbError)
+                fail(
+                  "saveFailed",
+                  "background service setting restore",
+                  describeError(revertDbError)
                 );
               }
             }
@@ -476,7 +552,7 @@ export function createPerformanceSettingsController(
       return {
         settings,
         saved: errors.length === 0,
-        ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+        ...(errors.length > 0 ? { error: errors[0] } : {}),
       };
     } finally {
       updateInProgress = false;
@@ -509,10 +585,11 @@ export function createPerformanceSettingsController(
         settings: await readState(),
       };
     } catch (error) {
-      return {
-        canceled: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
+      log.warn(
+        "Performance settings: shared store folder:",
+        describeError(error)
+      );
+      return { canceled: false, error: "saveFailed" };
     } finally {
       pickDialogOpen = false;
     }

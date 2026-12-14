@@ -337,3 +337,46 @@ describe("backgroundProcessesMiddleware — lingering revisions rows", () => {
     expect(store.getState().backgroundProcesses.processes).toEqual([]);
   });
 });
+
+describe("backgroundProcessesMiddleware — local changes dialog suppression", () => {
+  it("skips FAILED toast and warning banner when localChangesDialog is pending", async () => {
+    const dispatch = vi.fn();
+    const storeApi = {
+      dispatch,
+      getState: vi.fn(
+        () =>
+          ({
+            backgroundProcesses: { processes: [] },
+            localChangesDialog: { pending: { blockingPaths: ["a.txt"] } },
+          }) as unknown as RootState
+      ),
+    } as unknown as MiddlewareAPI<AppDispatch, RootState>;
+    const invoke = backgroundProcessesMiddleware(storeApi)(vi.fn((a) => a));
+
+    await invoke(
+      rejected("lore/revisionSync", {
+        name: "Error",
+        message: "Local modifications prevent synchronization",
+      })
+    );
+    vi.runAllTimers();
+
+    expect(dispatchedFailures(dispatch)).toEqual([]);
+    expect(dispatchedBanners(dispatch)).toEqual([]);
+  });
+
+  it("still surfaces local-modifications error when no dialog is pending", async () => {
+    const { dispatch, invoke } = setup();
+
+    await invoke(
+      rejected("lore/revisionSync", {
+        name: "Error",
+        message: "Local modifications prevent synchronization",
+      })
+    );
+    vi.runAllTimers();
+
+    expect(dispatchedFailures(dispatch)).toHaveLength(1);
+    expect(dispatchedBanners(dispatch)).toHaveLength(1);
+  });
+});

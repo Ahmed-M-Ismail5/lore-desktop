@@ -16,6 +16,7 @@ import { BackgroundProcessesToastConnected } from "./components/connected/Backgr
 import { ConfirmationDialogConnected } from "./components/connected/ConfirmationDialogConnected";
 import { ConsentDialogConnected } from "./components/connected/ConsentDialogConnected";
 import { InstallPluginModalConnected } from "./components/connected/InstallPluginModalConnected";
+import { LocalChangesBlockedDialogConnected } from "./components/connected/LocalChangesBlockedDialogConnected";
 import { PerformanceSettingsModalConnected } from "./components/connected/PerformanceSettingsModalConnected";
 import { PluginsScreenConnected } from "./components/connected/PluginsScreenConnected";
 import { PrivacySettingsModalConnected } from "./components/connected/PrivacySettingsModalConnected";
@@ -58,6 +59,7 @@ createRoot(rootElement).render(
           </ErrorBoundary>
         </AppShellConnected>
         <ConfirmationDialogConnected />
+        <LocalChangesBlockedDialogConnected />
         <UefnUnsupportedDialogConnected />
         <BackgroundProcessesToastConnected />
         <AlertBannerConnected />

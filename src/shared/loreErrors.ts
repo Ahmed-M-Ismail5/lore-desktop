@@ -121,6 +121,105 @@ export function isLocalModificationsError(
     .includes("local modifications prevent synchronization");
 }
 
+const FILE_LOCAL_CHANGES_PREFIX = "File has local changes: ";
+const DELETED_FILE_MODIFIED_PREFIX =
+  "Deleted file is currently modified in file system: ";
+
+const INCOMING_SIZE_MARKER = " (incoming size ";
+const INCOMING_SIZE_SUFFIX_RE =
+  /^ \(incoming size \d+ bytes, file system size \d+ bytes\)$/;
+const MOVE_MARKER = ", which the incoming revision moves to ";
+const DELETED_SIZE_MARKER = ", size ";
+const DELETED_SIZE_SUFFIX_RE =
+  /^, size \d+ mtime \d+(?:, revision mode \S+ size \d+ hash \S+)?$/;
+const DELETED_NOT_READABLE_SUFFIX = ", not readable";
+
+function normalizeBlockingPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  return trimmed ? trimmed.replace(/\\/g, "/") : null;
+}
+
+export function parseLocalChangeBlockingPath(
+  message: string | undefined
+): string | null {
+  if (!message) return null;
+  if (message.startsWith(FILE_LOCAL_CHANGES_PREFIX)) {
+    const rest = message.slice(FILE_LOCAL_CHANGES_PREFIX.length);
+    const sizeIdx = rest.lastIndexOf(INCOMING_SIZE_MARKER);
+    if (sizeIdx !== -1 && INCOMING_SIZE_SUFFIX_RE.test(rest.slice(sizeIdx))) {
+      return normalizeBlockingPath(rest.slice(0, sizeIdx));
+    }
+    const moveIdx = rest.lastIndexOf(MOVE_MARKER);
+    if (moveIdx !== -1) {
+      if (rest.indexOf(MOVE_MARKER) !== moveIdx) return null;
+      const target = rest.slice(moveIdx + MOVE_MARKER.length).trim();
+      return target ? normalizeBlockingPath(rest.slice(0, moveIdx)) : null;
+    }
+    if (sizeIdx !== -1) return null;
+    return normalizeBlockingPath(rest);
+  }
+  if (message.startsWith(DELETED_FILE_MODIFIED_PREFIX)) {
+    const rest = message.slice(DELETED_FILE_MODIFIED_PREFIX.length);
+    if (rest.endsWith(DELETED_NOT_READABLE_SUFFIX)) {
+      const candidate = rest.slice(0, -DELETED_NOT_READABLE_SUFFIX.length);
+      return candidate.includes(DELETED_NOT_READABLE_SUFFIX)
+        ? null
+        : normalizeBlockingPath(candidate);
+    }
+    const sizeIdx = rest.lastIndexOf(DELETED_SIZE_MARKER);
+    if (sizeIdx !== -1) {
+      if (DELETED_SIZE_SUFFIX_RE.test(rest.slice(sizeIdx))) {
+        return normalizeBlockingPath(rest.slice(0, sizeIdx));
+      }
+      return null;
+    }
+    return normalizeBlockingPath(rest);
+  }
+  return null;
+}
+
+export const MAX_BLOCKING_LOCAL_CHANGE_PATHS = 200;
+
+export interface LocalChangeBlockingPathCollector {
+  addMessage: (message: string | undefined) => void;
+  getResult: () => { paths: string[]; hasMore: boolean };
+}
+
+export function createLocalChangeBlockingPathCollector(
+  limit = MAX_BLOCKING_LOCAL_CHANGE_PATHS
+): LocalChangeBlockingPathCollector {
+  const seen: Record<string, true> = Object.create(null);
+  const paths: string[] = [];
+  let hasMore = false;
+  return {
+    addMessage(message: string | undefined) {
+      if (hasMore) return;
+      const parsed = parseLocalChangeBlockingPath(message);
+      if (!parsed || seen[parsed]) return;
+      if (paths.length >= limit) {
+        hasMore = true;
+        return;
+      }
+      seen[parsed] = true;
+      paths.push(parsed);
+    },
+    getResult() {
+      return { paths: [...paths], hasMore };
+    },
+  };
+}
+
+export function collectLocalChangeBlockingPaths(
+  messages: readonly (string | undefined)[],
+  limit = MAX_BLOCKING_LOCAL_CHANGE_PATHS
+): { paths: string[]; hasMore: boolean } {
+  const collector = createLocalChangeBlockingPathCollector(limit);
+  for (const message of messages) {
+    collector.addMessage(message);
+  }
+  return collector.getResult();
+}
+
 // A long clone's transport can drop mid-stream (idle/keepalive lapse) rather
 // than the server rejecting the call; the same call would likely succeed a
 // moment later, so unlike auth or not-found failures it is worth retrying.

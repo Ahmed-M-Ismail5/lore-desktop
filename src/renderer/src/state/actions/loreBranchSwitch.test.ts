@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchSwitch } from "./loreBranchSwitch";
 import { subscribeToCommand } from "../../utils/loreEventDispatcher";
 import { registerCancellableRead } from "../../utils/loreReadCancellation";
 import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
+import { openLocalChangesDialog } from "../slices/localChangesDialogSlice";
 
 import type { LoreEventHandler } from "../../utils/loreEventDispatcher";
 import type { RootState } from "../store";
@@ -291,5 +292,61 @@ describe("loreBranchSwitch", () => {
         expect.objectContaining({ type: loreBranchSwitch.pending.type })
       );
     });
+  });
+
+  it("opens localChangesDialog with blocking paths when switch fails with local modifications", async () => {
+    let resolveInvoke!: (value: {
+      status: number;
+      errorMessage?: string;
+    }) => void;
+    mockLoreInvoke.mockReturnValue(
+      new Promise((resolve) => {
+        resolveInvoke = resolve;
+      })
+    );
+
+    const dispatch = vi.fn();
+    const action = loreBranchSwitch({
+      repositoryPath: "/repo",
+      branch: "feature-branch",
+      repositoryId: "repo-1",
+      showProgress: true,
+    })(dispatch, makeState, undefined);
+
+    emit(
+      makeEvent(LoreEventTag.LOG, {
+        level: LoreLogLevel.ERROR,
+        message:
+          "File has local changes: a.txt (incoming size 9 bytes, file system size 14 bytes)",
+      })
+    );
+    emit(
+      makeEvent(LoreEventTag.LOG, {
+        level: LoreLogLevel.ERROR,
+        message: "Deleted file is currently modified in file system: dir/b.txt",
+      })
+    );
+    resolveInvoke({
+      status: 44,
+      errorMessage: "Local modifications prevent synchronization",
+    });
+
+    const result = await action;
+    expect(loreBranchSwitch.rejected.match(result)).toBe(true);
+    expect(dispatch).toHaveBeenCalledWith(
+      openLocalChangesDialog({
+        repositoryId: "repo-1",
+        repositoryPath: "/repo",
+        blockingPaths: ["a.txt", "dir/b.txt"],
+        hasMoreBlockingPaths: false,
+        retry: {
+          kind: "branchSwitch",
+          repositoryId: "repo-1",
+          repositoryPath: "/repo",
+          branch: "feature-branch",
+          force: undefined,
+        },
+      })
+    );
   });
 });

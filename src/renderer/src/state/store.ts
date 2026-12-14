@@ -65,6 +65,7 @@ import confirmationDialogReducer, {
 } from "./slices/confirmationDialogSlice";
 import filesTreeSlice from "./slices/filesTreeSlice";
 import globalReducer from "./slices/globalSlice";
+import localChangesDialogReducer from "./slices/localChangesDialogSlice";
 import longRunningOperationsReducer from "./slices/longRunningOperationsSlice";
 import observabilityReducer from "./slices/observabilitySlice";
 import orgsReducer from "./slices/orgsSlice";
@@ -120,6 +121,7 @@ const combinedReducer = combineReducers({
   pluginContributions: pluginContributionsReducer,
   pluginsScreen: pluginsScreenReducer,
   uefnDialog: uefnDialogReducer,
+  localChangesDialog: localChangesDialogReducer,
   workspaceViewRequest: workspaceViewRequestReducer,
   observability: observabilityReducer,
   performanceSettings: performanceSettingsReducer,

@@ -9,9 +9,14 @@ import { cancelReadsForBranchSwitch } from "@renderer/utils/cancelReadsForBranch
 import { nextSyncProgress } from "@renderer/utils/syncProgress";
 import { ulid } from "ulid";
 
+import {
+  createLocalChangesCollector,
+  maybeOpenLocalChangesDialog,
+} from "./localChangesCollector";
 import { createRowProgressReporter } from "./progressRow";
 import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
 
+import type { LocalChangesRetryAction } from "../slices/localChangesDialogSlice";
 import type { RootState } from "../store";
 import type { LoreBranchSwitchArgs } from "@lore-vcs/sdk/types/args";
 
@@ -28,6 +33,8 @@ interface BranchSwitchRequest {
   showDeferredProgress?: boolean;
   // From toOperationRef; whoever opened the operation settles it.
   operation?: string;
+  localChangesRetryOverride?: LocalChangesRetryAction;
+  suppressLocalChangesDialog?: boolean;
 }
 
 export const loreBranchSwitch = createAsyncThunk<
@@ -45,6 +52,8 @@ export const loreBranchSwitch = createAsyncThunk<
       showProgress,
       showDeferredProgress,
       operation: operationRef,
+      localChangesRetryOverride,
+      suppressLocalChangesDialog,
     },
     { dispatch, getState, requestId }
   ) => {
@@ -71,32 +80,53 @@ export const loreBranchSwitch = createAsyncThunk<
     // The row exists only when asked for. Throttled so a switch does not
     // re-render the toast on every Core tick; phase changes, including the
     // final one, still report at once.
-    const onEvent = createRowProgressReporter(
+    const progressReporter = createRowProgressReporter(
       dispatch,
       showProgress || showDeferredProgress ? requestId : undefined,
       nextSyncProgress
     );
+    const localChanges = createLocalChangesCollector();
 
-    await awaitLoreInvoke<LoreBranchSwitchArgs>({
-      onEvent,
-      operation,
-      // Resolve on COMPLETE, not BRANCH_SWITCH_END: the SDK keeps
-      // synchronizing state after BRANCH_SWITCH_END, and fulfilling early let
-      // a concurrent status read (dispatched off this thunk's .fulfilled, see
-      // refreshRepositoryStatusMiddleware) race that in-flight sync and fail
-      // with "Address not found" (ref 22009).
-      resolveOnComplete: true,
-      args: {
-        commandId: ulid(),
-        loreLibCall: "branchSwitch",
-        repositoryPath,
-        loreLibArgs: { branch },
-        loreGlobalArgs: { force, ...(isLocalOnly ? { offline: true } : {}) },
-        metadata: {
-          repositoryId,
+    try {
+      await awaitLoreInvoke<LoreBranchSwitchArgs>({
+        onEvent: (event) => {
+          localChanges.onEvent(event);
+          progressReporter?.(event);
         },
-      },
-    });
+        operation,
+        // Resolve on COMPLETE, not BRANCH_SWITCH_END: the SDK keeps
+        // synchronizing state after BRANCH_SWITCH_END, and fulfilling early let
+        // a concurrent status read (dispatched off this thunk's .fulfilled, see
+        // refreshRepositoryStatusMiddleware) race that in-flight sync and fail
+        // with "Address not found" (ref 22009).
+        resolveOnComplete: true,
+        args: {
+          commandId: ulid(),
+          loreLibCall: "branchSwitch",
+          repositoryPath,
+          loreLibArgs: { branch },
+          loreGlobalArgs: { force, ...(isLocalOnly ? { offline: true } : {}) },
+          metadata: {
+            repositoryId,
+          },
+        },
+      });
+    } catch (error) {
+      maybeOpenLocalChangesDialog(
+        dispatch,
+        error,
+        localChanges,
+        localChangesRetryOverride ?? {
+          kind: "branchSwitch",
+          repositoryId,
+          repositoryPath,
+          branch,
+          force,
+        },
+        showProgress && !suppressLocalChangesDialog
+      );
+      throw error;
+    }
   },
   {
     condition: (_request, { getState }) =>

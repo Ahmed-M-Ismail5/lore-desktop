@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRevisionSync } from "./loreRevisionSync";
+import { openLocalChangesDialog } from "../slices/localChangesDialogSlice";
 
 import type { RootState } from "../store";
+import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
 
 const awaitLoreInvokeMock = vi.fn();
@@ -13,6 +16,7 @@ const awaitLoreInvokeMock = vi.fn();
 vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
   awaitLoreInvoke: (options: AwaitLoreInvokeOptions<unknown>) =>
     awaitLoreInvokeMock(options),
+  escalateSupersededCancels: vi.fn(),
 }));
 
 const REPOSITORY_PATH = "/repos/fortnite";
@@ -119,5 +123,171 @@ describe("loreRevisionSync branch guard", () => {
     })(vi.fn(), stateWithUnnamedTarget, undefined);
 
     expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("loreRevisionSync blocking local changes", () => {
+  it("opens localChangesDialog with deduplicated blocking paths on local-modifications failure", async () => {
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        options.onEvent?.({
+          tag: LoreEventTag.LOG,
+          data: {
+            level: LoreLogLevel.ERROR,
+            message:
+              "File has local changes: src/a.ts (incoming size 10 bytes, file system size 12 bytes)",
+          },
+        } as unknown as LoreEvent);
+        options.onEvent?.({
+          tag: LoreEventTag.LOG,
+          data: {
+            level: LoreLogLevel.ERROR,
+            message:
+              "File has local changes: src\\b.ts (incoming size 4 bytes, file system size 8 bytes)",
+          },
+        } as unknown as LoreEvent);
+        options.onEvent?.({
+          tag: LoreEventTag.LOG,
+          data: {
+            level: LoreLogLevel.ERROR,
+            message: "File has local changes: src/a.ts",
+          },
+        } as unknown as LoreEvent);
+        return Promise.reject(
+          new Error("Local modifications prevent synchronization")
+        );
+      }
+    );
+
+    const dispatch = vi.fn();
+    const result = await loreRevisionSync({
+      repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
+      revision: "rev-1",
+      showProgress: true,
+    })(dispatch, getState, undefined);
+
+    expect(loreRevisionSync.rejected.match(result)).toBe(true);
+    expect(dispatch).toHaveBeenCalledWith(
+      openLocalChangesDialog({
+        repositoryId: "repo-1",
+        repositoryPath: REPOSITORY_PATH,
+        blockingPaths: ["src/a.ts", "src/b.ts"],
+        hasMoreBlockingPaths: false,
+        retry: {
+          kind: "sync",
+          repositoryId: "repo-1",
+          repositoryPath: REPOSITORY_PATH,
+          revision: "rev-1",
+          branchId: undefined,
+          force: undefined,
+          reset: undefined,
+          viewRules: undefined,
+        },
+      })
+    );
+  });
+
+  it("retries the enclosing sync when the prerequisite branch switch hits local changes", async () => {
+    const stateWithOtherBranch = (): RootState =>
+      ({
+        repositories: { list: {} },
+        branches: {
+          selectedBranchId: "b-current",
+          isSwitchingBranch: false,
+          list: {
+            "repo-1": {
+              local: {
+                "b-other": { id: "b-other", name: "feature-branch" },
+              },
+              remote: {},
+            },
+          },
+        },
+      }) as unknown as RootState;
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        options.onEvent?.({
+          tag: LoreEventTag.LOG,
+          data: {
+            level: LoreLogLevel.ERROR,
+            message: "File has local changes: src/a.ts",
+          },
+        } as unknown as LoreEvent);
+        return Promise.reject(
+          new Error("Local modifications prevent synchronization")
+        );
+      }
+    );
+
+    const dispatched: unknown[] = [];
+    const dispatch = vi.fn((action: unknown) => {
+      if (typeof action === "function") {
+        return (action as (...args: unknown[]) => unknown)(
+          dispatch,
+          stateWithOtherBranch,
+          undefined
+        );
+      }
+      dispatched.push(action);
+      return action;
+    });
+
+    const result = await loreRevisionSync({
+      repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
+      revision: "rev-42",
+      branchId: "b-other",
+      viewRules: ["/Engine"],
+      showProgress: true,
+    })(dispatch, stateWithOtherBranch, undefined);
+
+    expect(loreRevisionSync.rejected.match(result)).toBe(true);
+    expect(dispatched).toContainEqual(
+      openLocalChangesDialog({
+        repositoryId: "repo-1",
+        repositoryPath: REPOSITORY_PATH,
+        blockingPaths: ["src/a.ts"],
+        hasMoreBlockingPaths: false,
+        retry: {
+          kind: "sync",
+          repositoryId: "repo-1",
+          repositoryPath: REPOSITORY_PATH,
+          revision: "rev-42",
+          branchId: "b-other",
+          force: undefined,
+          reset: undefined,
+          viewRules: ["/Engine"],
+        },
+      })
+    );
+  });
+
+  it("does not open localChangesDialog when showProgress is falsy", async () => {
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        options.onEvent?.({
+          tag: LoreEventTag.LOG,
+          data: {
+            level: LoreLogLevel.ERROR,
+            message: "File has local changes: src/a.ts",
+          },
+        } as unknown as LoreEvent);
+        return Promise.reject(
+          new Error("Local modifications prevent synchronization")
+        );
+      }
+    );
+
+    const dispatch = vi.fn();
+    await loreRevisionSync({
+      repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
+    })(dispatch, getState, undefined);
+
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: openLocalChangesDialog.type })
+    );
   });
 });

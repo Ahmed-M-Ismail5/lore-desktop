@@ -7,7 +7,10 @@ import {
   type Action,
 } from "@reduxjs/toolkit";
 import { initialSyncProgress } from "@renderer/utils/syncProgress";
-import { isUefnUnsupportedError } from "@shared/loreErrors";
+import {
+  isLocalModificationsError,
+  isUefnUnsupportedError,
+} from "@shared/loreErrors";
 
 import { addAlertBanner } from "../slices/alertBannersSlice";
 import {
@@ -231,8 +234,13 @@ export const backgroundProcessesMiddleware: Middleware = (
       // UEFN errors get their own dialog (via uefnDialogMiddleware); skip the
       // FAILED progress indicator and warning banner for them.
       const isUefn = isUefnUnsupportedError(errorMessage);
+      // Local-changes failures with parsed blocking files open their own
+      // recovery dialog; skip the generic FAILED toast and warning banner.
+      const isHandledLocalChanges =
+        isLocalModificationsError(errorMessage) &&
+        Boolean(storeApi.getState().localChangesDialog?.pending);
       storeApi.dispatch(removeBackgroundProcess({ id: action.meta.requestId }));
-      if (!isCancelledAbort && !isUefn) {
+      if (!isCancelledAbort && !isUefn && !isHandledLocalChanges) {
         storeApi.dispatch(
           addBackgroundProcess({
             id: action.meta.requestId,

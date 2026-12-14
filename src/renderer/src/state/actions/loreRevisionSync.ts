@@ -7,6 +7,10 @@ import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { createSyncProgressReporter } from "@renderer/utils/syncProgress";
 import { ulid } from "ulid";
 
+import {
+  createLocalChangesCollector,
+  maybeOpenLocalChangesDialog,
+} from "./localChangesCollector";
 import { loreBranchSwitch } from "./loreBranchSwitch";
 import {
   isRevisionSyncBranchUnreachable,
@@ -66,6 +70,17 @@ export const loreRevisionSync = createAsyncThunk<
       );
     }
 
+    const syncRetry = {
+      kind: "sync" as const,
+      repositoryId,
+      repositoryPath,
+      revision,
+      branchId,
+      force,
+      reset,
+      viewRules: viewRules ? [...viewRules] : undefined,
+    };
+
     // A revision on another branch: forced switch to that branch first.
     const switchBranchName = revisionSyncSwitchBranchName(
       state,
@@ -81,6 +96,8 @@ export const loreRevisionSync = createAsyncThunk<
           force: true,
           showProgress: true,
           operation,
+          localChangesRetryOverride: showProgress ? syncRetry : undefined,
+          suppressLocalChangesDialog: !showProgress,
         })
       ).unwrap();
     }
@@ -91,30 +108,47 @@ export const loreRevisionSync = createAsyncThunk<
       repositoryPath
     );
 
-    await awaitLoreInvoke<LoreRevisionSyncArgs>({
-      // Reported against this thunk's own requestId, so the switch above keeps
-      // its own toast row and progress rather than sharing this one.
-      onEvent: showProgress
-        ? createSyncProgressReporter((progress) =>
-            dispatch(setBackgroundProcessProgress({ id: requestId, progress }))
-          )
-        : undefined,
-      operation: fromOperationRef(operation),
-      args: {
-        commandId: ulid(),
-        loreLibCall: "revisionSync",
-        repositoryPath: repositoryPath,
-        loreLibArgs: {
-          revision,
-          reset,
+    const progressReporter = showProgress
+      ? createSyncProgressReporter((progress) =>
+          dispatch(setBackgroundProcessProgress({ id: requestId, progress }))
+        )
+      : undefined;
+    const localChanges = createLocalChangesCollector();
+
+    try {
+      await awaitLoreInvoke<LoreRevisionSyncArgs>({
+        // Reported against this thunk's own requestId, so the switch above keeps
+        // its own toast row and progress rather than sharing this one.
+        onEvent: (event) => {
+          localChanges.onEvent(event);
+          progressReporter?.(event);
         },
-        viewRules,
-        loreGlobalArgs: { force, ...(isLocalOnly ? { offline: true } : {}) },
-        metadata: {
-          repositoryId,
+        operation: fromOperationRef(operation),
+        args: {
+          commandId: ulid(),
+          loreLibCall: "revisionSync",
+          repositoryPath: repositoryPath,
+          loreLibArgs: {
+            revision,
+            reset,
+          },
+          viewRules,
+          loreGlobalArgs: { force, ...(isLocalOnly ? { offline: true } : {}) },
+          metadata: {
+            repositoryId,
+          },
         },
-      },
-      errorFallback: "Error during revision sync",
-    });
+        errorFallback: "Error during revision sync",
+      });
+    } catch (error) {
+      maybeOpenLocalChangesDialog(
+        dispatch,
+        error,
+        localChanges,
+        syncRetry,
+        showProgress
+      );
+      throw error;
+    }
   }
 );

@@ -725,5 +725,19 @@
   "observability.privacy.shareSwitch": "Share diagnostics with Epic",
   "observability.privacy.saveFailed": "Your choice couldn't be saved. Diagnostics stay off until it is.",
   "observability.aria.closeConsent": "Close the diagnostics dialog",
-  "observability.aria.closePrivacy": "Close privacy settings"
+  "observability.aria.closePrivacy": "Close privacy settings",
+
+  "localChangesBlocked.dialog.title.sync": "Local changes prevent sync",
+  "localChangesBlocked.dialog.title.branchSwitch": "Local changes prevent branch switch",
+  "localChangesBlocked.dialog.message.sync_one": "Sync could not continue because {{count}} file has local changes that conflict with the incoming revision.",
+  "localChangesBlocked.dialog.message.sync_other": "Sync could not continue because {{count}} files have local changes that conflict with the incoming revision.",
+  "localChangesBlocked.dialog.message.syncOverflow": "Sync could not continue because more than {{count}} files have local changes that conflict with the incoming revision.",
+  "localChangesBlocked.dialog.message.branchSwitch_one": "Could not switch to {{branch}} because {{count}} file has local changes that conflict with the incoming revision.",
+  "localChangesBlocked.dialog.message.branchSwitch_other": "Could not switch to {{branch}} because {{count}} files have local changes that conflict with the incoming revision.",
+  "localChangesBlocked.dialog.message.branchSwitchOverflow": "Could not switch to {{branch}} because more than {{count}} files have local changes that conflict with the incoming revision.",
+  "localChangesBlocked.dialog.filesLabel": "Blocking files",
+  "localChangesBlocked.dialog.moreFiles": "Additional files were omitted. Resetting will clear these first; retry again if more remain.",
+  "localChangesBlocked.dialog.resetWarning": "Resetting these files discards your local changes to them and cannot be undone.",
+  "localChangesBlocked.dialog.resetButton": "Reset these files",
+  "localChangesBlocked.dialog.resetting": "Resetting…"
 }

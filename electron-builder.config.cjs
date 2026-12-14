@@ -31,9 +31,18 @@ const ELECTRON_DIST = path.join(
 );
 
 // On Windows and Linux Electron's own license files sit next to the
-// executable, so the project LICENSE is copied there as well. The copy in the
-// resources dir stays, because the app reads it from there.
-const LICENSE_NEXT_TO_EXECUTABLE = [{ from: "LICENSE", to: "LICENSE" }];
+// executable, so the project LICENSE and THIRD_PARTY_LICENSES.txt are copied
+// there too, beside each other per the unpackaged-root convention. The copies
+// in the resources dir stay, because the app reads them from there. On macOS
+// the Resources dir (via extraResources below) already is the unpackaged
+// root, so no extra copy is needed there.
+const LICENSE_FILES_NEXT_TO_EXECUTABLE = [
+  { from: "LICENSE", to: "LICENSE" },
+  {
+    from: "resources/THIRD_PARTY_LICENSES.txt",
+    to: "THIRD_PARTY_LICENSES.txt",
+  },
+];
 
 if (BUILD_TYPE === "nightly" && !REVISION) {
   throw new Error(
@@ -146,7 +155,7 @@ module.exports = {
   ],
   win: {
     executableName: "lore-desktop",
-    extraFiles: LICENSE_NEXT_TO_EXECUTABLE,
+    extraFiles: LICENSE_FILES_NEXT_TO_EXECUTABLE,
   },
   nsis: {
     oneClick: false,
@@ -205,7 +214,7 @@ module.exports = {
         StartupWMClass: "Lore Desktop",
       },
     },
-    extraFiles: LICENSE_NEXT_TO_EXECUTABLE,
+    extraFiles: LICENSE_FILES_NEXT_TO_EXECUTABLE,
   },
   appImage: {
     artifactName: artifactName("linux"),

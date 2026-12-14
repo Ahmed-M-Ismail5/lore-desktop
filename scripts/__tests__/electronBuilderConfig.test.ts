@@ -160,12 +160,17 @@ describe("electron-builder legal documents", () => {
   );
 
   // Electron's own license files sit next to the executable on Windows and
-  // Linux, so the project license has to be there as well.
+  // Linux, so the project license and THIRD_PARTY_LICENSES.txt have to be
+  // there as well.
   it.each(["win", "linux"])(
-    "puts the project license next to the %s executable",
+    "puts the project license and third-party notices next to the %s executable",
     (platform) => {
       expect(loadConfig()[platform].extraFiles).toEqual([
         { from: "LICENSE", to: "LICENSE" },
+        {
+          from: "resources/THIRD_PARTY_LICENSES.txt",
+          to: "THIRD_PARTY_LICENSES.txt",
+        },
       ]);
     }
   );

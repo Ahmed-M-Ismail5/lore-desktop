@@ -43,4 +43,4 @@ We welcome contributions. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you ope
 
 Lore Desktop is licensed under the MIT License. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
 
-Third-party notices are not committed, because the dependencies differ per platform. `scripts/bundle_licenses.mjs` generates them for each build (`pnpm build` runs it, or run `pnpm licenses:generate`), and every installer includes the result as `THIRD_PARTY_LICENSES.txt`. The file for each released binary will also be on the [releases page](https://github.com/EpicGames/lore-desktop/releases). If you distribute your own build, generate the notices for it the same way.
+Third-party notices are not committed, because the dependencies differ per platform. `scripts/bundle_licenses.mjs` generates them for each build (`pnpm build` runs it, or run `pnpm licenses:generate`), and every installer includes the result as `THIRD_PARTY_LICENSES.txt`, next to `LICENSE` in the installed app. If you distribute your own build, generate the notices for it the same way.

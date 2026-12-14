@@ -16,17 +16,12 @@ import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 import type { PlatformEventHandler } from "./types";
 import type { PlatformEvent } from "../../../types/platformEvents";
 
-const handleFocusRevisionImpl: PlatformEventHandler = (event, storeApi) => {
-  const platformEvent = event as PlatformEvent;
-  if (platformEvent.tagName !== PlatformEventTag.FOCUS_REVISION) return;
-
+export const applyEditorFocus = (
+  branchId: string,
+  revisionId: string,
+  storeApi: Parameters<PlatformEventHandler>[1]
+) => {
   const state = storeApi.getState();
-
-  const { branchId, revisionId } = platformEvent.data;
-  if (!branchId || branchId.trim() === "") {
-    console.warn("[FocusRevision] Invalid branchId: empty or whitespace");
-    return;
-  }
 
   storeApi.dispatch(viewedBranchChanged(branchId));
   storeApi.dispatch(
@@ -50,6 +45,19 @@ const handleFocusRevisionImpl: PlatformEventHandler = (event, storeApi) => {
   if (!selectKnownBranchById(state, branchId)) {
     storeApi.dispatch(branchInfoRequested(branchId));
   }
+};
+
+const handleFocusRevisionImpl: PlatformEventHandler = (event, storeApi) => {
+  const platformEvent = event as PlatformEvent;
+  if (platformEvent.tagName !== PlatformEventTag.FOCUS_REVISION) return;
+
+  const { branchId, revisionId } = platformEvent.data;
+  if (!branchId || branchId.trim() === "") {
+    console.warn("[FocusRevision] Invalid branchId: empty or whitespace");
+    return;
+  }
+
+  applyEditorFocus(branchId, revisionId, storeApi);
 };
 
 // Trailing so the newest request in a burst still lands: dropping it left the

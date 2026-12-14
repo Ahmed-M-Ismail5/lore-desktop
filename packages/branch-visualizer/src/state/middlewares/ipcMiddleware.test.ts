@@ -3541,6 +3541,27 @@ describe("ipcMiddleware", () => {
         );
       });
 
+      it("Should restore the selection from a raw selectedRevision platform event", () => {
+        createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
+
+        ipcProvider.triggerCallback(
+          createPlatformPayload("cmd-1", PlatformEventTag.SELECTED_REVISION, {
+            branchId: "branch-1",
+            revisionId: "rev-1",
+          })
+        );
+
+        const { focusRequest } = dispatchMock.mock.calls.reduce(
+          (state: IRevisionsState, call: unknown[]) =>
+            revisionsReducer(state, call[0] as UnknownAction),
+          revisionsReducer(undefined, { type: "init" })
+        );
+        expect(focusRequest).toMatchObject({
+          branchId: "branch-1",
+          revisionId: "rev-1",
+        });
+      });
+
       it("Should handle invalid platform event JSON gracefully", () => {
         const consoleWarnSpy = vi
           .spyOn(console, "warn")

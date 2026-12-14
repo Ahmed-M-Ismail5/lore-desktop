@@ -1335,6 +1335,13 @@ export const createIPCMiddleware =
           localOnly.markStale(platformEvent.data.branchId);
         }
 
+        if (
+          platformEvent.tagName === PlatformEventTag.SELECTED_REVISION &&
+          platformEvent.data.branchId.trim()
+        ) {
+          handleFocusRevision.cancel();
+        }
+
         const handler =
           platformEvent.tagName === PlatformEventTag.FOCUS_REVISION
             ? handleFocusRevision

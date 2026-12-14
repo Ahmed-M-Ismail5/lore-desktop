@@ -12,6 +12,7 @@ type RevisionsByBranch = Record<string, Record<string, unknown>>;
 export interface IResolveFocusRequestArgs {
   request: FocusRequest;
   currentBranchLoaded: boolean;
+  allRevisionsLoaded: boolean;
   revisionLists: { local: RevisionsByBranch; remote: RevisionsByBranch };
   nodes: Record<string, TGraphNode>;
   branchRecords: Record<string, IBranchRenderRecord>;
@@ -76,6 +77,7 @@ export const branchHead = (
 export const resolveFocusRequest = ({
   request,
   currentBranchLoaded,
+  allRevisionsLoaded,
   revisionLists,
   nodes,
   branchRecords,
@@ -98,6 +100,7 @@ export const resolveFocusRequest = ({
         ? nodes[revisionId]
         : undefined;
     if (!revisionNode) {
+      if (!allRevisionsLoaded) return { type: "wait" };
       revisionId = null;
     } else if (!has(parentByBranchId, branchId)) {
       return { type: "wait" };

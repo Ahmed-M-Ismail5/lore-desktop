@@ -16,6 +16,7 @@ export enum PlatformEventTag {
   FILTER = "filter",
   VISIBLE_ARCHIVED_BRANCHES = "visibleArchivedBranches",
   BRANCH_UNARCHIVED = "branchUnarchived",
+  SELECTED_REVISION = "selectedRevision",
 }
 
 // Tags whose owner lives outside this package (the host editor bridge).
@@ -65,6 +66,11 @@ export interface IRewoundStateChangedData {
 }
 
 export interface IFocusRevisionData {
+  branchId: string;
+  revisionId: string;
+}
+
+export interface ISelectedRevisionData {
   branchId: string;
   revisionId: string;
 }
@@ -140,6 +146,10 @@ export type PlatformEvent =
   | {
       tagName: PlatformEventTag.BRANCH_UNARCHIVED;
       data: IBranchUnarchivedData;
+    }
+  | {
+      tagName: PlatformEventTag.SELECTED_REVISION;
+      data: ISelectedRevisionData;
     };
 
 export function parsePlatformEventJSON(
@@ -177,6 +187,7 @@ export function parsePlatformEventJSON(
       case PlatformEventTag.REWOUND_STATE_CHANGED:
         return typeof data.rewoundState === "boolean" ? parsed : null;
       case PlatformEventTag.FOCUS_REVISION:
+      case PlatformEventTag.SELECTED_REVISION:
         return typeof data.branchId === "string" &&
           typeof data.revisionId === "string"
           ? parsed

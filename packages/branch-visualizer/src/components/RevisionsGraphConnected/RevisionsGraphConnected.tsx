@@ -351,6 +351,7 @@ export const RevisionsGraphConnected = ({
         : resolveFocusRequest({
             request: focusRequest,
             currentBranchLoaded,
+            allRevisionsLoaded,
             revisionLists,
             nodes: graphStructure.nodes,
             branchRecords: graphStructure.branchRecords,
@@ -363,6 +364,7 @@ export const RevisionsGraphConnected = ({
     [
       focusRequest,
       currentBranchLoaded,
+      allRevisionsLoaded,
       revisionLists,
       graphStructure.nodes,
       graphStructure.branchRecords,

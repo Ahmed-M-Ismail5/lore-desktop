@@ -37,6 +37,7 @@ const base = (
 ): IResolveFocusRequestArgs => ({
   request: { seq: 1, branchId: "b1", revisionId: null },
   currentBranchLoaded: true,
+  allRevisionsLoaded: true,
   revisionLists: {
     local: { b1: { r1: {}, r2: {} }, b2: { s1: {} } },
     remote: {},
@@ -172,6 +173,14 @@ describe("resolveFocusRequest", () => {
       revisionId: null,
       pulse: true,
     });
+  });
+
+  it("a revision that is not loaded anywhere waits while branch histories are still loading", () => {
+    expect(
+      resolveFocusRequest(
+        withRequest("b1", "missing", { allRevisionsLoaded: false })
+      )
+    ).toEqual({ type: "wait" });
   });
 
   it("a revision that is not loaded anywhere falls back to a branch-only focus", () => {

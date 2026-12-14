@@ -11,6 +11,7 @@ import { handleBranchUnarchived } from "./branchUnarchived";
 import { handleFilter } from "./filter";
 import { handleLanguageChanged } from "./languageChanged";
 import { handleRewoundStateChanged } from "./rewoundStateChanged";
+import { handleSelectedRevision } from "./selectedRevision";
 import { handleVisibleArchivedBranches } from "./visibleArchivedBranches";
 import { PlatformEventTag } from "../../../types/platformEvents";
 
@@ -34,4 +35,5 @@ export const platformEventHandlers: Record<
   [PlatformEventTag.FILTER]: handleFilter,
   [PlatformEventTag.VISIBLE_ARCHIVED_BRANCHES]: handleVisibleArchivedBranches,
   [PlatformEventTag.BRANCH_UNARCHIVED]: handleBranchUnarchived,
+  [PlatformEventTag.SELECTED_REVISION]: handleSelectedRevision,
 };

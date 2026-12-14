@@ -98,8 +98,33 @@ describe("throttled trailing focus", () => {
           data: { branchId: "b1", revisionId },
         }),
       });
-    return { store, focus };
+    const selected = (revisionId: string) =>
+      emit({
+        commandId: "selected",
+        commandName: "platform:event",
+        event: JSON.stringify({
+          tagName: PlatformEventTag.SELECTED_REVISION,
+          data: { branchId: "b1", revisionId },
+        }),
+      });
+    return { store, focus, selected };
   };
+
+  it("a selectedRevision cancels an older queued trailing focus", () => {
+    vi.useFakeTimers();
+    vi.advanceTimersByTime(1000);
+    const { store, focus, selected } = makeEmittingStore();
+    focus("r1");
+    focus("r2");
+
+    selected("r3");
+    vi.advanceTimersByTime(300);
+
+    expect(store.getState().revisionsSlice.focusRequest).toMatchObject({
+      branchId: "b1",
+      revisionId: "r3",
+    });
+  });
 
   it("a gesture drop cancels a queued trailing focus", () => {
     vi.useFakeTimers();

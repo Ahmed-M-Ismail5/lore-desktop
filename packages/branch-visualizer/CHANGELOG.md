@@ -7,6 +7,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 ### Added
 
 - `IBranchLabelNode` has an optional `branchCreated`, the branch's creation time in epoch milliseconds.
+- The graph handles the editor's `selectedRevision` platform event, sent in reply to `init`, and restores the selected revision or branch after a reload. `PlatformEventTag.SELECTED_REVISION` is added for it.
 
 ### Changed
 

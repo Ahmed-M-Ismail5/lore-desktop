@@ -70,6 +70,7 @@ export const selectedFileConflictBinaryFilesSelector = createSelector(
       byteLength: oursEntry.file.size ?? oursEntry.file.byteLength ?? 0,
       uassetPreview: oursEntry.file.uassetPreview ?? null,
       isTooLargeToPreview: oursEntry.file.isTooLargeToPreview,
+      exceedsForceLoadLimit: oursEntry.file.exceedsForceLoadLimit,
     };
 
     const theirs: FilesTreeFile = {
@@ -83,6 +84,7 @@ export const selectedFileConflictBinaryFilesSelector = createSelector(
       byteLength: theirsEntry.file.size ?? theirsEntry.file.byteLength ?? 0,
       uassetPreview: theirsEntry.file.uassetPreview ?? null,
       isTooLargeToPreview: theirsEntry.file.isTooLargeToPreview,
+      exceedsForceLoadLimit: theirsEntry.file.exceedsForceLoadLimit,
     };
 
     return { ours, theirs };

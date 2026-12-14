@@ -96,12 +96,22 @@ describe("FilesTreeBinaryFile", () => {
     renderFile("/Logs/huge.log", {
       ...baseFile,
       path: "/Logs/huge.log",
+      byteLength: 40 * 1024 * 1024,
       isTooLargeToPreview: true,
     });
 
     expect(
       screen.getByText(i18n.t("filesTree.files.too-large-to-preview"))
     ).toBeTruthy();
+    expect(
+      screen.getByText(
+        i18n.t("filesTree.files.too-large-to-preview-size", {
+          size: "40.0 MB",
+          limit: "32.0 MB",
+        })
+      )
+    ).toBeTruthy();
+    expect(screen.getByText("LOG file")).toBeTruthy();
     expect(
       screen.queryByText(i18n.t("filesTree.files.preview-not-supported"))
     ).toBeNull();
@@ -118,6 +128,16 @@ describe("FilesTreeBinaryFile", () => {
     expect(
       screen.getByText(i18n.t("filesTree.files.too-large-to-preview-forced"))
     ).toBeTruthy();
+    expect(
+      screen.getByText(
+        i18n.t("filesTree.files.too-large-to-preview-size", {
+          size: "300.0 MB",
+          limit: "64.0 MB",
+        })
+      )
+    ).toBeTruthy();
+    expect(screen.getByText("LOG file")).toBeTruthy();
+    expect(screen.queryByText(/KB/)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -125,6 +145,7 @@ describe("FilesTreeBinaryFile", () => {
     const gatedFile: FilesTreeFile = {
       ...baseFile,
       path: "/Logs/huge.log",
+      byteLength: 40 * 1024 * 1024,
       isTooLargeToPreview: true,
     };
 
@@ -138,8 +159,16 @@ describe("FilesTreeBinaryFile", () => {
         onCancel: vi.fn(),
       });
 
+      expect(
+        screen.getByText(
+          i18n.t("filesTree.files.too-large-to-preview-size", {
+            size: "40.0 MB",
+            limit: "32.0 MB",
+          })
+        )
+      ).toBeTruthy();
       const button = screen.getByText(
-        i18n.t("filesTree.files.loadPreview", { size: "300.0 MB" })
+        i18n.t("filesTree.files.loadPreview", { size: "40.0 MB" })
       );
       fireEvent.click(button);
       expect(onLoad).toHaveBeenCalledTimes(1);

@@ -16,6 +16,7 @@ import submitFlowReducer from "@renderer/state/slices/submitFlowSlice";
 import { lowlight } from "@renderer/utils/highlight/lowlight";
 import i18n from "@renderer/utils/i18n";
 import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
+import { MAX_FORCE_LOAD_BYTES, TEXT_PREVIEW_MAX_BYTES } from "@shared/fs";
 import { render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { Provider } from "react-redux";
@@ -268,5 +269,105 @@ describe("FilesTreeFileConnected", () => {
 
     expect(container.querySelector("[data-markdown-root]")).not.toBeNull();
     expect(screen.getByRole("heading", { name: "Certificate" })).toBeTruthy();
+  });
+
+  describe("preview size limit", () => {
+    // What LOAD_REPOSITORY_FILE returns for a text file over each limit.
+    const gatedText = {
+      content: new ArrayBuffer(0),
+      byteLength: 40 * 1024 * 1024,
+      size: 40 * 1024 * 1024,
+      isBinary: true,
+      isTooLargeToPreview: true,
+    } as unknown as FsFile;
+    const overForceLoadText = {
+      content: new ArrayBuffer(0),
+      byteLength: 100 * 1024 * 1024,
+      size: 100 * 1024 * 1024,
+      isBinary: true,
+      isTooLargeToPreview: true,
+      exceedsForceLoadLimit: true,
+    } as unknown as FsFile;
+
+    it("offers Load preview for a text file between the two limits", () => {
+      expect(TEXT_PREVIEW_MAX_BYTES).toBe(32 * 1024 * 1024);
+      renderFile("logs/big.txt", LoreFileAction.ADD, gatedText, "");
+
+      expect(
+        screen.getByText(i18n.t("filesTree.files.too-large-to-preview"))
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          i18n.t("filesTree.files.too-large-to-preview-size", {
+            size: "40.0 MB",
+            limit: "32.0 MB",
+          })
+        )
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          i18n.t("filesTree.files.loadPreview", { size: "40.0 MB" })
+        )
+      ).toBeTruthy();
+      expect(
+        screen.queryByText(i18n.t("filesTree.files.preview-not-supported"))
+      ).toBeNull();
+    });
+
+    it("names the force-load cap and offers no Load button over it", () => {
+      expect(MAX_FORCE_LOAD_BYTES).toBe(64 * 1024 * 1024);
+      renderFile("logs/huge.txt", LoreFileAction.ADD, overForceLoadText, "");
+
+      expect(
+        screen.getByText(i18n.t("filesTree.files.too-large-to-preview-forced"))
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          i18n.t("filesTree.files.too-large-to-preview-size", {
+            size: "100.0 MB",
+            limit: "64.0 MB",
+          })
+        )
+      ).toBeTruthy();
+      expect(
+        screen.queryByText(
+          i18n.t("filesTree.files.loadPreview", { size: "100.0 MB" })
+        )
+      ).toBeNull();
+      expect(
+        screen.queryByText(i18n.t("filesTree.files.preview-not-supported"))
+      ).toBeNull();
+    });
+
+    it("keeps the unsupported-type message for a binary type", () => {
+      const binary = {
+        content: new ArrayBuffer(0),
+        byteLength: 2048,
+        size: 2048,
+        isBinary: true,
+      } as unknown as FsFile;
+
+      renderFile(FILE_PATH, LoreFileAction.ADD, binary, "");
+
+      expect(
+        screen.getByText(i18n.t("filesTree.files.preview-not-supported"))
+      ).toBeTruthy();
+      expect(screen.getByText("MP4 file, 2 KB")).toBeTruthy();
+      expect(
+        screen.queryByText(i18n.t("filesTree.files.too-large-to-preview"))
+      ).toBeNull();
+    });
+
+    it("still previews a small text file", () => {
+      renderFile("notes.txt", LoreFileAction.ADD, textFile("hello\n"), "");
+
+      expect(screen.queryByTestId("preview-unsupported-icon")).toBeNull();
+      expect(
+        screen.queryByText(i18n.t("filesTree.files.too-large-to-preview"))
+      ).toBeNull();
+      expect(
+        screen.queryByText(i18n.t("filesTree.files.no-selected"))
+      ).toBeNull();
+    });
   });
 });

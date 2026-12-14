@@ -12,7 +12,11 @@ import {
 import { spacing } from "@renderer/theme/spacing";
 import { labelForAssetKey } from "@renderer/utils/assetMetadataLabels";
 import { formatFileSize } from "@renderer/utils/formatFileSize";
-import { PREVIEWABLE_BINARY_EXTENSIONS } from "@shared/fs";
+import {
+  MAX_FORCE_LOAD_BYTES,
+  PREVIEWABLE_BINARY_EXTENSIONS,
+  TEXT_PREVIEW_MAX_BYTES,
+} from "@shared/fs";
 import { memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -160,12 +164,27 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
   // Large binaries load without content, so size comes from byteLength; it is
   // 0 only when unknown (a deleted file), since an empty file is never binary.
   const byteLength = file.byteLength ?? 0;
+  const isTooLargeToPreview = !!file.isTooLargeToPreview;
+  // An oversized file states its size against the limit on its own line.
   const details = [
     extension && `${extension.toUpperCase()} file`,
-    byteLength > 0 && `${Math.ceil(byteLength / 1024)} KB`,
+    !isTooLargeToPreview &&
+      byteLength > 0 &&
+      `${Math.ceil(byteLength / 1024)} KB`,
   ]
     .filter(Boolean)
     .join(", ");
+  const sizeLimitNotice =
+    isTooLargeToPreview && byteLength > 0
+      ? t("filesTree.files.too-large-to-preview-size", {
+          size: formatFileSize(byteLength),
+          limit: formatFileSize(
+            file.exceedsForceLoadLimit
+              ? MAX_FORCE_LOAD_BYTES
+              : TEXT_PREVIEW_MAX_BYTES
+          ),
+        })
+      : null;
 
   const isUasset = PREVIEWABLE_BINARY_EXTENSIONS.has(extension);
 
@@ -209,7 +228,7 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
     };
   }, [thumbnail]);
 
-  if (file.isTooLargeToPreview && previewLoad) {
+  if (isTooLargeToPreview && previewLoad) {
     if (previewLoad.phase === "error") {
       return (
         <div css={centeredStyle} role="status">
@@ -267,6 +286,11 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
         <Text variant="headingSM">
           {t("filesTree.files.too-large-to-preview")}
         </Text>
+        {sizeLimitNotice && (
+          <Text variant="uiSM" color="secondary">
+            {sizeLimitNotice}
+          </Text>
+        )}
         {details && (
           <Text variant="uiSM" color="secondary">
             {details}
@@ -295,10 +319,15 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
         <Text variant="headingSM">
           {file.exceedsForceLoadLimit
             ? t("filesTree.files.too-large-to-preview-forced")
-            : file.isTooLargeToPreview
+            : isTooLargeToPreview
               ? t("filesTree.files.too-large-to-preview")
               : t("filesTree.files.preview-not-supported")}
         </Text>
+        {sizeLimitNotice && (
+          <Text variant="uiSM" color="secondary">
+            {sizeLimitNotice}
+          </Text>
+        )}
         {details && (
           <Text variant="uiSM" color="secondary">
             {details}

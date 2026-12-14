@@ -119,6 +119,7 @@
   "filesTree.files.uasset-metadata-caption": "Asset metadata: partial summary",
   "filesTree.files.preview-not-supported": "Preview is not supported for this file type",
   "filesTree.files.too-large-to-preview": "This file is too large to preview",
+  "filesTree.files.too-large-to-preview-size": "{{size}}, over the {{limit}} preview limit",
   "filesTree.files.too-large-to-preview-forced": "This file is too large to preview, even when loaded explicitly",
   "filesTree.files.loadPreview": "Load preview ({{size}})",
   "filesTree.files.loadPreviewRetry": "Try again",

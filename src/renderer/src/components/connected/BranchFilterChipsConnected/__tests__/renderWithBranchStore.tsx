@@ -28,7 +28,7 @@ import type { ReactElement } from "react";
 
 let repoCounter = 0;
 
-const testBranch = (
+export const testBranch = (
   id: string,
   name: string,
   location: LoreBranchLocation = LoreBranchLocation.LOCAL

@@ -3,6 +3,7 @@
 
 import {
   Button,
+  buttonClasses,
   ChevronDownIcon,
   Text,
   Toggle,
@@ -54,23 +55,30 @@ const labelStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
 };
 
+const TRIGGER_WIDTH = "450px";
+
+// EDS centres the label span; let it fill the trigger so the name sits left
+// and the end icon stays pinned right, and ellipsize long branch names.
 const buttonStyle: CssProps = {
-  minWidth: "450px",
-  display: "flex",
-  justifyContent: "space-between",
+  width: TRIGGER_WIDTH,
+  [`& .${buttonClasses.label}`]: {
+    flex: 1,
+    minWidth: 0,
+    textAlign: "start",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
 };
 
-const buttonContentStyle: CssProps = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  width: "100%",
+const buttonOpenStyle: CssProps = {
+  backgroundColor: themeVars.color.background.fill.subtle.press,
 };
 
 const popoverWrapperCss: CssProps = { width: "max-content" };
 
 const popoverCss: CssProps = {
-  width: "450px",
+  width: TRIGGER_WIDTH,
   padding: themeVars.size.dimension[4],
   border: `${themeVars.size.borderWidth[1]} solid ${themeVars.color.border.subdued}`,
 };
@@ -165,11 +173,16 @@ export const BranchSelectorConnected = ({
           wrapperCss={popoverWrapperCss}
           rootCss={popoverCss}
           trigger={
-            <Button variant="outline" size="sm" css={buttonStyle}>
-              <div css={buttonContentStyle}>
-                <Text variant="uiSM">{selectedBranchName ?? "-"}</Text>
-                <ChevronDownIcon size={12} />
-              </div>
+            <Button
+              variant="solid"
+              size="md"
+              css={[buttonStyle, isPopoverOpen && buttonOpenStyle]}
+              icon={<ChevronDownIcon />}
+              iconPosition="end"
+              aria-haspopup="listbox"
+              aria-expanded={isPopoverOpen}
+            >
+              {selectedBranchName ?? "-"}
             </Button>
           }
         >

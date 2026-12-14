@@ -10,7 +10,6 @@ import {
   renderStyleRules,
 } from "./graphStyles";
 import {
-  BASE_SCALE,
   GRAPH_WHITE,
   PILL_DIVIDER_HOVER_COLOR,
 } from "../../utils/graph/constants";
@@ -57,7 +56,7 @@ const EFFECT_VERIFICATION_RULES: IStyleRule[] = [
 const BARE_G = /(^|[\s>+~,])g($|[\s>+~,.:#[])/;
 
 describe("graphStyles", () => {
-  it("every helper variable has exactly one base declaration, except --label-text which also drives the synced check stroke; no node colour rule; every selector is scoped under graphRootClass and none contains svg, :root, * or a bare g; transition only the filter of .label[data-interactive]; animation only on data-pulse and its reduced-motion override; no rule sets transform", () => {
+  it("every helper variable has exactly one base declaration, except --label-text which also drives the synced check stroke; no node colour rule; every selector is scoped under graphRootClass and none contains svg, :root, * or a bare g; transition only the filter of .label[data-interactive] and .edge; animation only on data-pulse and its reduced-motion override; no rule sets transform", () => {
     expect(graphRootClass).toMatch(/^[a-z][\w-]*$/i);
     expect(GRAPH_STYLE_RULES.length).toBeGreaterThan(0);
 
@@ -76,13 +75,14 @@ describe("graphStyles", () => {
       "stroke-width": "var(--edge-width)",
       "stroke-dasharray": "var(--edge-dash, none)",
       fill: "none",
+      transition: "filter 120ms ease",
     });
     const hitRule = GRAPH_STYLE_RULES.find(
       (rule) => rule.selector === ".edge-hit"
     );
     expect(hitRule?.declarations).toEqual({
       stroke: "transparent",
-      "stroke-width": String(10 / BASE_SCALE),
+      "stroke-width": "min(calc(14px / var(--zoom, 1)), 48px)",
       fill: "none",
     });
     expect(
@@ -97,7 +97,7 @@ describe("graphStyles", () => {
       GRAPH_STYLE_RULES.find((rule) => rule.selector === ".label .label-check")
         ?.declarations
     ).toEqual({ stroke: "var(--label-text)" });
-    expect(GRAPH_STYLE_RULES).toHaveLength(15);
+    expect(GRAPH_STYLE_RULES).toHaveLength(16);
 
     for (const rule of GRAPH_STYLE_RULES) {
       expect(rule.selector, rule.selector).not.toMatch(/circle|\.pos/);
@@ -106,7 +106,8 @@ describe("graphStyles", () => {
       for (const [property, value] of Object.entries(rule.declarations)) {
         expect(property, rule.selector).not.toMatch(/transform/);
         if (
-          rule.selector === ".label[data-interactive]" &&
+          (rule.selector === ".label[data-interactive]" ||
+            rule.selector === ".edge") &&
           property === "transition"
         ) {
           expect(value).toBe("filter 120ms ease");
@@ -133,7 +134,7 @@ describe("graphStyles", () => {
       expect(selector.startsWith(`.${graphRootClass} `), selector).toBe(true);
     }
     expect(css).not.toMatch(/@keyframes|transform/);
-    expect(css.match(/transition:/g)).toHaveLength(1);
+    expect(css.match(/transition:/g)).toHaveLength(2);
     expect(css.match(/animation:/g)).toHaveLength(2);
     expect(css).toContain(`.${graphRootClass} .edge {`);
     expect(css).toContain("stroke-dasharray: var(--edge-dash, none);");
@@ -196,6 +197,17 @@ describe("graphStyles", () => {
     }
     expect(css).toContain(
       `.${graphRootClass} [data-selected] .edge, .edge[data-selected] {`
+    );
+  });
+
+  it("every edge of a branch brightens to 1.35 while the pointer is over any element of its group, scoped under graphRootClass", () => {
+    const hoverRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === "[data-branch-id]:hover .edge"
+    );
+    expect(hoverRule?.declarations).toEqual({ filter: "brightness(1.35)" });
+    const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
+    expect(css).toContain(
+      `.${graphRootClass} [data-branch-id]:hover .edge { filter: brightness(1.35); }`
     );
   });
 

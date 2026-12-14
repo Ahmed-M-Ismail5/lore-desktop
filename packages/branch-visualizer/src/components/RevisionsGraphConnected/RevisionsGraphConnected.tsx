@@ -121,6 +121,7 @@ import type {
   IGraphBounds,
   IViewportState,
 } from "../../utils/hooks/useViewport";
+import type { CSSProperties } from "react";
 
 const getUserInitial = (name: string | undefined): string =>
   !name || name.trim() === "" ? "" : name.trim()[0].toUpperCase();
@@ -1446,6 +1447,11 @@ export const RevisionsGraphConnected = ({
     ]
   );
 
+  const rootStyle = useMemo(
+    () => ({ "--zoom": viewport.scale }) as CSSProperties,
+    [viewport.scale]
+  );
+
   const renderEdge = (edgeId: string, ownerLaneY: number) => {
     const edge = edgesById[edgeId];
     if (!edge) return null;
@@ -1541,7 +1547,7 @@ export const RevisionsGraphConnected = ({
   };
 
   return (
-    <g className={graphRootClass}>
+    <g className={graphRootClass} style={rootStyle}>
       <g>
         {groups.edges.map((group) => (
           <BranchGroup

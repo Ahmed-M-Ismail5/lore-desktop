@@ -5,11 +5,11 @@ import { css, keyframes } from "@emotion/css";
 
 import { BRANCH_PULSE_DURATION_MS } from "../../utils/graph/branchStateController";
 import {
-  BASE_SCALE,
   GRAPH_WHITE,
   PILL_DIVIDER_COLOR,
   PILL_DIVIDER_HOVER_COLOR,
 } from "../../utils/graph/constants";
+import { laneToY } from "../../utils/graph/laneToY";
 
 export interface IStyleRule {
   selector: string;
@@ -24,10 +24,11 @@ export const EDGE_VARS = [
 ] as const;
 export const LABEL_VARS = ["--label-fill", "--label-text"] as const;
 
-const HIT_STROKE_WIDTH_PX = 10;
+const HIT_STROKE_WIDTH_PX = 14;
 const NODE_HOVER_STROKE = GRAPH_WHITE;
 
 const LABEL_HOVER_BRIGHTNESS = "brightness(1.16)";
+const EDGE_HOVER_BRIGHTNESS = "brightness(1.35)";
 const BRANCH_PULSE_BRIGHTNESS = "brightness(1.68)";
 
 const pulseFrame = (brightness: string, blur: string, alpha: number) =>
@@ -55,13 +56,18 @@ export const GRAPH_STYLE_RULES: IStyleRule[] = [
       "stroke-width": "var(--edge-width)",
       "stroke-dasharray": "var(--edge-dash, none)",
       fill: "none",
+      transition: "filter 120ms ease",
     },
+  },
+  {
+    selector: "[data-branch-id]:hover .edge",
+    declarations: { filter: EDGE_HOVER_BRIGHTNESS },
   },
   {
     selector: ".edge-hit",
     declarations: {
       stroke: "transparent",
-      "stroke-width": String(HIT_STROKE_WIDTH_PX / BASE_SCALE),
+      "stroke-width": `min(calc(${HIT_STROKE_WIDTH_PX}px / var(--zoom, 1)), ${laneToY(1)}px)`,
       fill: "none",
     },
   },

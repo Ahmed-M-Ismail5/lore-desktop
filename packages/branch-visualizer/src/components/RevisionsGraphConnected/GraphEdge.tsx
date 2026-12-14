@@ -51,18 +51,16 @@ export const GraphEdge = ({
         strokeLinecap="round"
         {...attrs}
       />
-      {(hasNames || tooltipBranchName || onRightClick) && (
-        <path
-          className="edge-hit"
-          style={hitStyle}
-          onContextMenu={onRightClick}
-          {...(hasNames
-            ? { "data-branch-names": JSON.stringify(tooltipBranchNames) }
-            : tooltipBranchName
-              ? { "data-tooltip": tooltipBranchName }
-              : {})}
-        />
-      )}
+      <path
+        className="edge-hit"
+        style={hitStyle}
+        onContextMenu={onRightClick}
+        {...(hasNames
+          ? { "data-branch-names": JSON.stringify(tooltipBranchNames) }
+          : tooltipBranchName
+            ? { "data-tooltip": tooltipBranchName }
+            : {})}
+      />
     </g>
   );
 };

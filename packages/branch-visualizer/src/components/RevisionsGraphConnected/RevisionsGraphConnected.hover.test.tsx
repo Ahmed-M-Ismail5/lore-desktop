@@ -274,6 +274,16 @@ describe("RevisionsGraphConnected hover preview", () => {
     expect(onMenuStateChange.mock.calls.at(-1)?.[0]).not.toBeNull();
   });
 
+  it("every edge renders a hit path whatever its tooltip or menu, and the graph root carries --zoom equal to the viewport scale", () => {
+    const { container } = setup();
+
+    const edges = container.querySelectorAll(".edge");
+    expect(edges.length).toBeGreaterThan(0);
+    expect(container.querySelectorAll(".edge-hit")).toHaveLength(edges.length);
+    const root = container.querySelector("svg > g") as SVGGElement;
+    expect(root.style.getPropertyValue("--zoom")).toBe("1");
+  });
+
   it("hover does not replace an open menu, and works again once it closes", () => {
     const { node, onMenuTrigger, rerender, tree } = setup();
     rerender(tree(true));

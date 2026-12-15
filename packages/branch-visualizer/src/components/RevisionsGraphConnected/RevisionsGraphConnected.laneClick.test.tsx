@@ -308,3 +308,83 @@ describe("RevisionsGraphConnected lane click", () => {
     expect(pulsingBranches(container)).toEqual([]);
   });
 });
+
+const hoveredBranches = (container: HTMLElement) =>
+  Array.from(
+    new Set(
+      Array.from(container.querySelectorAll("[data-hovered]")).map((el) =>
+        el.getAttribute("data-branch-id")
+      )
+    )
+  );
+
+const hoveredGroupCount = (container: HTMLElement) =>
+  container.querySelectorAll("[data-hovered]").length;
+
+describe("RevisionsGraphConnected branch hover", () => {
+  beforeAll(() => {
+    Object.defineProperty(SVGElement.prototype, "getComputedTextLength", {
+      value: () => 40,
+      configurable: true,
+    });
+  });
+
+  it("the pointer over a lane marks that branch's groups in every layer, and only that branch", () => {
+    const { container } = renderGraph({});
+
+    fireEvent.pointerOver(laneHits(container, "b3")[0]);
+
+    expect(hoveredBranches(container)).toEqual(["b3"]);
+    expect(hoveredGroupCount(container)).toBe(
+      container.querySelectorAll('[data-branch-id="b3"]').length
+    );
+    expect(hoveredGroupCount(container)).toBeGreaterThan(1);
+  });
+
+  it("the pointer over a revision node or a label marks the node's or label's branch", () => {
+    const { container } = renderGraph({});
+    const node = container.querySelector('[data-branch-id="b3"] .node');
+    const label = container.querySelector('[data-branch-id="b1"] .label');
+    if (!node || !label) throw new Error("node or label not rendered");
+
+    fireEvent.pointerOver(node);
+    expect(hoveredBranches(container)).toEqual(["b3"]);
+
+    fireEvent.pointerOver(label);
+    expect(hoveredBranches(container)).toEqual(["b1"]);
+  });
+
+  it("the mark is removed when the pointer leaves the graph and when a button goes down", () => {
+    const { container } = renderGraph({});
+    const [hit] = laneHits(container, "b3");
+    const root = hit.closest("[data-branch-id]")?.parentElement?.parentElement;
+    if (!root) throw new Error("graph root not found");
+
+    fireEvent.pointerOver(hit);
+    fireEvent.pointerLeave(root);
+    expect(hoveredBranches(container)).toEqual([]);
+
+    fireEvent.pointerOver(hit);
+    fireEvent.pointerDown(hit);
+    expect(hoveredBranches(container)).toEqual([]);
+  });
+
+  it("another user's personal branch, listed or revealed archived, is never marked and clears the previous mark", () => {
+    const { container } = renderGraph({});
+
+    fireEvent.pointerOver(laneHits(container, "b3")[0]);
+    fireEvent.pointerOver(laneHits(container, "b4")[0]);
+    expect(hoveredBranches(container)).toEqual([]);
+
+    fireEvent.pointerOver(laneHits(container, "b5")[0]);
+    expect(hoveredBranches(container)).toEqual([]);
+  });
+
+  it("nothing is marked while a mouse button is held, so a pan does not light up the lanes it crosses", () => {
+    const { container } = renderGraph({});
+
+    fireEvent.pointerOver(laneHits(container, "b3")[0], { buttons: 2 });
+
+    expect(hoveredBranches(container)).toEqual([]);
+  });
+});

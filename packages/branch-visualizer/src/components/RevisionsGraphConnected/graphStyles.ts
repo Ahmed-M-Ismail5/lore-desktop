@@ -28,7 +28,7 @@ const HIT_STROKE_WIDTH_PX = 14;
 const NODE_HOVER_STROKE = GRAPH_WHITE;
 
 const LABEL_HOVER_BRIGHTNESS = "brightness(1.16)";
-const EDGE_HOVER_BRIGHTNESS = "brightness(1.35)";
+const BRANCH_HOVER_BRIGHTNESS = "brightness(1.35)";
 const BRANCH_PULSE_BRIGHTNESS = "brightness(1.68)";
 
 const pulseFrame = (brightness: string, blur: string, alpha: number) =>
@@ -60,8 +60,12 @@ export const GRAPH_STYLE_RULES: IStyleRule[] = [
     },
   },
   {
-    selector: "[data-branch-id]:hover .edge:not([data-inert])",
-    declarations: { filter: EDGE_HOVER_BRIGHTNESS },
+    selector: "[data-hovered] .edge",
+    declarations: { filter: BRANCH_HOVER_BRIGHTNESS },
+  },
+  {
+    selector: "[data-hovered] .node",
+    declarations: { filter: BRANCH_HOVER_BRIGHTNESS },
   },
   {
     selector: ".edge-hit",
@@ -98,12 +102,10 @@ export const GRAPH_STYLE_RULES: IStyleRule[] = [
     selector: "[data-selected-node] .pill-divider",
     declarations: { stroke: PILL_DIVIDER_HOVER_COLOR },
   },
+  { selector: ".label", declarations: { transition: "filter 120ms ease" } },
+  { selector: ".label[data-interactive]", declarations: { cursor: "pointer" } },
   {
-    selector: ".label[data-interactive]",
-    declarations: { cursor: "pointer", transition: "filter 120ms ease" },
-  },
-  {
-    selector: ".label[data-interactive]:hover",
+    selector: "[data-hovered] .label",
     declarations: { filter: LABEL_HOVER_BRIGHTNESS },
   },
   {

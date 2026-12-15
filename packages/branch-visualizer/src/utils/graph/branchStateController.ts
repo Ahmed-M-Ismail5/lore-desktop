@@ -7,6 +7,7 @@ export interface IBranchStateController {
   register(branchId: string, layer: TBranchLayer, el: Element): void;
   unregister(branchId: string, layer: TBranchLayer, el: Element): void;
   setSelected(branchId: string | null): void;
+  setHovered(branchId: string | null): void;
   pulse(branchId: string): void;
   clearPulse(): void;
   markUserGesture(): void;
@@ -26,6 +27,7 @@ export const BRANCH_PULSE_DURATION_MS = 1400;
 export const createBranchStateController = (): IBranchStateController => {
   const elementsByBranch: Record<string, TLayerElements> = Object.create(null);
   let selected: string | null = null;
+  let hovered: string | null = null;
   let pulsing: string | null = null;
   let pulseTimeout: ReturnType<typeof setTimeout> | null = null;
   let pendingPulse: { branchId: string } | null = null;
@@ -46,6 +48,17 @@ export const createBranchStateController = (): IBranchStateController => {
       forEachElement(branchId, (el) => el.setAttribute("data-selected", ""));
     }
     selected = branchId;
+  };
+
+  const writeHovered = (branchId: string | null) => {
+    if (hovered === branchId) return;
+    if (hovered !== null) {
+      forEachElement(hovered, (el) => el.removeAttribute("data-hovered"));
+    }
+    if (branchId !== null) {
+      forEachElement(branchId, (el) => el.setAttribute("data-hovered", ""));
+    }
+    hovered = branchId;
   };
 
   const clearPulse = () => {
@@ -77,6 +90,7 @@ export const createBranchStateController = (): IBranchStateController => {
       const layers = (elementsByBranch[branchId] ??= emptyLayers());
       if (!layers[layer].includes(el)) layers[layer].push(el);
       if (selected === branchId) el.setAttribute("data-selected", "");
+      if (hovered === branchId) el.setAttribute("data-hovered", "");
       const pending = pendingPulse;
       if (pending?.branchId === branchId) {
         queueMicrotask(() => {
@@ -90,6 +104,7 @@ export const createBranchStateController = (): IBranchStateController => {
       layers[layer] = layers[layer].filter((candidate) => candidate !== el);
     },
     setSelected: writeSelected,
+    setHovered: writeHovered,
     pulse,
     clearPulse,
     markUserGesture: () => {

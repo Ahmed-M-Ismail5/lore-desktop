@@ -161,7 +161,6 @@ export const resolveEdgeAppearance = (
       "data-revealed-archived": isRevealedArchived,
       "data-same-branch": isSameBranchEdge,
       "data-interactive": interactive,
-      "data-inert": isOtherUsersPersonal,
     }),
     color,
     thickness,

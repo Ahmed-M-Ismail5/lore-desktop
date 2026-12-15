@@ -148,7 +148,6 @@ describe("resolveEdgeAppearance", () => {
       "data-sync-into-personal",
     ]);
     expect(attrKeys(cases.edges.otherPersonal)).toEqual([
-      "data-inert",
       "data-personal",
       "data-same-branch",
     ]);

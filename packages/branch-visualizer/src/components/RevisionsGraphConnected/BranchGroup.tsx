@@ -15,6 +15,7 @@ export interface IBranchGroupProps {
   laneY: number;
   tracked?: boolean;
   current?: boolean;
+  inert?: boolean;
   children?: ReactNode;
 }
 
@@ -26,6 +27,7 @@ export function BranchGroup({
   laneY,
   tracked,
   current,
+  inert,
   children,
 }: IBranchGroupProps) {
   const controller = useContext(BranchStateControllerContext);
@@ -39,6 +41,7 @@ export function BranchGroup({
       data-branch-id={branchId}
       data-tracked={tracked ? "" : undefined}
       data-current={current ? "" : undefined}
+      data-inert={inert ? "" : undefined}
       style={{ transform: groupTransform(laneY) }}
     >
       {children}

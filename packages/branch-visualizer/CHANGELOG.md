@@ -4,10 +4,12 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-14
+
 ### Added
 
 - Clicking a branch's lane views the branch and double-clicking it switches to it, the same as its label. The cursor is a pointer over a lane that can be clicked.
-- A branch's lane brightens while the pointer is over it. Lanes of another user's personal branch do not brighten and have no pointer cursor or menu. The hover area around the lane line is 14px wide on screen at any zoom, capped at the distance between lanes, and the lane tooltip and right-click menu use the same area.
+- Hovering a branch's lane, its label or one of its revision nodes brightens the whole branch: its lines, its label and all its revision nodes. The node under the pointer keeps its white outline, and nothing brightens while a mouse button is held. Branches of another user's personal work do not brighten and their lanes have no pointer cursor or menu. The hover area around the lane line is 14px wide on screen at any zoom, capped at the distance between lanes, and the lane tooltip and right-click menu use the same area.
 - `IBranchLabelNode` has an optional `branchCreated`, the branch's creation time in epoch milliseconds.
 - The graph handles the editor's `selectedRevision` platform event, sent in reply to `init`, and restores the selected revision or branch after a reload. `PlatformEventTag.SELECTED_REVISION` is added for it.
 

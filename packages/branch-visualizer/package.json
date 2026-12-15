@@ -1,6 +1,6 @@
 {
   "name": "@lore-vcs/branch-visualizer",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "Visualization library for Lore revisions graph",
   "type": "module",
   "license": "MIT",

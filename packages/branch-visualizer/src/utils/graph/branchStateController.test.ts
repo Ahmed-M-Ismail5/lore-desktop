@@ -12,12 +12,13 @@ const attrs = (el: Element) =>
     .sort();
 
 describe("createBranchStateController", () => {
-  it("exposes exactly clearPulse, markUserGesture, pulse, register, setSelected, unregister and userGestures", () => {
+  it("exposes exactly clearPulse, markUserGesture, pulse, register, setHovered, setSelected, unregister and userGestures", () => {
     expect(Object.keys(createBranchStateController()).sort()).toEqual([
       "clearPulse",
       "markUserGesture",
       "pulse",
       "register",
+      "setHovered",
       "setSelected",
       "unregister",
       "userGestures",
@@ -76,6 +77,38 @@ describe("createBranchStateController", () => {
       expect((el as SVGGElement).style.transform).toBe("");
       expect(el.getAttribute("transform")).toBeNull();
     }
+  });
+
+  it("setHovered marks every layer of the branch with data-hovered, moves the mark to the next branch, clears it on null, applies it to a group registered while hovered and writes nothing when unchanged", () => {
+    const controller = createBranchStateController();
+    const aEdges = group();
+    const aNodes = group();
+    const bEdges = group();
+    controller.register("a", "edges", aEdges);
+    controller.register("a", "nodes", aNodes);
+    controller.register("b", "edges", bEdges);
+
+    controller.setHovered("a");
+    expect(attrs(aEdges)).toEqual(["data-hovered"]);
+    expect(attrs(aNodes)).toEqual(["data-hovered"]);
+    expect(attrs(bEdges)).toEqual([]);
+
+    const setAttribute = vi.spyOn(aEdges, "setAttribute");
+    controller.setHovered("a");
+    expect(setAttribute).not.toHaveBeenCalled();
+
+    const lateA = group();
+    controller.register("a", "overlays", lateA);
+    expect(attrs(lateA)).toEqual(["data-hovered"]);
+
+    controller.setHovered("b");
+    expect(attrs(aEdges)).toEqual([]);
+    expect(attrs(aNodes)).toEqual([]);
+    expect(attrs(lateA)).toEqual([]);
+    expect(attrs(bEdges)).toEqual(["data-hovered"]);
+
+    controller.setHovered(null);
+    expect(attrs(bEdges)).toEqual([]);
   });
 
   describe("pulse", () => {

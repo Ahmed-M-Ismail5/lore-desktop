@@ -29,6 +29,7 @@ const stubController = () => {
     register: vi.fn(),
     unregister: vi.fn(),
     setSelected,
+    setHovered: vi.fn(),
     pulse: vi.fn(),
     clearPulse: vi.fn(),
     markUserGesture: vi.fn(),

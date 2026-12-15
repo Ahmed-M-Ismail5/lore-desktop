@@ -56,7 +56,7 @@ const EFFECT_VERIFICATION_RULES: IStyleRule[] = [
 const BARE_G = /(^|[\s>+~,])g($|[\s>+~,.:#[])/;
 
 describe("graphStyles", () => {
-  it("every helper variable has exactly one base declaration, except --label-text which also drives the synced check stroke; no node colour rule; every selector is scoped under graphRootClass and none contains svg, :root, * or a bare g; transition only the filter of .label[data-interactive] and .edge; animation only on data-pulse and its reduced-motion override; no rule sets transform", () => {
+  it("every helper variable has exactly one base declaration, except --label-text which also drives the synced check stroke; no node colour rule; every selector is scoped under graphRootClass and none contains svg, :root, * or a bare g; transition only the filter of .label and .edge; animation only on data-pulse and its reduced-motion override; no rule sets transform", () => {
     expect(graphRootClass).toMatch(/^[a-z][\w-]*$/i);
     expect(GRAPH_STYLE_RULES.length).toBeGreaterThan(0);
 
@@ -97,7 +97,7 @@ describe("graphStyles", () => {
       GRAPH_STYLE_RULES.find((rule) => rule.selector === ".label .label-check")
         ?.declarations
     ).toEqual({ stroke: "var(--label-text)" });
-    expect(GRAPH_STYLE_RULES).toHaveLength(16);
+    expect(GRAPH_STYLE_RULES).toHaveLength(18);
 
     for (const rule of GRAPH_STYLE_RULES) {
       expect(rule.selector, rule.selector).not.toMatch(/circle|\.pos/);
@@ -106,8 +106,7 @@ describe("graphStyles", () => {
       for (const [property, value] of Object.entries(rule.declarations)) {
         expect(property, rule.selector).not.toMatch(/transform/);
         if (
-          (rule.selector === ".label[data-interactive]" ||
-            rule.selector === ".edge") &&
+          (rule.selector === ".label" || rule.selector === ".edge") &&
           property === "transition"
         ) {
           expect(value).toBe("filter 120ms ease");
@@ -200,15 +199,27 @@ describe("graphStyles", () => {
     );
   });
 
-  it("every edge of a branch brightens to 1.35 while the pointer is over any element of its group, except edges of another user's personal branch, scoped under graphRootClass", () => {
-    const hoverRule = GRAPH_STYLE_RULES.find(
-      (rule) =>
-        rule.selector === "[data-branch-id]:hover .edge:not([data-inert])"
-    );
-    expect(hoverRule?.declarations).toEqual({ filter: "brightness(1.35)" });
+  it("a hovered branch brightens as a whole: its edges and revision nodes to 1.35 and its label to 1.16, keyed on data-hovered and scoped under graphRootClass; no rule brightens on a group's own :hover", () => {
+    const declarationsOf = (selector: string) =>
+      GRAPH_STYLE_RULES.find((rule) => rule.selector === selector)
+        ?.declarations;
+    expect(declarationsOf("[data-hovered] .edge")).toEqual({
+      filter: "brightness(1.35)",
+    });
+    expect(declarationsOf("[data-hovered] .node")).toEqual({
+      filter: "brightness(1.35)",
+    });
+    expect(declarationsOf("[data-hovered] .label")).toEqual({
+      filter: "brightness(1.16)",
+    });
+    expect(
+      GRAPH_STYLE_RULES.some((rule) =>
+        rule.selector.includes("[data-branch-id]:hover")
+      )
+    ).toBe(false);
     const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
     expect(css).toContain(
-      `.${graphRootClass} [data-branch-id]:hover .edge:not([data-inert]) { filter: brightness(1.35); }`
+      `.${graphRootClass} [data-hovered] .edge { filter: brightness(1.35); }`
     );
   });
 
@@ -259,30 +270,29 @@ describe("graphStyles", () => {
     ).toBe(true);
   });
 
-  it("only an interactive label gets the pointer and brightens on hover, a data-pulse element runs a 1.4 s animation, all scoped under graphRootClass", () => {
-    const hoverRule = GRAPH_STYLE_RULES.find(
-      (rule) => rule.selector === ".label[data-interactive]:hover"
-    );
+  it("only an interactive label gets the pointer, every label fades its filter and none brightens on its own :hover, a data-pulse element runs a 1.4 s animation, all scoped under graphRootClass", () => {
     const cursorRule = GRAPH_STYLE_RULES.find(
       (rule) => rule.selector === ".label[data-interactive]"
     );
-    expect(cursorRule?.declarations).toEqual({
-      cursor: "pointer",
+    expect(cursorRule?.declarations).toEqual({ cursor: "pointer" });
+    const labelRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === ".label"
+    );
+    expect(labelRule?.declarations).toEqual({
       transition: "filter 120ms ease",
     });
     expect(
-      GRAPH_STYLE_RULES.some((rule) => rule.selector === ".label:hover")
+      GRAPH_STYLE_RULES.some(
+        (rule) =>
+          rule.selector.startsWith(".label") && rule.selector.includes(":hover")
+      )
     ).toBe(false);
     const pulseRule = GRAPH_STYLE_RULES.find(
       (rule) => rule.selector === "[data-pulse]"
     );
-    expect(hoverRule?.declarations).toEqual({ filter: "brightness(1.16)" });
     expect(Object.keys(pulseRule?.declarations ?? {})).toEqual(["animation"]);
     expect(pulseRule?.declarations.animation).toContain("1400ms");
     const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
-    expect(css).toContain(
-      `.${graphRootClass} .label[data-interactive]:hover { filter: brightness(1.16); }`
-    );
     expect(css).toContain(`.${graphRootClass} [data-pulse] { animation:`);
     expect(css).toContain(
       `@media (prefers-reduced-motion: reduce) { .${graphRootClass} [data-pulse] { animation: none; } }`

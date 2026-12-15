@@ -1459,6 +1459,26 @@ export const RevisionsGraphConnected = ({
     [viewport.scale]
   );
 
+  const clearBranchHover = useCallback(() => {
+    branchStateController?.setHovered(null);
+  }, [branchStateController]);
+
+  const handleBranchPointerOver = useCallback(
+    (event: React.PointerEvent) => {
+      const target = event.target as Element;
+      const group =
+        event.buttons || target.closest(".archive-icon")
+          ? null
+          : target.closest("[data-branch-id]");
+      branchStateController?.setHovered(
+        group && !group.hasAttribute("data-inert")
+          ? group.getAttribute("data-branch-id")
+          : null
+      );
+    },
+    [branchStateController]
+  );
+
   const renderEdge = (edgeId: string, ownerLaneY: number) => {
     const edge = edgesById[edgeId];
     if (!edge) return null;
@@ -1574,7 +1594,13 @@ export const RevisionsGraphConnected = ({
   };
 
   return (
-    <g className={graphRootClass} style={rootStyle}>
+    <g
+      className={graphRootClass}
+      style={rootStyle}
+      onPointerOver={handleBranchPointerOver}
+      onPointerLeave={clearBranchHover}
+      onPointerDownCapture={clearBranchHover}
+    >
       <g>
         {groups.edges.map((group) => (
           <BranchGroup
@@ -1584,6 +1610,7 @@ export const RevisionsGraphConnected = ({
             laneY={group.laneY}
             tracked={group.tracked}
             current={group.current}
+            inert={group.branchId in otherUsersPersonalBranchIds}
           >
             {group.edgeIds.map((edgeId) => renderEdge(edgeId, group.laneY))}
           </BranchGroup>
@@ -1598,6 +1625,7 @@ export const RevisionsGraphConnected = ({
             laneY={group.laneY}
             tracked={group.tracked}
             current={group.current}
+            inert={group.branchId in otherUsersPersonalBranchIds}
           >
             {group.nodeIds.map((nodeId) => renderNode(nodeId, group.laneY))}
             {group.labelKeys.map((key) => renderLabel(key, group.laneY))}
@@ -1613,6 +1641,7 @@ export const RevisionsGraphConnected = ({
             laneY={group.laneY}
             tracked={group.tracked}
             current={group.current}
+            inert={group.branchId in otherUsersPersonalBranchIds}
           >
             {group.iconIndices.map((index) => renderIcon(index, group.laneY))}
           </BranchGroup>

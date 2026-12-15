@@ -234,7 +234,7 @@ export const RevisionNode = ({
   const singleIconBox = iconBoxAt(0, (EVENT_ICON_SIZE * radius) / NODE_RADIUS);
   return (
     <g
-      className="pos"
+      className="node pos"
       data-selected-node={selected ? "" : undefined}
       style={{ transform: posTransform(node.x, node.y, laneY) }}
     >

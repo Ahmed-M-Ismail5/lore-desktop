@@ -53,7 +53,22 @@ export type FsNode = {
   // metadata folder: it's a separate repository, not part of this one's tree.
   // Always paired with an omitted `children` - never recursed into.
   isNestedRepository?: boolean;
+  // Set by readDirTree for an entry it ranked after files (type unknown before
+  // paging, or neither file nor directory), so later pages only append.
+  sortsAfterFiles?: boolean;
 };
+
+// Shared by readDirTree's page order and the tree's display order: any
+// difference reshuffles loaded rows when a later page arrives. Fixed locale
+// so main and renderer agree regardless of process default.
+const entryNameCollator = new Intl.Collator("en", {
+  sensitivity: "base",
+  numeric: true,
+});
+
+export function compareEntryNames(a: string, b: string): number {
+  return entryNameCollator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+}
 
 export type FsListingOptions = { offset?: number; limit?: number };
 

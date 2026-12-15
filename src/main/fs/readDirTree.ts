@@ -5,7 +5,11 @@ import { type Dirent, type Stats } from "fs";
 import { lstat, readdir, stat } from "fs/promises";
 import path from "path";
 
-import { clampListingPage, REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
+import {
+  clampListingPage,
+  compareEntryNames,
+  REPOSITORY_METADATA_FOLDER_NAMES,
+} from "@shared/fs";
 
 import {
   hasMetadataSegment,
@@ -167,6 +171,7 @@ export async function readDirTree(
 
 const RANK_PROBE_LIMIT = 512;
 const RANK_PROBE_CONCURRENCY = 32;
+const RANK_AFTER_FILES = 2;
 
 // Orders entries before slicing so pages stay consistent. Plain files and
 // folders rank from Dirent without any filesystem call; symlinks and untyped
@@ -253,21 +258,21 @@ async function rankEntryByStat(
         lstat: lst,
         rank: target.isDirectory()
           ? (await linkEscapesRepo(full, repositoryPath, realRoot))
-            ? 2
+            ? RANK_AFTER_FILES
             : 0
           : target.isFile()
             ? 1
-            : 2,
+            : RANK_AFTER_FILES,
       };
     }
     return {
       entry,
       name,
       lstat: lst,
-      rank: stats.isDirectory() ? 0 : stats.isFile() ? 1 : 2,
+      rank: stats.isDirectory() ? 0 : stats.isFile() ? 1 : RANK_AFTER_FILES,
     };
   } catch {
-    return { entry, name, lstat: lst, rank: 2 };
+    return { entry, name, lstat: lst, rank: RANK_AFTER_FILES };
   }
 }
 
@@ -341,15 +346,15 @@ export async function readDirPage(
     // Above the probe cap, skip pre-slice stats so a large symlink-heavy or
     // names-only fallback directory stays bounded to the requested page.
     for (const entry of needProbe) {
-      ranked.push({ entry, name: nameOf(entry), rank: 2 });
+      ranked.push({ entry, name: nameOf(entry), rank: RANK_AFTER_FILES });
     }
   }
-  ranked.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+  ranked.sort((a, b) => a.rank - b.rank || compareEntryNames(a.name, b.name));
 
   const { offset, limit } = clampListingPage(pageOptions);
   const results: FsNode[] = [];
 
-  for (const { entry, lstat: ranking } of ranked.slice(
+  for (const { entry, lstat: ranking, rank } of ranked.slice(
     offset,
     offset + limit
   )) {
@@ -371,6 +376,7 @@ export async function readDirPage(
         relativePath: relative,
         type: "other",
         error: (err as Error).message ?? String(err),
+        ...(rank === RANK_AFTER_FILES && { sortsAfterFiles: true }),
       });
       continue;
     }
@@ -384,6 +390,10 @@ export async function readDirPage(
 
     if (insideSymlink) {
       node.isInsideSymlink = true;
+    }
+
+    if (rank === RANK_AFTER_FILES) {
+      node.sortsAfterFiles = true;
     }
 
     // Re-check before recursing so a directory swapped for a symlink between

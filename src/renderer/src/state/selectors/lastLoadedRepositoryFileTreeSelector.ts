@@ -5,6 +5,7 @@ import { LoreFileAction, LoreNodeType } from "@lore-vcs/sdk/types/enums";
 import { createSelector } from "@reduxjs/toolkit";
 import { createIsPathExcluded } from "@renderer/utils/createIsPathExcluded";
 import {
+  compareEntryNames,
   isExpandableNode,
   loreNodeTypeToFsNodeTypeMap,
   type FsNode,
@@ -28,15 +29,6 @@ export const THEIRS_SUFFIX = "~theirs";
 export const BASE_SUFFIX = "~base";
 export const MINE_SUFFIX = "~mine";
 
-// Shared collator: `localeCompare(b, undefined, opts)` re-resolves the options
-// object on every comparison, which dominates sorting a large tree.
-const collator = new Intl.Collator(undefined, {
-  sensitivity: "base",
-  numeric: true,
-});
-
-const byName = (a: string, b: string) => collator.compare(a, b);
-
 const sortAndDedupeNodes = (nodes: FsNode[]): FsNode[] => {
   // Null-prototype map: file/folder names from a repo may collide with
   // Object.prototype keys (e.g. "__proto__", "toString", "constructor").
@@ -47,11 +39,10 @@ const sortAndDedupeNodes = (nodes: FsNode[]): FsNode[] => {
   // non-expandable because it's a boundary, not because it reads like a
   // file. Matches readDirTree's own sort.
   const isDirLike = (n: FsNode) => isExpandableNode(n) || n.isNestedRepository;
-  const dirs = deduped.filter(isDirLike).sort((a, b) => byName(a.name, b.name));
-  const files = deduped
-    .filter((n) => !isDirLike(n))
-    .sort((a, b) => byName(a.name, b.name));
-  return [...dirs, ...files];
+  const group = (n: FsNode) => (n.sortsAfterFiles ? 2 : isDirLike(n) ? 0 : 1);
+  return deduped.sort(
+    (a, b) => group(a) - group(b) || compareEntryNames(a.name, b.name)
+  );
 };
 
 // Recursively merges tracked children into their disk-sourced siblings at

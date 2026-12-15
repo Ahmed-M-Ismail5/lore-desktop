@@ -471,6 +471,7 @@ describe("readDirTree entry types", () => {
         relativePath: "a.txt",
         type: "other",
         error: "EIO: i/o error",
+        sortsAfterFiles: true,
       },
     ]);
   });
@@ -576,10 +577,26 @@ describe("readDirTree entry types", () => {
         ...at("broken-link"),
         type: "other",
         error: "EACCES: permission denied",
+        sortsAfterFiles: true,
       },
-      { ...at("dangling-link"), type: "symlink", symlinkTargetType: "other" },
-      { ...at("escape-link"), type: "symlink", symlinkTargetType: "other" },
-      { ...at("meta-link"), type: "symlink", symlinkTargetType: "other" },
+      {
+        ...at("dangling-link"),
+        type: "symlink",
+        symlinkTargetType: "other",
+        sortsAfterFiles: true,
+      },
+      {
+        ...at("escape-link"),
+        type: "symlink",
+        symlinkTargetType: "other",
+        sortsAfterFiles: true,
+      },
+      {
+        ...at("meta-link"),
+        type: "symlink",
+        symlinkTargetType: "other",
+        sortsAfterFiles: true,
+      },
     ];
     expect(nodes).toStrictEqual(expected);
   });
@@ -805,6 +822,43 @@ describe("readDirPage pagination", () => {
       expect(vi.mocked(lstat).mock.calls.length).toBeLessThanOrEqual(10);
     } finally {
       rmSync(many, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps page order equal to display order above the symlink probe cap", async () => {
+    const mixed = realpathSync(mkdtempSync(join(tmpdir(), "rdt-mixed-")));
+    try {
+      mkdirSync(join(mixed, "folder"));
+      writeFileSync(join(mixed, "file10.txt"), "x");
+      writeFileSync(join(mixed, "file2.txt"), "x");
+      symlinkSync(join(mixed, "folder"), join(mixed, "a-dir-link"), "dir");
+      for (let i = 0; i < 520; i++) {
+        symlinkSync(
+          join(mixed, "file2.txt"),
+          join(mixed, `link-${String(i).padStart(4, "0")}`)
+        );
+      }
+
+      const entries: FsNode[] = [];
+      for (let offset = 0; offset < 524; offset += 200) {
+        const page = await readDirPage(mixed, 0, mixed, false, undefined, {
+          offset,
+          limit: 200,
+        });
+        entries.push(...page.entries);
+      }
+
+      expect(entries.slice(0, 4).map((n) => n.name)).toEqual([
+        "folder",
+        "file2.txt",
+        "file10.txt",
+        "a-dir-link",
+      ]);
+      expect(entries[3].symlinkTargetType).toBe("directory");
+      expect(entries.slice(3).every((n) => n.sortsAfterFiles)).toBe(true);
+      expect(entries.slice(0, 3).some((n) => n.sortsAfterFiles)).toBe(false);
+    } finally {
+      rmSync(mixed, { recursive: true, force: true });
     }
   });
 });

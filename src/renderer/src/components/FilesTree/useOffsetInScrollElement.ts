@@ -10,7 +10,8 @@ import type { RefObject } from "react";
 // changes height, e.g. the commit sidebar's "Stage all" label wrapping.
 export const useOffsetInScrollElement = (
   targetRef: RefObject<HTMLElement | null>,
-  scrollElement: HTMLElement | null | undefined
+  scrollElement: HTMLElement | null | undefined,
+  reobserveKey?: unknown
 ): number => {
   const [offset, setOffset] = useState(0);
 
@@ -52,7 +53,7 @@ export const useOffsetInScrollElement = (
       }
     }
     return () => observer.disconnect();
-  }, [targetRef, scrollElement, measure]);
+  }, [targetRef, scrollElement, measure, reobserveKey]);
 
   return offset;
 };

@@ -9,6 +9,7 @@ import {
   Text,
   themeVars,
 } from "@epicgames/eds-react";
+import { useOffsetInScrollElement } from "@renderer/components/FilesTree/useOffsetInScrollElement";
 import { spacing } from "@renderer/theme/spacing";
 import { labelForAssetKey } from "@renderer/utils/assetMetadataLabels";
 import { formatFileSize } from "@renderer/utils/formatFileSize";
@@ -19,6 +20,7 @@ import {
 } from "@shared/fs";
 import { memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Virtualizer } from "virtua";
 
 import type { FilesTreeFile } from "@renderer/state/selectors/lastLoadedRepositoryFileTreeSelectedFileSelector";
 import type { CssProps } from "@renderer/theme/styles";
@@ -127,6 +129,35 @@ const spinnerStyle: CssProps = {
   height: "20px",
 };
 
+const renderMetadataRow = (
+  tag: { key: string; value: string },
+  index: number
+) => {
+  const isLong = tag.value.length > LONG_VALUE_CHARS;
+  return (
+    <div
+      key={tag.key}
+      css={rowStyle}
+      style={{
+        ...(index % 2 === 0 && rowEvenStyle),
+        ...(isLong && rowLongStyle),
+      }}
+    >
+      <Text variant="uiSM" css={rowKeyStyle}>
+        {labelForAssetKey(tag.key)}
+      </Text>
+      <Text
+        variant="uiSM"
+        css={rowValueStyle}
+        style={isLong ? rowValueLongStyle : undefined}
+        title={tag.value}
+      >
+        {tag.value}
+      </Text>
+    </div>
+  );
+};
+
 // Gates a file over the preview-size limit (readFileForRenderer.ts) behind an
 // explicit load, per the VFS interactive design (§3): size + "Load preview"
 // instead of fetching immediately, a spinner only once the load has run a
@@ -206,7 +237,15 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
     if (phase === "error") retryButtonRef.current?.focus();
   }, [phase]);
 
+  // Virtualizer reads scrollRef once on mount, so the list mounts only after
+  // the scroll container exists.
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(
+    null
+  );
+  const scrollRef = useRef<HTMLElement | null>(null);
+  scrollRef.current = scrollElement;
   const [thumbnailSrc, setThumbnailSrc] = useState<string | null>(null);
+  const [thumbnailRevision, setThumbnailRevision] = useState(0);
   const prevBlobUrl = useRef<string | null>(null);
   useEffect(() => {
     if (prevBlobUrl.current) {
@@ -227,6 +266,13 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
       prevBlobUrl.current = null;
     };
   }, [thumbnail]);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const startMargin = useOffsetInScrollElement(
+    listRef,
+    scrollElement,
+    `${thumbnailSrc ?? ""}:${thumbnailRevision}`
+  );
 
   if (isTooLargeToPreview && previewLoad) {
     if (previewLoad.phase === "error") {
@@ -338,10 +384,15 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
   }
 
   return (
-    <div css={containerStyle}>
+    <div css={containerStyle} ref={setScrollElement}>
       {thumbnailSrc ? (
         <div css={thumbnailSectionStyle}>
-          <img css={thumbnailImgStyle} src={thumbnailSrc} alt={filePath} />
+          <img
+            css={thumbnailImgStyle}
+            src={thumbnailSrc}
+            alt={filePath}
+            onLoad={() => setThumbnailRevision((count) => count + 1)}
+          />
         </div>
       ) : (
         <div css={thumbnailPlaceholderStyle}>
@@ -355,31 +406,17 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
           <Text variant="uiXS" css={captionStyle}>
             {t("filesTree.files.uasset-metadata-caption")}
           </Text>
-          {metadata.map((tag, index) => {
-            const isLong = tag.value.length > LONG_VALUE_CHARS;
-            return (
-              <div
-                key={tag.key}
-                css={rowStyle}
-                style={{
-                  ...(index % 2 === 0 && rowEvenStyle),
-                  ...(isLong && rowLongStyle),
-                }}
+          <div ref={listRef}>
+            {scrollElement && (
+              <Virtualizer
+                data={metadata}
+                scrollRef={scrollRef}
+                startMargin={startMargin}
               >
-                <Text variant="uiSM" css={rowKeyStyle}>
-                  {labelForAssetKey(tag.key)}
-                </Text>
-                <Text
-                  variant="uiSM"
-                  css={rowValueStyle}
-                  style={isLong ? rowValueLongStyle : undefined}
-                  title={tag.value}
-                >
-                  {tag.value}
-                </Text>
-              </div>
-            );
-          })}
+                {renderMetadataRow}
+              </Virtualizer>
+            )}
+          </div>
         </>
       )}
     </div>

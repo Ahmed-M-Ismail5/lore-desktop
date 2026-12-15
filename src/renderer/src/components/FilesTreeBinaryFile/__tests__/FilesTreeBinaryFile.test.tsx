@@ -6,10 +6,34 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { FilesTreeBinaryFile } from "../FilesTreeBinaryFile";
-
 import type { IFilesTreeBinaryFilePreviewLoad } from "../FilesTreeBinaryFile";
 import type { FilesTreeFile } from "@renderer/state/selectors/lastLoadedRepositoryFileTreeSelectedFileSelector";
+
+const virtualizer = vi.hoisted(() => ({
+  props: [] as { startMargin?: number; hasScrollRef: boolean }[],
+}));
+// jsdom has no layout, so the real Virtualizer would size every row at 0.
+vi.mock("virtua", () => ({
+  Virtualizer: <T,>({
+    data,
+    children,
+    scrollRef,
+    startMargin,
+  }: {
+    data: readonly T[];
+    children: (item: T, index: number) => React.ReactElement;
+    scrollRef?: { current: HTMLElement | null };
+    startMargin?: number;
+  }) => {
+    virtualizer.props.push({
+      startMargin,
+      hasScrollRef: !!scrollRef?.current,
+    });
+    return <>{data.map(children)}</>;
+  },
+}));
+
+const { FilesTreeBinaryFile } = await import("../FilesTreeBinaryFile");
 
 const baseFile: FilesTreeFile = {
   path: "/Content/Mesh.uasset",
@@ -38,6 +62,12 @@ const renderFile = (
   );
 
 beforeEach(() => {
+  virtualizer.props = [];
+  globalThis.ResizeObserver ??= class {
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+  } as unknown as typeof ResizeObserver;
   URL.createObjectURL = vi.fn(() => "blob:thumbnail");
   URL.revokeObjectURL = vi.fn();
 });
@@ -59,6 +89,90 @@ describe("FilesTreeBinaryFile", () => {
     expect(screen.getByText("StaticMesh")).toBeTruthy();
     expect(screen.getByRole("img").getAttribute("src")).toBe("blob:thumbnail");
     expect(screen.queryByTestId("preview-unsupported-icon")).toBeNull();
+  });
+
+  it("renders metadata rows through the virtualizer with alternating and long styling", () => {
+    const longValue = "x".repeat(60);
+    renderFile("/Content/Mesh.uasset", {
+      ...baseFile,
+      uassetPreview: {
+        metadata: [
+          { key: "AssetClass", value: "StaticMesh" },
+          { key: "Other", value: "short" },
+          { key: "Long", value: longValue },
+        ],
+        thumbnail: null,
+      },
+    });
+
+    expect(virtualizer.props.length).toBeGreaterThan(0);
+    expect(virtualizer.props.at(-1)?.hasScrollRef).toBe(true);
+    const first = screen.getByTitle("StaticMesh").parentElement as HTMLElement;
+    const second = screen.getByTitle("short").parentElement as HTMLElement;
+    const long = screen.getByTitle(longValue).parentElement as HTMLElement;
+    expect(first.style.background).not.toBe("");
+    expect(second.style.background).toBe("");
+    expect(long.style.alignItems).toBe("flex-start");
+    expect(first.style.alignItems).toBe("");
+  });
+
+  it("does not mount the virtualizer without metadata", () => {
+    renderFile("/Content/Mesh.uasset", {
+      ...baseFile,
+      uassetPreview: {
+        metadata: [],
+        thumbnail: { mime: "image/png", data: new ArrayBuffer(8) },
+      },
+    });
+
+    expect(screen.getByRole("img")).toBeTruthy();
+    expect(virtualizer.props.length).toBe(0);
+  });
+
+  it("refreshes startMargin when the thumbnail finishes loading and changes height", () => {
+    let listTop = 64;
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const observed: Element[] = [];
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe = vi.fn((el: Element) => {
+        observed.push(el);
+      });
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+    Element.prototype.getBoundingClientRect = function () {
+      if ((this as HTMLElement).firstElementChild?.getAttribute("title")) {
+        return { top: listTop } as DOMRect;
+      }
+      if ((this as HTMLElement).querySelector('[title="StaticMesh"]')) {
+        return {
+          top: (this as HTMLElement).querySelector("img") ? 0 : listTop,
+        } as DOMRect;
+      }
+      return { top: 0 } as DOMRect;
+    };
+
+    try {
+      renderFile("/Content/Mesh.uasset", {
+        ...baseFile,
+        uassetPreview: {
+          metadata: [{ key: "AssetClass", value: "StaticMesh" }],
+          thumbnail: { mime: "image/png", data: new ArrayBuffer(8) },
+        },
+      });
+
+      const img = screen.getByRole("img");
+      expect(observed).toContain(img.parentElement);
+      expect(virtualizer.props.at(-1)?.startMargin).toBe(64);
+
+      listTop = 340;
+      fireEvent.load(img);
+      expect(virtualizer.props.at(-1)?.startMargin).toBe(340);
+    } finally {
+      Element.prototype.getBoundingClientRect = originalRect;
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
   });
 
   it("falls back to the size-only view when no preview was parsed", () => {

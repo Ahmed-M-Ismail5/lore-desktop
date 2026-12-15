@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { escalateSupersededCancels } from "./awaitLoreInvoke";
+import { branchListQueueKey } from "./branchListScope";
 import { cancelRepositoryScans } from "./cancelRepositoryScans";
 import { cancelReads, isSameRepositoryPath } from "./loreReadCancellation";
 
@@ -19,6 +20,16 @@ export function cancelReadsForBranchSwitch(
   const isThisRepository = (read: { repositoryPath: string }) =>
     isSameRepositoryPath(read.repositoryPath, repositoryPath);
   cancelReads("revisionHistory", isThisRepository);
+  // Opening the branch switcher can start a remote listing that streams for
+  // minutes on a large repository; branchListMiddleware relists it once the
+  // switch settles.
+  const remoteListPrefix = branchListQueueKey("remote", "");
+  cancelReads(
+    "branchList",
+    (read) =>
+      isThisRepository(read) &&
+      (read.queueKey ?? "").startsWith(remoteListPrefix)
+  );
   cancelReads("repositoryStatus", isThisRepository, "branchSwitch");
   escalateSupersededCancels(repositoryPath);
   cancelRepositoryScans(repositories, isThisRepository);

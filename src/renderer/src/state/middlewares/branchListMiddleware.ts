@@ -32,6 +32,7 @@ import { loreBranchList } from "../actions/loreBranchList";
 import { loreBranchListArchived } from "../actions/loreBranchListArchived";
 import { loreBranchMerge } from "../actions/loreBranchMerge";
 import { loreBranchPush } from "../actions/loreBranchPush";
+import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
@@ -136,6 +137,10 @@ export const branchListMiddleware: Middleware = (
   // cold start that read every repo as already-open, so the equally-persisted
   // branch list was never reconciled.
   const refreshedRepositoryKeys: Record<string, true> = Object.create(null);
+  // A switch cancels the repository's running remote listing; once the switch
+  // settles that listing is relisted, since nothing else would until a sync.
+  const switchingPaths: Record<string, true> = Object.create(null);
+  const remoteCancelledBySwitch: Record<string, true> = Object.create(null);
 
   return (next) => async (unknownAction) => {
     const action = unknownAction as UnknownAction;
@@ -241,6 +246,38 @@ export const branchListMiddleware: Middleware = (
           force: true,
         })
       );
+    }
+
+    if (loreBranchSwitch.pending.match(action)) {
+      switchingPaths[action.meta.arg.repositoryPath] = true;
+    }
+    if (
+      loreBranchList.rejected.match(action) &&
+      action.error?.name === "AbortError" &&
+      action.meta.arg.location === "remote" &&
+      switchingPaths[action.meta.arg.path]
+    ) {
+      remoteCancelledBySwitch[action.meta.arg.path] = true;
+    }
+    if (
+      loreBranchSwitch.fulfilled.match(action) ||
+      loreBranchSwitch.rejected.match(action)
+    ) {
+      const { repositoryPath, repositoryId } = action.meta.arg;
+      const wasCancelled = remoteCancelledBySwitch[repositoryPath];
+      delete switchingPaths[repositoryPath];
+      delete remoteCancelledBySwitch[repositoryPath];
+      const target = wasCancelled
+        ? repositoryById(storeApi.getState(), repositoryId)
+        : null;
+      if (target) {
+        dispatchBranchListRefresh(
+          storeApi.dispatch,
+          target,
+          { local: "none", remote: "force" },
+          { background: true }
+        );
+      }
     }
 
     // An aborted refresh (repo switch/close) gives the repo's turn back, or it

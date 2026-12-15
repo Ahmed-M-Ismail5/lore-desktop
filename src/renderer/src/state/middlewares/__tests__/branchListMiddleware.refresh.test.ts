@@ -12,6 +12,7 @@ import { loreBranchInfoRefresh } from "../../actions/loreBranchInfoRefresh";
 import { loreBranchList } from "../../actions/loreBranchList";
 import { loreBranchMerge } from "../../actions/loreBranchMerge";
 import { loreBranchPush } from "../../actions/loreBranchPush";
+import { loreBranchSwitch } from "../../actions/loreBranchSwitch";
 import { loreRevisionCommit } from "../../actions/loreRevisionCommit";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import { getRepositoryEntryKey } from "../../slices/repositoriesSlice";
@@ -175,6 +176,45 @@ describe("branchListMiddleware single-branch refresh", () => {
     expect(loreBranchList).toHaveBeenCalledWith(
       expect.objectContaining({ location: "local", force: true })
     );
+  });
+
+  it("relists remote once a switch that cancelled it settles", () => {
+    const { storeApi } = setup(true);
+    const run = branchListMiddleware(storeApi)(vi.fn());
+    const arg = {
+      repositoryId: "repo-1",
+      repositoryPath: "/repo",
+      branch: "other",
+    };
+
+    run(loreBranchSwitch.pending("req-s", arg));
+    run({
+      type: loreBranchList.rejected.type,
+      error: { name: "AbortError" },
+      meta: { arg: { path: "/repo", location: "remote" } },
+    });
+    expect(loreBranchList).not.toHaveBeenCalled();
+    run(loreBranchSwitch.fulfilled(undefined, "req-s", arg));
+
+    expect(loreBranchList).toHaveBeenCalledTimes(1);
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote", force: true })
+    );
+  });
+
+  it("does not relist remote after a switch that cancelled nothing", () => {
+    const { storeApi } = setup(true);
+    const run = branchListMiddleware(storeApi)(vi.fn());
+    const arg = {
+      repositoryId: "repo-1",
+      repositoryPath: "/repo",
+      branch: "other",
+    };
+
+    run(loreBranchSwitch.pending("req-s", arg));
+    run(loreBranchSwitch.fulfilled(undefined, "req-s", arg));
+
+    expect(loreBranchList).not.toHaveBeenCalled();
   });
 
   it("relists only local after a push", () => {

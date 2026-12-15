@@ -3,6 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { branchListQueueKey } from "./branchListScope";
 import { cancelReadsForBranchSwitch } from "./cancelReadsForBranchSwitch";
 import { cancelReads, registerCancellableRead } from "./loreReadCancellation";
 
@@ -10,10 +11,11 @@ const REPO = "/repo";
 
 const register = (
   domain: "repositoryStatus" | "revisionHistory" | "branchList",
-  repositoryPath = REPO
+  repositoryPath = REPO,
+  queueKey = "k"
 ) => {
   const abort = vi.fn();
-  registerCancellableRead(domain, { abort, repositoryPath, queueKey: "k" });
+  registerCancellableRead(domain, { abort, repositoryPath, queueKey });
   return abort;
 };
 
@@ -41,10 +43,28 @@ describe("cancelReadsForBranchSwitch", () => {
     expect(otherStatus).not.toHaveBeenCalled();
   });
 
-  it("leaves branch list reads alone", () => {
-    const list = register("branchList");
+  it("cancels this repository's remote branch listing, not its local one or another repository's", () => {
+    const remote = register(
+      "branchList",
+      REPO,
+      branchListQueueKey("remote", "repo-id")
+    );
+    const local = register(
+      "branchList",
+      REPO,
+      branchListQueueKey("local", "repo-id")
+    );
+    const otherRemote = register(
+      "branchList",
+      "/other",
+      branchListQueueKey("remote", "other-id")
+    );
+
     cancelReadsForBranchSwitch({}, REPO);
-    expect(list).not.toHaveBeenCalled();
+
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(local).not.toHaveBeenCalled();
+    expect(otherRemote).not.toHaveBeenCalled();
   });
 
   it("cancels a running scan of this repository, not another's", () => {

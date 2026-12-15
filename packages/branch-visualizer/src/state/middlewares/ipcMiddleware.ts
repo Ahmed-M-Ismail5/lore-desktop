@@ -472,6 +472,16 @@ export const createIPCMiddleware =
       storeApi.dispatch(branchInfoRequested(branchId));
     };
 
+    const sendDatedEntryWalk = (walk: RevisionHistoryPayload) => {
+      if (awaitingCurrentBranchCutoff) {
+        heldWalkQueue.hold(walk, false);
+      } else {
+        storeApi.dispatch(
+          revisionHistoryRequested(boundWalk(walk, cutoffDate))
+        );
+      }
+    };
+
     const dispatchInitialCopyWalk = (
       branchId: string,
       location: LoreBranchLocation,
@@ -492,15 +502,15 @@ export const createIPCMiddleware =
         );
         pendingCurrentBranchFetch = false;
       } else if (configuredRevisionBatchSize !== null) {
-        storeApi.dispatch(
-          revisionHistoryRequested({
-            branchId,
-            onlyLocal: location === LoreBranchLocation.LOCAL,
-            onlyRemote: location === LoreBranchLocation.REMOTE,
-            length: configuredRevisionBatchSize,
-            onlyBranch: true,
-          })
-        );
+        // Dated as well as counted: thousands of copies each walking a full
+        // batch past the window exhausted the renderer heap.
+        sendDatedEntryWalk({
+          branchId,
+          onlyLocal: location === LoreBranchLocation.LOCAL,
+          onlyRemote: location === LoreBranchLocation.REMOTE,
+          length: configuredRevisionBatchSize,
+          onlyBranch: true,
+        });
       } else if (latest && !isEmptyOrZeros(latest)) {
         const tip = { branchId, location, revisionId: latest };
         if (awaitingCurrentBranchCutoff) {
@@ -509,19 +519,12 @@ export const createIPCMiddleware =
           sendTipWalk(tip, false);
         }
       } else {
-        const datedEntryWalk: RevisionHistoryPayload = {
+        sendDatedEntryWalk({
           branchId,
           onlyLocal: location === LoreBranchLocation.LOCAL,
           onlyRemote: location === LoreBranchLocation.REMOTE,
           length: DATED_FETCH_CAP,
-        };
-        if (awaitingCurrentBranchCutoff) {
-          heldWalkQueue.hold(datedEntryWalk, false);
-        } else {
-          storeApi.dispatch(
-            revisionHistoryRequested(boundWalk(datedEntryWalk, cutoffDate))
-          );
-        }
+        });
       }
     };
 
@@ -598,9 +601,8 @@ export const createIPCMiddleware =
         if (cutoffTopUpKeys.has(key)) continue;
         const entryCount = datedFetchEntryCounts[key];
         if (
-          configuredRevisionBatchSize === null &&
           entryCount !== undefined &&
-          entryCount < DATED_FETCH_CAP
+          entryCount < (configuredRevisionBatchSize ?? DATED_FETCH_CAP)
         ) {
           continue;
         }

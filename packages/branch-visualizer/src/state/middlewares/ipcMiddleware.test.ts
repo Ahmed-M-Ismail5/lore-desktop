@@ -671,16 +671,78 @@ describe("ipcMiddleware", () => {
         return middleware;
       };
 
-      it("Should use the configured size for a non-current branch", () => {
-        requestBranchList(100);
+      it("Should hold a non-current branch until the cutoff, then send it with the cutoff date and the configured size", () => {
+        const middleware = requestBranchList(100);
+        dispatchMock.mockImplementation((action: { type: string }) => {
+          if (action.type === "revisions/revisionHistoryRequested") {
+            void middleware(action as never);
+          }
+        });
 
+        triggerEntry("branch-current", true);
         triggerEntry("branch-other", false);
+        vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);
 
-        expect(revisionHistoryPayloads()[0]).toMatchObject({
-          branchId: "branch-other",
+        expect(
+          revisionHistoryPayloads().map((payload) => payload.branchId)
+        ).toEqual(["branch-current"]);
+
+        const { commandId } = ipcProvider.sendCalls.find(
+          (c) => c.commandName === (LoreCommands.REVISION_HISTORY as string)
+        )!;
+        ipcProvider.triggerCallback(
+          createLorePayload(commandId, LoreEventTag.REVISION_HISTORY_ENTRY, {
+            revision: "rev-current",
+            revisionNumber: 1,
+            parent: ["older-rev", ""],
+          })
+        );
+        ipcProvider.triggerCallback(
+          createLorePayload(commandId, LoreEventTag.METADATA, {
+            key: "timestamp",
+            value: { data: "1700000000" },
+          })
+        );
+        ipcProvider.triggerCallback(
+          createLorePayload(commandId, LoreEventTag.COMPLETE, {})
+        );
+
+        const released = revisionHistoryPayloads().filter(
+          (payload) => payload.branchId === "branch-other"
+        );
+        expect(released).toHaveLength(1);
+        expect(released[0]).toMatchObject({
+          date: 1700000000,
           length: 100,
           onlyBranch: true,
         });
+      });
+
+      it("Should release a held branch with the configured size and no date when the current batch is empty", () => {
+        const middleware = requestBranchList(100);
+        dispatchMock.mockImplementation((action: { type: string }) => {
+          if (action.type === "revisions/revisionHistoryRequested") {
+            void middleware(action as never);
+          }
+        });
+
+        triggerEntry("branch-current", true);
+        triggerEntry("branch-other", false);
+        vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);
+
+        const { commandId } = ipcProvider.sendCalls.find(
+          (c) => c.commandName === (LoreCommands.REVISION_HISTORY as string)
+        )!;
+        ipcProvider.triggerCallback(
+          createLorePayload(commandId, LoreEventTag.COMPLETE, {})
+        );
+
+        const released = revisionHistoryPayloads().filter(
+          (payload) => payload.branchId === "branch-other"
+        );
+        expect(released).toHaveLength(1);
+        expect(released[0]).toMatchObject({ length: 100, onlyBranch: true });
+        expect(released[0].date).toBeUndefined();
       });
 
       it("Should use the configured size for the current branch", () => {
@@ -6914,8 +6976,12 @@ describe("ipcMiddleware", () => {
     };
 
     // Drives the current branch to COMPLETE, which is what seeds the cutoff.
-    const setCutoff = (middleware: Middleware) => {
-      void middleware(branchListRequested() as never);
+    const setCutoff = (middleware: Middleware, revisionBatchSize?: number) => {
+      void middleware(
+        (revisionBatchSize === undefined
+          ? branchListRequested()
+          : branchListRequested({ revisionBatchSize })) as never
+      );
       dispatchMock.mockImplementation((action: { type: string }) => {
         if (action.type === "revisions/revisionHistoryRequested") {
           void middleware(action as never);
@@ -7093,14 +7159,15 @@ describe("ipcMiddleware", () => {
     const completeDatedFetchWithEntries = (
       middleware: Middleware,
       branchId: string,
-      count: number
+      count: number,
+      length = DATED_FETCH_CAP
     ) => {
       void middleware(
         revisionHistoryRequested({
           branchId,
           onlyLocal: true,
           date: CUTOFF,
-          length: DATED_FETCH_CAP,
+          length,
         }) as never
       );
       const { commandId } =
@@ -7126,6 +7193,31 @@ describe("ipcMiddleware", () => {
       drainBranchArrivals();
 
       expect(topUpDispatches()).toHaveLength(0);
+    });
+
+    it("Should not top up a lane whose dated fetch returned fewer entries than the configured batch size", () => {
+      const middleware = createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
+      setCutoff(middleware, 100);
+      expect(topUpDispatches()).toHaveLength(0);
+
+      seedLoadedLane("branch-late", CUTOFF + 5000);
+      completeDatedFetchWithEntries(middleware, "branch-late", 99, 100);
+      dispatchMock.mockClear();
+      drainBranchArrivals();
+
+      expect(topUpDispatches()).toHaveLength(0);
+    });
+
+    it("Should top up a lane whose dated fetch returned the full configured batch size", () => {
+      const middleware = createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
+      setCutoff(middleware, 100);
+
+      seedLoadedLane("branch-late", CUTOFF + 5000);
+      completeDatedFetchWithEntries(middleware, "branch-late", 100, 100);
+      dispatchMock.mockClear();
+      drainBranchArrivals();
+
+      expect(topUpDispatches()).toHaveLength(1);
     });
 
     it("Should top up a lane whose dated fetch returned the full cap, since the cap may have stopped it before the cutoff", () => {

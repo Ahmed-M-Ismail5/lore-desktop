@@ -4,6 +4,10 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+
+- With `revisionBatchSize` set, the first walk of each branch other than the current one waits for the current branch's first batch and stops at its oldest revision, as without the prop. Each branch used to load a full batch at startup, which on repositories with thousands of branches ran the graph out of memory.
+
 ## [2.4.0] - 2026-12-14
 
 ### Added

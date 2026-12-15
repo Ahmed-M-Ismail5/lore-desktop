@@ -126,6 +126,7 @@ import {
 import { configureMainLog } from "./utils/logTransport";
 import { normalizeRepositoryPath } from "./utils/normalizeRepositoryPath";
 import { openExternalLinks } from "./utils/openExternalLinks";
+import { reloadOnRendererCrash } from "./utils/reloadOnRendererCrash";
 import { hasRepositoryMarker } from "./utils/repositoryMarker";
 import { checkRepositoryRoot } from "./utils/repositoryRoot";
 import { resolveInsideDirectory } from "./utils/resolveInsideDirectory";
@@ -333,6 +334,7 @@ function createWindow(settings: AppSettings = {}): BrowserWindow {
   });
 
   openExternalLinks(mainWindow.webContents);
+  reloadOnRendererCrash(mainWindow.webContents, "Main window");
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
@@ -368,6 +370,7 @@ function buildConsoleView(): WebContentsView {
   }
 
   openExternalLinks(view.webContents);
+  reloadOnRendererCrash(view.webContents, "Console view");
   view.webContents.on(
     "did-start-navigation",
     (_event, _url, _isInPlace, isMainFrame) => {

@@ -11,12 +11,13 @@ import {
 import os from "os";
 import path from "path";
 
+import { DEFAULT_LISTING_PAGE_SIZE, MAX_LISTING_PAGE_SIZE } from "@shared/fs";
 import { ipcEvent } from "@shared/ipcEvents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { initFsIPC, shutdownFsIPC } from "../fs";
 
-import type { FsNode } from "@shared/fs";
+import type { FsListing } from "@shared/fs";
 
 const { downloadAsset, openPath, showItemInFolder, userData } = vi.hoisted(
   () => ({
@@ -207,8 +208,36 @@ describe("generic file IPC and repository metadata", () => {
 });
 
 describe("repository listing depth", () => {
+  it("bounds a listing called without options or with a huge limit", async () => {
+    const big = path.join(repo, "big");
+    mkdirSync(big);
+    for (let i = 0; i < MAX_LISTING_PAGE_SIZE + 10; i++) {
+      writeFileSync(path.join(big, `f${i}`), "");
+    }
+    try {
+      const plain = (await call(
+        ipcEvent.GET_REPOSITORY_FS,
+        0,
+        "big"
+      )) as FsListing;
+      expect(plain.entries).toHaveLength(DEFAULT_LISTING_PAGE_SIZE);
+      expect(plain.totalCount).toBe(MAX_LISTING_PAGE_SIZE + 10);
+
+      const huge = (await call(ipcEvent.GET_REPOSITORY_FS, 0, "big", {
+        offset: -5,
+        limit: Number.MAX_SAFE_INTEGER,
+      })) as FsListing;
+      expect(huge.entries).toHaveLength(MAX_LISTING_PAGE_SIZE);
+    } finally {
+      rmSync(big, { recursive: true, force: true });
+    }
+  });
+
   it("lists one level below the folder however deep the request", async () => {
-    const tree = (await call(ipcEvent.GET_REPOSITORY_FS, 50)) as FsNode[];
+    const { entries: tree } = (await call(
+      ipcEvent.GET_REPOSITORY_FS,
+      50
+    )) as FsListing;
     const a = tree.find((node) => node.name === "a");
     expect(a?.children?.map((node) => node.name)).toEqual(["b"]);
     expect(a?.children?.[0].children).toBeUndefined();

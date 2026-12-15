@@ -22,6 +22,7 @@ import {
 } from "@shared/conflicts";
 import { LOCATION_CHANGE, push, replace } from "redux-first-history";
 
+import { filesTreeListDirectories } from "../actions/filesTreeListDirectories";
 import { filesTreeListDirectory } from "../actions/filesTreeListDirectory";
 import { filesTreeLoadFile } from "../actions/filesTreeLoadFile";
 import { filesTreeLoadFileMetadata } from "../actions/filesTreeLoadFileMetadata";
@@ -672,6 +673,21 @@ export const filesTreeMiddleware: Middleware = (
                   hashId,
                   level: 0,
                   path: `/${chunk}`,
+                  ...(operation ? { operation } : {}),
+                })
+              );
+            }
+            // The target may sit past the first page of an ancestor, where
+            // the first-span listings above cannot graft it.
+            const targetChunks = path.split("/").filter(Boolean);
+            if (targetChunks.length > 0) {
+              await storeApi.dispatch(
+                filesTreeListDirectories({
+                  hashId,
+                  paths: [],
+                  requiredPaths: targetChunks.map((_, i) =>
+                    targetChunks.slice(0, i + 1).join("/")
+                  ),
                   ...(operation ? { operation } : {}),
                 })
               );

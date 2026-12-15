@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OperationModule from "@renderer/observability/operation";
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
-import type { FsNode } from "@shared/fs";
+import type { FsListing, FsNode } from "@shared/fs";
 
 const captured: Array<Record<string, unknown>> = [];
 
@@ -173,7 +173,9 @@ beforeEach(() => {
   listings = [];
   window.api = {
     getRepositoryFs: () =>
-      new Promise<FsNode[]>((resolve) => listings.push(() => resolve([]))),
+      new Promise<FsListing>((resolve) =>
+        listings.push(() => resolve({ entries: [], totalCount: 0 }))
+      ),
   } as unknown as typeof window.api;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {

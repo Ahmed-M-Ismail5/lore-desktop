@@ -13,11 +13,13 @@ import {
   filesTreeLoadFileContentRead,
 } from "../actions/filesTreeLoadFile";
 import { filesTreeLoadFileMetadata } from "../actions/filesTreeLoadFileMetadata";
+import { listingKey } from "../actions/listingKey";
 
 import type { FileMetadata } from "../actions/filesTreeLoadFile";
 import type { RemoteTreeEntry } from "../actions/loreRevisionTreeListChildren";
 import type { LoreFileDiffEventData } from "@lore-vcs/sdk/types/events";
 import type { PayloadAction } from "@reduxjs/toolkit";
+import type { FilesTreePagination } from "@renderer/components/FilesTree/flattenFilesTree";
 import type { FsFile, FsNode } from "@shared/fs";
 
 type FileTreeFilters = {
@@ -61,6 +63,11 @@ export interface IInitialStateType {
   };
   filters: FileTreeFilters;
   isLoadingStagedFolders: boolean;
+  // Directories whose listing is cut to a page, keyed by relativePath ("" for
+  // the root). Absent means the listing is complete.
+  pagination: {
+    [hashId: string]: FilesTreePagination;
+  };
   // A directory's tracked children, merged into `list` by the file-tree
   // selector. Keyed by display path ("" for root), not nodeId.
   trackedChildren: {
@@ -69,6 +76,13 @@ export interface IInitialStateType {
     };
   };
 }
+
+export type SetDirectoryListing = {
+  path: string;
+  nodes: FsNode[];
+  totalCount?: number;
+  offset?: number;
+};
 
 export const initialState: IInitialStateType = {
   list: {},
@@ -79,12 +93,45 @@ export const initialState: IInitialStateType = {
     showOutOfView: false,
   },
   isLoadingStagedFolders: false,
+  pagination: Object.create(null),
   // Null-prototype at both levels: the inner path keys are always
   // user-controlled, and keying this bucket itself by whatever a remote
   // response reports as a revision hash is one more hop removed from
   // being purely internal than the honest answer.
   trackedChildren: Object.create(null),
 };
+
+// A first page replaces the listing; a later page is appended after it.
+// If an unoffset refresh returns fewer entries than were already appended
+// concurrently (while totalCount is still larger than the refresh payload),
+// keep the already-appended tail so a late refresh cannot discard a page that
+// landed while it was in flight.
+function mergeListing(
+  current: FsNode[],
+  existingByPath: Record<string, FsNode>,
+  payload: FsNode[],
+  totalCount: number,
+  offset: number
+): FsNode[] {
+  const merged = payload.map((node) => {
+    const existing = existingByPath[node.relativePath];
+    return existing ? Object.assign(existing, node) : node;
+  });
+  if (offset === 0) {
+    if (totalCount > merged.length && current.length > merged.length) {
+      const seen: Record<string, true> = Object.create(null);
+      for (const node of merged) seen[node.relativePath] = true;
+      const tail = current
+        .slice(merged.length)
+        .filter((node) => !seen[node.relativePath]);
+      return [...merged, ...tail].slice(0, totalCount);
+    }
+    return merged;
+  }
+  const have: Record<string, true> = Object.create(null);
+  for (const node of current) have[node.relativePath] = true;
+  return [...current, ...merged.filter((node) => !have[node.relativePath])];
+}
 
 // Resolves the path by walking down from the revision's root array, so every
 // ancestor must already be present with children populated; a listing whose
@@ -93,8 +140,25 @@ function applyDirectoryListing(
   state: IInitialStateType,
   hashId: string,
   fetchedPathRaw: string,
-  payload: FsNode[]
+  payload: FsNode[],
+  totalCount: number = payload.length,
+  offset = 0
 ): void {
+  const recordProgress = (loadedCount: number) => {
+    const key = listingKey(fetchedPathRaw);
+    const loaded = Math.max(offset + payload.length, loadedCount);
+    if (totalCount > loaded) {
+      state.pagination[hashId] ??= Object.create(null);
+      state.pagination[hashId][key] = {
+        total: totalCount,
+        loaded,
+        isLoadingMore: false,
+      };
+    } else {
+      delete state.pagination[hashId]?.[key];
+    }
+  };
+
   if (fetchedPathRaw === "/") {
     state.list[hashId] ??= [];
 
@@ -105,10 +169,15 @@ function applyDirectoryListing(
       existingByPath[node.relativePath] = node;
     }
 
-    state.list[hashId] = payload.map((node) => {
-      const existing = existingByPath[node.relativePath];
-      return existing ? Object.assign(existing, node) : node;
-    });
+    const nextNodes = mergeListing(
+      state.list[hashId],
+      existingByPath,
+      payload,
+      totalCount,
+      offset
+    );
+    state.list[hashId] = nextNodes;
+    recordProgress(nextNodes.length);
     return;
   }
 
@@ -141,11 +210,16 @@ function applyDirectoryListing(
           for (const n of currentNode.children ?? []) {
             existingByPath[n.relativePath] = n;
           }
-          currentNode.children = (payload ?? []).map((n) => {
-            const existing = existingByPath[n.relativePath];
-            return existing ? Object.assign(existing, n) : n;
-          });
+          const nextChildren = mergeListing(
+            currentNode.children ?? [],
+            existingByPath,
+            payload ?? [],
+            totalCount,
+            offset
+          );
+          currentNode.children = nextChildren;
           currentNode.isFetched = true;
+          recordProgress(nextChildren.length);
         } else if (currentNode.children) {
           levelNodes = currentNode.children;
         }
@@ -165,7 +239,7 @@ const filesTreeSlice = createSlice({
       state,
       action: PayloadAction<{
         hashId: string;
-        listings: { path: string; nodes: FsNode[] }[];
+        listings: SetDirectoryListing[];
       }>
     ) {
       const { hashId, listings } = action.payload;
@@ -173,8 +247,8 @@ const filesTreeSlice = createSlice({
       // with no changed files has no listings to create it otherwise, and the
       // submit flow's retry link needs a bucket to drop.
       state.list[hashId] ??= [];
-      for (const { path, nodes } of listings) {
-        applyDirectoryListing(state, hashId, path, nodes);
+      for (const { path, nodes, totalCount, offset } of listings) {
+        applyDirectoryListing(state, hashId, path, nodes, totalCount, offset);
       }
     },
     setFilesTreeFilters(state, action: PayloadAction<FileTreeFilters>) {
@@ -188,11 +262,13 @@ const filesTreeSlice = createSlice({
     // warning.
     dropDirectoryListings(state, action: PayloadAction<{ hashId: string }>) {
       delete state.list[action.payload.hashId];
+      delete state.pagination[action.payload.hashId];
     },
     // Dispatched by repoSwitchMiddleware on repo switch so the file browser
     // doesn't briefly show the previous repo's tree.
     resetFilesTree(state) {
       state.list = {};
+      state.pagination = Object.create(null);
       state.files = {};
       state.staleFiles = {};
       state.trackedChildren = Object.create(null);
@@ -228,13 +304,33 @@ const filesTreeSlice = createSlice({
   },
   extraReducers(builder) {
     builder.addMatcher(
+      filesTreeListDirectory.pending.match,
+      (state, action) => {
+        const { hashId, path, offset } = action.meta.arg;
+        if (offset === undefined) return;
+        const progress = state.pagination[hashId]?.[listingKey(path)];
+        if (progress) progress.isLoadingMore = true;
+      }
+    );
+    builder.addMatcher(
+      filesTreeListDirectory.rejected.match,
+      (state, action) => {
+        const { hashId, path, offset } = action.meta.arg;
+        if (offset === undefined) return;
+        const progress = state.pagination[hashId]?.[listingKey(path)];
+        if (progress) progress.isLoadingMore = false;
+      }
+    );
+    builder.addMatcher(
       filesTreeListDirectory.fulfilled.match,
       (state, action) => {
         applyDirectoryListing(
           state,
           action.meta.arg.hashId,
           action.meta.arg.path,
-          action.payload
+          action.payload.entries,
+          action.payload.totalCount,
+          action.payload.relisted ? undefined : action.meta.arg.offset
         );
       }
     );

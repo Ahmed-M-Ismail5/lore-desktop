@@ -199,6 +199,8 @@
   "filesTree.outOfView.hiddenChildren_one": "{{count}} item hidden by your repository view",
   "filesTree.outOfView.hiddenChildren_other": "{{count}} items hidden by your repository view",
   "filesTree.outOfView.notInViewTooltip": "In this project, not in your view",
+  "filesTree.showMore_one": "Show more ({{count}} remaining)",
+  "filesTree.showMore_other": "Show more ({{count}} remaining)",
 
   "viewFilterTree.checkbox.ariaLabel": "Include {{name}} in the view",
   "viewFilterTree.folder.empty": "No subfolders",

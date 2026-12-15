@@ -34,7 +34,7 @@ const summarize = (rows: ReturnType<typeof flattenFilesTree>) =>
   rows.map((row) =>
     row.kind === "node"
       ? `${row.level}:${row.node.relativePath}${row.isOpen ? "/" : ""}`
-      : `${row.level}:<${row.kind}${row.kind === "hidden" ? ` ${row.hiddenCount}` : ""}>`
+      : `${row.level}:<${row.kind}${row.kind === "hidden" ? ` ${row.hiddenCount}` : ""}${row.kind === "more" ? ` ${row.remaining}${row.isLoading ? " loading" : ""}` : ""}>`
   );
 
 describe("flattenFilesTree", () => {
@@ -152,5 +152,59 @@ describe("flattenFilesTree", () => {
       isOpen: allOpen,
     });
     expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+  });
+});
+
+describe("flattenFilesTree pagination", () => {
+  const tree = [dir("big", [file("big/a"), file("big/b")]), file("z")];
+  const progress = (loaded: number, total: number, isLoadingMore = false) => ({
+    total,
+    loaded,
+    isLoadingMore,
+  });
+
+  it("ends an open truncated folder with a show-more row at its children's level", () => {
+    expect(
+      summarize(
+        flattenFilesTree(tree, {
+          showOutOfView: false,
+          isOpen: allOpen,
+          pagination: { big: progress(2, 7) },
+        })
+      )
+    ).toEqual(["0:big/", "1:big/a", "1:big/b", "1:<more 5>", "0:z"]);
+  });
+
+  it("omits the row once everything is loaded or when the folder is closed", () => {
+    expect(
+      summarize(
+        flattenFilesTree(tree, {
+          showOutOfView: false,
+          isOpen: allOpen,
+          pagination: { big: progress(7, 7) },
+        })
+      )
+    ).not.toContain("1:<more 0>");
+    expect(
+      summarize(
+        flattenFilesTree(tree, {
+          showOutOfView: false,
+          isOpen: noneOpen,
+          pagination: { big: progress(2, 7) },
+        })
+      )
+    ).toEqual(["0:big", "0:z"]);
+  });
+
+  it("adds a root row after the top-level entries and reports loading", () => {
+    expect(
+      summarize(
+        flattenFilesTree(tree, {
+          showOutOfView: false,
+          isOpen: noneOpen,
+          pagination: { "": progress(2, 10, true) },
+        })
+      )
+    ).toEqual(["0:big", "0:z", "0:<more 8 loading>"]);
   });
 });

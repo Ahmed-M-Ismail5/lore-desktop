@@ -5,11 +5,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { filesTreeListDirectories } from "../filesTreeListDirectories";
 
-const getRepositoryFs = vi.fn(() => Promise.resolve([]));
+const page = (entries: unknown[]) => ({ entries, totalCount: entries.length });
+const getRepositoryFs = vi.fn(() =>
+  Promise.resolve({ entries: [], totalCount: 0 })
+);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  getRepositoryFs.mockImplementation(() => Promise.resolve([]));
+  getRepositoryFs.mockImplementation(() =>
+    Promise.resolve({ entries: [], totalCount: 0 })
+  );
   (window as unknown as { api: unknown }).api = { getRepositoryFs };
 });
 
@@ -19,7 +24,7 @@ function runThunk(paths: string[]) {
     dispatch,
     result: filesTreeListDirectories({ hashId: "rev-1", paths })(
       dispatch,
-      () => ({}),
+      () => ({ filesTree: { pagination: {} } }),
       undefined
     ),
   };
@@ -81,15 +86,15 @@ describe("filesTreeListDirectories", () => {
 
   it("pairs each listing with the nodes returned for that directory", async () => {
     getRepositoryFs.mockImplementation((_level: unknown, path: unknown) =>
-      Promise.resolve([{ relativePath: `${path}/child` }] as never)
+      Promise.resolve(page([{ relativePath: `${path}/child` }]) as never)
     );
 
     const { dispatch, result } = runThunk(["/a", "/a/b"]);
     await result;
 
     expect(listingAction(dispatch).action.payload.listings).toEqual([
-      { path: "/a", nodes: [{ relativePath: "/a/child" }] },
-      { path: "/a/b", nodes: [{ relativePath: "/a/b/child" }] },
+      { path: "/a", nodes: [{ relativePath: "/a/child" }], totalCount: 1 },
+      { path: "/a/b", nodes: [{ relativePath: "/a/b/child" }], totalCount: 1 },
     ]);
   });
 
@@ -109,7 +114,7 @@ describe("filesTreeListDirectories", () => {
       (_level: unknown, path: unknown) =>
         (path === "/a/b"
           ? Promise.reject(new Error("gone"))
-          : Promise.resolve([])) as never
+          : Promise.resolve({ entries: [], totalCount: 0 })) as never
     );
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -127,7 +132,7 @@ describe("filesTreeListDirectories", () => {
       (_level: unknown, path: unknown) =>
         (path === "/a/b"
           ? Promise.reject(new Error("gone"))
-          : Promise.resolve([])) as never
+          : Promise.resolve({ entries: [], totalCount: 0 })) as never
     );
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -157,5 +162,139 @@ describe("filesTreeListDirectories", () => {
 
     expect(action.type).toBe("filesTree/listDirectories/rejected");
     expect(listingAction(dispatch).count).toBe(0);
+  });
+
+  it("pages a truncated parent forward so a requested child can graft", async () => {
+    getRepositoryFs.mockImplementation(
+      (_level: unknown, path: unknown, options?: { offset?: number }) => {
+        if (path === "/") {
+          if (!options?.offset) {
+            return Promise.resolve({
+              entries: [
+                { name: "aaa", relativePath: "aaa", type: "directory" },
+              ],
+              totalCount: 2,
+            });
+          }
+          return Promise.resolve({
+            entries: [{ name: "zzz", relativePath: "zzz", type: "directory" }],
+            totalCount: 2,
+          });
+        }
+        return Promise.resolve(
+          page([
+            { name: "file.txt", relativePath: "zzz/file.txt", type: "file" },
+          ])
+        );
+      }
+    );
+
+    const { dispatch, result } = runThunk(["/", "/zzz"]);
+    await result;
+
+    const listings = listingAction(dispatch).action.payload.listings;
+    expect(listings[0]).toEqual({
+      path: "/",
+      nodes: [
+        { name: "aaa", relativePath: "aaa", type: "directory" },
+        { name: "zzz", relativePath: "zzz", type: "directory" },
+      ],
+      totalCount: 2,
+    });
+    expect(listings[1]).toEqual({
+      path: "/zzz",
+      nodes: [{ name: "file.txt", relativePath: "zzz/file.txt", type: "file" }],
+      totalCount: 1,
+    });
+  });
+
+  it("pages an already-cached truncated parent forward when only a child is requested", async () => {
+    getRepositoryFs.mockImplementation(
+      (_level: unknown, path: unknown, options?: { offset?: number }) => {
+        if (path === "/" && options?.offset === 1) {
+          return Promise.resolve({
+            entries: [{ name: "zzz", relativePath: "zzz", type: "directory" }],
+            totalCount: 2,
+          });
+        }
+        return Promise.resolve(
+          page([
+            { name: "file.txt", relativePath: "zzz/file.txt", type: "file" },
+          ])
+        );
+      }
+    );
+
+    const dispatch = vi.fn();
+    await filesTreeListDirectories({ hashId: "rev-1", paths: ["/zzz"] })(
+      dispatch,
+      () => ({
+        filesTree: {
+          list: {
+            "rev-1": [{ name: "aaa", relativePath: "aaa", type: "directory" }],
+          },
+          pagination: {
+            "rev-1": { "": { loaded: 1, total: 2, isLoadingMore: false } },
+          },
+        },
+      }),
+      undefined
+    );
+
+    const listings = listingAction(dispatch).action.payload.listings;
+    expect(listings[0]).toEqual({
+      path: "/",
+      nodes: [{ name: "zzz", relativePath: "zzz", type: "directory" }],
+      totalCount: 2,
+      offset: 1,
+    });
+    expect(listings[1].path).toBe("/zzz");
+  });
+  it("pages a truncated parent forward until a required file is present", async () => {
+    getRepositoryFs.mockImplementation(
+      (_level: unknown, path: unknown, options?: { offset?: number }) => {
+        if (path === "/src" && options?.offset === 1) {
+          return Promise.resolve({
+            entries: [{ name: "z.ts", relativePath: "src/z.ts", type: "file" }],
+            totalCount: 2,
+          });
+        }
+        return Promise.resolve({
+          entries: [{ name: "a.ts", relativePath: "src/a.ts", type: "file" }],
+          totalCount: 2,
+        });
+      }
+    );
+
+    const dispatch = vi.fn();
+    await filesTreeListDirectories({
+      hashId: "rev-1",
+      paths: ["/src"],
+      requiredPaths: ["/src/z.ts"],
+    })(dispatch, () => ({ filesTree: { pagination: {} } }), undefined);
+
+    const listings = listingAction(dispatch).action.payload.listings;
+    expect(listings[0].nodes.map((n: { name: string }) => n.name)).toEqual([
+      "a.ts",
+      "z.ts",
+    ]);
+  });
+
+  it("does not page a truncated parent when no required entry is missing", async () => {
+    getRepositoryFs.mockImplementation(() =>
+      Promise.resolve({
+        entries: [{ name: "a.ts", relativePath: "src/a.ts", type: "file" }],
+        totalCount: 2,
+      })
+    );
+
+    const dispatch = vi.fn();
+    await filesTreeListDirectories({
+      hashId: "rev-1",
+      paths: ["/src"],
+      requiredPaths: ["/src/a.ts"],
+    })(dispatch, () => ({ filesTree: { pagination: {} } }), undefined);
+
+    expect(getRepositoryFs).toHaveBeenCalledTimes(1);
   });
 });

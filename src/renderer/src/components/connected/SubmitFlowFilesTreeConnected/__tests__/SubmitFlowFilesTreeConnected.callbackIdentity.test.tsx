@@ -134,7 +134,9 @@ describe("SubmitFlowFilesTreeConnected callback identity", () => {
     // preload bridge, which jsdom has no equivalent for. Unstubbed it rejects,
     // and the component then never renders.
     (window as unknown as { api: unknown }).api = {
-      getRepositoryFs: vi.fn(() => Promise.resolve([])),
+      getRepositoryFs: vi.fn(() =>
+        Promise.resolve({ entries: [], totalCount: 0 })
+      ),
     };
   });
 

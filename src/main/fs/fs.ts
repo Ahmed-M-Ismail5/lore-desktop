@@ -21,7 +21,7 @@ import { clampListingDepth } from "./listingDepth";
 import { metaChangeSignal, replayMissedMetaChanges } from "./metaChangeSignal";
 import { openWithChosenApp } from "./openWithChosenApp";
 import { createActiveViewRulesHandler } from "./readActiveViewRules";
-import { readDirTree } from "./readDirTree";
+import { readDirPage } from "./readDirTree";
 import { readFileForRenderer } from "./readFileForRenderer";
 import { saveRepositoryFile } from "./saveRepositoryFile";
 import {
@@ -43,6 +43,7 @@ import {
   resolveInsideDirectory,
 } from "../utils/resolveInsideDirectory";
 
+import type { FsListingOptions } from "@shared/fs";
 import type { WebContents } from "electron";
 
 let watcherHandle: WatchRepoHandle | null = null;
@@ -120,7 +121,12 @@ export function initFsIPC(
 
   ipcMain.handle(
     ipcEvent.GET_REPOSITORY_FS,
-    async (_event, level = 1, startPath: string) => {
+    async (
+      _event,
+      level = 1,
+      startPath: string,
+      options?: FsListingOptions
+    ) => {
       // Symlink-escape check on the read root. resolveInsideDirectory returns
       // the lexical path, so readDirTree's relativePath values stay consistent
       // with repositoryPath while the traversal can't be pointed outside it.
@@ -130,12 +136,14 @@ export function initFsIPC(
           })
         : repositoryPath;
 
-      const tree = await readDirTree(
+      return readDirPage(
         root,
         clampListingDepth(level),
-        repositoryPath
+        repositoryPath,
+        false,
+        undefined,
+        options
       );
-      return tree;
     }
   );
 

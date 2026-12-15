@@ -91,7 +91,9 @@ const api = {
     Promise.resolve(true)
   ),
   recordObservability: vi.fn((_payload: Payload) => undefined),
-  getRepositoryFs: vi.fn(() => Promise.resolve([] as FsNode[])),
+  getRepositoryFs: vi.fn(() =>
+    Promise.resolve({ entries: [] as FsNode[], totalCount: 0 })
+  ),
   loadRepositoryFile: vi.fn(
     (): Promise<FsFile> =>
       Promise.resolve({
@@ -194,10 +196,14 @@ const seedLoadedFile = (store: Store, path: string, content: string) => {
 
 const listRoot = (store: Store, nodes: FsNode[]) =>
   store.dispatch(
-    filesTreeListDirectory.fulfilled(nodes, "root", {
-      hashId: REVISION,
-      path: "/",
-    })
+    filesTreeListDirectory.fulfilled(
+      { entries: nodes, totalCount: nodes.length },
+      "root",
+      {
+        hashId: REVISION,
+        path: "/",
+      }
+    )
   );
 
 const runMiddleware = (store: Store) => {

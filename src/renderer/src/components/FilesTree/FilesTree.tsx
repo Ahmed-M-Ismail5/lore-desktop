@@ -42,7 +42,7 @@ import {
 } from "../connected/FilesTreeContextMenuConnected";
 import { OverridableSlot } from "../plugins/OverridableSlot";
 
-import type { FilesTreeRow } from "./flattenFilesTree";
+import type { FilesTreePagination, FilesTreeRow } from "./flattenFilesTree";
 import type { CssProps } from "@renderer/theme/styles";
 import type { FsNode, FsNodeType } from "@shared/fs";
 import type { CSSProperties } from "react";
@@ -672,8 +672,48 @@ const FilesTreePlaceholderRow = memo(
   )
 );
 
+const FilesTreeShowMoreRow = memo(
+  ({
+    level,
+    relativePath,
+    remaining,
+    isLoading,
+    onShowMore,
+  }: {
+    level: number;
+    relativePath: string;
+    remaining: number;
+    isLoading: boolean;
+    onShowMore?: (relativePath: string) => void;
+  }) => {
+    const { t } = useTranslation();
+    const handleClick = useCallback(
+      () => onShowMore?.(relativePath),
+      [onShowMore, relativePath]
+    );
+    return (
+      <div css={fileTreeEmptyItemWrapperStyle} style={indentStyle(level)}>
+        <div css={fileTreeEmptyItemStyle}>
+          <span css={fileTreeIconWrapperStyle} />
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={isLoading || !onShowMore}
+            onClick={handleClick}
+          >
+            {t("filesTree.showMore", { count: remaining })}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+);
+
 export interface FilesTreeProps {
   tree: FsNode[];
+  // Directories whose listing was cut to a page; each gets a "Show more" row.
+  pagination?: FilesTreePagination;
+  onShowMore?: (relativePath: string) => void;
   selectedFilePath?: string | null;
   multiSelectedFilePaths?: ReadonlySet<string>;
   selectable?: boolean;
@@ -706,6 +746,8 @@ export interface FilesTreeProps {
 
 export const FilesTree = ({
   tree,
+  pagination,
+  onShowMore,
   selectedFilePath,
   multiSelectedFilePaths,
   selectable = false,
@@ -772,8 +814,8 @@ export const FilesTree = ({
   );
 
   const rows = useMemo(
-    () => flattenFilesTree(tree, { showOutOfView, isOpen }),
-    [tree, showOutOfView, isOpen]
+    () => flattenFilesTree(tree, { showOutOfView, isOpen, pagination }),
+    [tree, showOutOfView, isOpen, pagination]
   );
 
   const rootHiddenCount = useMemo(
@@ -805,6 +847,18 @@ export const FilesTree = ({
           onAddToView={onAddToView}
           isAddingToView={isAddingToView}
           isVirtualizedRepository={isVirtualizedRepository}
+        />
+      );
+    }
+    if (row.kind === "more") {
+      return (
+        <FilesTreeShowMoreRow
+          key={row.key}
+          level={row.level}
+          relativePath={row.relativePath}
+          remaining={row.remaining}
+          isLoading={row.isLoading}
+          onShowMore={onShowMore}
         />
       );
     }

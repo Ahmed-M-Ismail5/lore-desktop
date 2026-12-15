@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { type Dirent } from "fs";
+import { type Dirent, type Stats } from "fs";
 import { lstat, readdir, stat } from "fs/promises";
 import path from "path";
 
-import { isExpandableNode, REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
+import { clampListingPage, REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
 
 import {
   hasMetadataSegment,
@@ -17,7 +17,10 @@ import {
   realpathWithVfsFallback,
 } from "../utils/resolveInsideDirectory";
 
-import type { FsNode } from "@shared/fs";
+import type { FsListing, FsListingOptions, FsNode } from "@shared/fs";
+
+const nameOf = (entry: Dirent | string) =>
+  typeof entry === "string" ? entry : entry.name;
 
 const unifyPath = (path: string) =>
   path.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
@@ -54,13 +57,14 @@ async function listEntries(root: string): Promise<(Dirent | string)[]> {
 // were.
 async function entryType(
   entry: Dirent | string,
-  full: string
+  full: string,
+  settledLstat?: Promise<Stats>
 ): Promise<FsNode["type"]> {
   if (typeof entry !== "string" && !entry.isSymbolicLink()) {
     if (entry.isDirectory()) return "directory";
     if (entry.isFile()) return "file";
   }
-  const lst = await lstat(full);
+  const lst = await (settledLstat ?? lstat(full));
   return lst.isSymbolicLink()
     ? "symlink"
     : lst.isDirectory()
@@ -146,11 +150,138 @@ export async function readDirTree(
   depth: number,
   repositoryPath: string,
   insideSymlink = false,
+  realRoot?: string | null,
+  page?: FsListingOptions
+): Promise<FsNode[]> {
+  return (
+    await readDirPage(
+      root,
+      depth,
+      repositoryPath,
+      insideSymlink,
+      realRoot,
+      page
+    )
+  ).entries;
+}
+
+const RANK_PROBE_LIMIT = 512;
+const RANK_PROBE_CONCURRENCY = 32;
+
+// Orders entries before slicing so pages stay consistent. Plain files and
+// folders rank from Dirent without any filesystem call; symlinks and untyped
+// entries are only probed when there are at most RANK_PROBE_LIMIT of them
+// (with bounded concurrency) so a large symlink-heavy or fallback directory
+// never issues unbounded stats before slicing.
+type Ranked = {
+  entry: Dirent | string;
+  name: string;
+  rank: number;
+  // Settled lstat for a symlink or untyped entry, reused by entryType so each
+  // such entry is still lstatted exactly once.
+  lstat?: Promise<Stats>;
+};
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await worker(items[i]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, run)
+  );
+  return results;
+}
+
+// Same escape rule as resolveSymlinkNode, so a link that is not listed as a
+// folder does not sort with folders.
+async function linkEscapesRepo(
+  full: string,
+  repositoryPath: string,
+  realRoot: string | null
+): Promise<boolean> {
+  try {
+    if (realRoot === null) return true;
+    const realTarget = await realpathWithVfsFallback(full);
+    const reconciled = await reconcileRealPaths(
+      repositoryPath,
+      realRoot,
+      full,
+      realTarget
+    );
+    return (
+      !reconciled ||
+      hasMetadataSegment(reconciled.realRoot, reconciled.realTarget)
+    );
+  } catch {
+    return true;
+  }
+}
+
+function quickRank(entry: Dirent | string): number | null {
+  if (typeof entry !== "string" && !entry.isSymbolicLink()) {
+    if (entry.isDirectory()) return 0;
+    if (entry.isFile()) return 1;
+  }
+  return null;
+}
+
+async function rankEntryByStat(
+  entry: Dirent | string,
+  full: string,
+  repositoryPath: string,
+  realRoot: string | null
+): Promise<Ranked> {
+  const name = nameOf(entry);
+  const lst = lstat(full);
+  lst.catch(() => undefined);
+  try {
+    const stats = await lst;
+    if (stats.isSymbolicLink()) {
+      const target = await stat(full);
+      return {
+        entry,
+        name,
+        lstat: lst,
+        rank: target.isDirectory()
+          ? (await linkEscapesRepo(full, repositoryPath, realRoot))
+            ? 2
+            : 0
+          : target.isFile()
+            ? 1
+            : 2,
+      };
+    }
+    return {
+      entry,
+      name,
+      lstat: lst,
+      rank: stats.isDirectory() ? 0 : stats.isFile() ? 1 : 2,
+    };
+  } catch {
+    return { entry, name, lstat: lst, rank: 2 };
+  }
+}
+
+export async function readDirPage(
+  root: string,
+  depth: number,
+  repositoryPath: string,
+  insideSymlink = false,
   // Repo root's realpath, resolved once at the top level and threaded through
   // the recursion (it's constant for the whole traversal). null (root
   // unresolvable) means "every symlink escapes" downstream — fail closed.
-  realRoot?: string | null
-): Promise<FsNode[]> {
+  realRoot?: string | null,
+  pageOptions?: FsListingOptions
+): Promise<FsListing> {
   if (realRoot === undefined) {
     try {
       realRoot = await realpathRootCached(repositoryPath);
@@ -165,28 +296,66 @@ export async function readDirTree(
   try {
     entries = await listEntries(root);
   } catch (err) {
-    return [
-      {
-        name: path.basename(root),
-        fullPath: root,
-        relativePath: unifyPath(path.relative(repositoryPath, root)),
-        type: "other",
-        error: (err as Error).message ?? String(err),
-      },
-    ];
+    return {
+      entries: [
+        {
+          name: path.basename(root),
+          fullPath: root,
+          relativePath: unifyPath(path.relative(repositoryPath, root)),
+          type: "other",
+          error: (err as Error).message ?? String(err),
+        },
+      ],
+      totalCount: 1,
+    };
   }
 
+  // Metadata (.lore, .urc, .git) at any depth is refused by the file
+  // handlers, so it is never listed either. A nested repository is still
+  // detected by its marker, not by listing it.
+  const visible = entries.filter((entry) => !isMetadataDirName(nameOf(entry)));
+  const ranked: Ranked[] = [];
+  const needProbe: (Dirent | string)[] = [];
+  for (const entry of visible) {
+    const rank = quickRank(entry);
+    if (rank !== null) {
+      ranked.push({ entry, name: nameOf(entry), rank });
+    } else {
+      needProbe.push(entry);
+    }
+  }
+  if (needProbe.length <= RANK_PROBE_LIMIT) {
+    const probed = await mapWithConcurrency(
+      needProbe,
+      RANK_PROBE_CONCURRENCY,
+      (entry) =>
+        rankEntryByStat(
+          entry,
+          path.join(root, nameOf(entry)),
+          repositoryPath,
+          realRoot
+        )
+    );
+    ranked.push(...probed);
+  } else {
+    // Above the probe cap, skip pre-slice stats so a large symlink-heavy or
+    // names-only fallback directory stays bounded to the requested page.
+    for (const entry of needProbe) {
+      ranked.push({ entry, name: nameOf(entry), rank: 2 });
+    }
+  }
+  ranked.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+
+  const { offset, limit } = clampListingPage(pageOptions);
   const results: FsNode[] = [];
 
-  for (const entry of entries) {
+  for (const { entry, lstat: ranking } of ranked.slice(
+    offset,
+    offset + limit
+  )) {
     const name = typeof entry === "string" ? entry : entry.name;
     const full = path.join(root, name);
     const relative = unifyPath(path.relative(repositoryPath, full));
-
-    // Metadata (.lore, .urc, .git) at any depth is refused by the file
-    // handlers, so it is never listed either. A nested repository is still
-    // detected by its marker, not by listing it.
-    if (isMetadataDirName(name)) continue;
 
     const typeFromListing =
       typeof entry !== "string" &&
@@ -194,7 +363,7 @@ export async function readDirTree(
       entry.isDirectory();
     let type: FsNode["type"];
     try {
-      type = await entryType(entry, full);
+      type = await entryType(entry, full, ranking);
     } catch (err) {
       results.push({
         name,
@@ -262,21 +431,5 @@ export async function readDirTree(
     results.push(node);
   }
 
-  results.sort((a, b) => {
-    const rank = (n: FsNode) => {
-      // Sorts with other folders despite isExpandableNode saying no — it's
-      // non-expandable because it's a boundary, not because it reads like a file.
-      if (isExpandableNode(n) || n.isNestedRepository) return 0;
-      if (
-        n.type === "file" ||
-        (n.type === "symlink" && n.symlinkTargetType === "file")
-      )
-        return 1;
-      return 2;
-    };
-    const r = rank(a) - rank(b);
-    return r !== 0 ? r : a.name.localeCompare(b.name);
-  });
-
-  return results;
+  return { entries: results, totalCount: ranked.length };
 }

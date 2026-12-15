@@ -183,3 +183,46 @@ describe("FilesTree — virtualisation", () => {
     expect(screen.getByText("a.ts")).toBeTruthy();
   });
 });
+
+describe("FilesTree — show more", () => {
+  const big = [dir("big", [file("big/a"), file("big/b")])];
+
+  it("renders the remaining count and requests the next page on click", () => {
+    const onShowMore = vi.fn();
+    renderTree({
+      tree: big,
+      expandedByDefault: true,
+      onShowMore,
+      pagination: { big: { total: 5, loaded: 2, isLoadingMore: false } },
+    });
+
+    fireEvent.click(screen.getByText("Show more (3 remaining)"));
+    expect(onShowMore).toHaveBeenCalledWith("big");
+  });
+
+  it("disables the row while a page is loading", () => {
+    const onShowMore = vi.fn();
+    renderTree({
+      tree: big,
+      expandedByDefault: true,
+      onShowMore,
+      pagination: { big: { total: 5, loaded: 2, isLoadingMore: true } },
+    });
+
+    const button = screen
+      .getByText("Show more (3 remaining)")
+      .closest("button");
+    expect(button?.disabled).toBe(true);
+    fireEvent.click(button as HTMLElement);
+    expect(onShowMore).not.toHaveBeenCalled();
+  });
+
+  it("shows no row for a fully loaded folder", () => {
+    renderTree({
+      tree: big,
+      expandedByDefault: true,
+      pagination: { big: { total: 2, loaded: 2, isLoadingMore: false } },
+    });
+    expect(screen.queryByText(/Show more/)).toBeNull();
+  });
+});

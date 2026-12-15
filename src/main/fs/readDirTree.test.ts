@@ -14,6 +14,7 @@ import { lstat, readdir } from "fs/promises";
 import { tmpdir } from "os";
 import { basename, join } from "path";
 
+import { DEFAULT_LISTING_PAGE_SIZE, MAX_LISTING_PAGE_SIZE } from "@shared/fs";
 import {
   afterAll,
   afterEach,
@@ -25,7 +26,7 @@ import {
   vi,
 } from "vitest";
 
-import { readDirTree } from "./readDirTree";
+import { readDirPage, readDirTree } from "./readDirTree";
 import { clearRealpathRootCache } from "../utils/resolveInsideDirectory";
 
 import type { FsNode } from "@shared/fs";
@@ -682,5 +683,128 @@ describe("readDirTree with directory junctions", () => {
       symlinkTargetType: "directory",
     });
     expect(stale?.children?.map((c) => c.name)).toEqual(["i.txt"]);
+  });
+});
+
+describe("readDirPage pagination", () => {
+  let pageDir: string;
+
+  beforeAll(() => {
+    pageDir = realpathSync(mkdtempSync(join(tmpdir(), "rdt-page-")));
+    for (let i = 0; i < 4; i++) {
+      mkdirSync(join(pageDir, `dir${i}`));
+      mkdirSync(join(pageDir, `dir${i}`, ".lore"));
+    }
+    for (let i = 0; i < 8; i++) {
+      writeFileSync(join(pageDir, `file${i}.txt`), "x");
+    }
+    mkdirSync(join(pageDir, ".git"));
+  });
+
+  afterAll(() => {
+    rmSync(pageDir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    vi.mocked(lstat).mockClear();
+  });
+
+  it("returns a bounded slice with the total entry count", async () => {
+    const page = await readDirPage(pageDir, 0, pageDir, false, undefined, {
+      offset: 0,
+      limit: 5,
+    });
+
+    expect(page.entries).toHaveLength(5);
+    expect(page.totalCount).toBe(12);
+  });
+
+  it("keeps folders-then-files order stable across pages", async () => {
+    const names: string[] = [];
+    for (let offset = 0; offset < 12; offset += 5) {
+      const page = await readDirPage(pageDir, 0, pageDir, false, undefined, {
+        offset,
+        limit: 5,
+      });
+      names.push(...page.entries.map((n) => n.name));
+    }
+
+    expect(names).toEqual([
+      "dir0",
+      "dir1",
+      "dir2",
+      "dir3",
+      ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => `file${i}.txt`),
+    ]);
+  });
+
+  it("only checks entries inside the requested slice", async () => {
+    await readDirPage(pageDir, 0, pageDir, false, undefined, {
+      offset: 4,
+      limit: 3,
+    });
+
+    expect(vi.mocked(lstat)).not.toHaveBeenCalled();
+
+    await readDirPage(pageDir, 0, pageDir, false, undefined, {
+      offset: 0,
+      limit: 2,
+    });
+
+    const checked = vi
+      .mocked(lstat)
+      .mock.calls.map(([target]) => basename(String(target)));
+    expect(checked.filter((n) => n.startsWith("dir"))).toEqual([
+      "dir0",
+      "dir1",
+    ]);
+  });
+
+  it("returns an empty slice past the end", async () => {
+    const page = await readDirPage(pageDir, 0, pageDir, false, undefined, {
+      offset: 100,
+      limit: 5,
+    });
+
+    expect(page).toEqual({ entries: [], totalCount: 12 });
+  });
+
+  it("defaults and clamps the page size", async () => {
+    const big = mkdtempSync(join(tmpdir(), "rdt-big-"));
+    try {
+      for (let i = 0; i < MAX_LISTING_PAGE_SIZE + 5; i++) {
+        writeFileSync(join(big, `f${i}`), "");
+      }
+      const defaulted = await readDirPage(big, 0, big);
+      expect(defaulted.entries).toHaveLength(DEFAULT_LISTING_PAGE_SIZE);
+      const clamped = await readDirPage(big, 0, big, false, undefined, {
+        limit: 1_000_000,
+      });
+      expect(clamped.entries).toHaveLength(MAX_LISTING_PAGE_SIZE);
+      expect(clamped.totalCount).toBe(MAX_LISTING_PAGE_SIZE + 5);
+    } finally {
+      rmSync(big, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds pre-slice lstat calls when a directory has many symlinks", async () => {
+    const many = mkdtempSync(join(tmpdir(), "rdt-links-"));
+    try {
+      const target = join(many, "target.txt");
+      writeFileSync(target, "x");
+      for (let i = 0; i < 520; i++) {
+        symlinkSync(target, join(many, `link-${String(i).padStart(4, "0")}`));
+      }
+      vi.mocked(lstat).mockClear();
+      const page = await readDirPage(many, 0, many, false, undefined, {
+        offset: 0,
+        limit: 5,
+      });
+      expect(page.entries).toHaveLength(5);
+      expect(page.totalCount).toBe(521);
+      expect(vi.mocked(lstat).mock.calls.length).toBeLessThanOrEqual(10);
+    } finally {
+      rmSync(many, { recursive: true, force: true });
+    }
   });
 });

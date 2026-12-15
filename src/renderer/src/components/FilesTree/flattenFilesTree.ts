@@ -16,7 +16,22 @@ export type FilesTreeRow =
       isOpen: boolean;
     }
   | { kind: "empty"; key: string; level: number }
-  | { kind: "hidden"; key: string; level: number; hiddenCount: number };
+  | { kind: "hidden"; key: string; level: number; hiddenCount: number }
+  | {
+      kind: "more";
+      key: string;
+      level: number;
+      // Directory whose next page this row loads; "" is the repository root.
+      relativePath: string;
+      remaining: number;
+      isLoading: boolean;
+    };
+
+// Per-directory listing progress, keyed by relativePath ("" for the root).
+export type FilesTreePagination = Record<
+  string,
+  { total: number; loaded: number; isLoadingMore: boolean }
+>;
 
 // Keyed with a trailing slash for folders, so a folder and a file sharing a
 // name prefix ("a" and "a.txt") can't collide.
@@ -25,15 +40,29 @@ export const folderOpenStateKey = (node: FsNode) => `/${node.relativePath}/`;
 interface FlattenOptions {
   showOutOfView: boolean;
   isOpen: (node: FsNode) => boolean;
+  pagination?: FilesTreePagination;
 }
 
 // An open, fetched folder with nothing to show gets an "empty" or "hidden"
 // placeholder row; an open folder not yet fetched gets no rows below it.
 export function flattenFilesTree(
   tree: readonly FsNode[],
-  { showOutOfView, isOpen }: FlattenOptions
+  { showOutOfView, isOpen, pagination }: FlattenOptions
 ): FilesTreeRow[] {
   const rows: FilesTreeRow[] = [];
+
+  const pushShowMore = (relativePath: string, level: number) => {
+    const progress = pagination?.[relativePath];
+    if (!progress || progress.total <= progress.loaded) return;
+    rows.push({
+      kind: "more",
+      key: `/${relativePath}\0more`,
+      level,
+      relativePath,
+      remaining: progress.total - progress.loaded,
+      isLoading: progress.isLoadingMore,
+    });
+  };
 
   const visit = (visible: readonly FsNode[], level: number) => {
     for (const node of visible) {
@@ -63,9 +92,11 @@ export function flattenFilesTree(
       } else {
         rows.push({ kind: "empty", key: `${node.fullPath}\0empty`, level });
       }
+      pushShowMore(node.relativePath, level + 1);
     }
   };
 
   visit(splitOutOfViewNodes(tree, showOutOfView).visible, 0);
+  pushShowMore("", 0);
   return rows;
 }

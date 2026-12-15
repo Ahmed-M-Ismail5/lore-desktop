@@ -325,6 +325,39 @@ export const FilesTreeConnected = ({
     ]
   );
 
+  const pagination = useAppSelector((state) =>
+    hashId ? state.filesTree.pagination[hashId] : undefined
+  );
+  // Read through a ref so the callback identity stays stable across pages.
+  const paginationRef = useRef(pagination);
+  paginationRef.current = pagination;
+
+  const pendingMorePathsRef = useRef<Record<string, true>>(Object.create(null));
+
+  const onShowMore = useCallback(
+    (relativePath: string) => {
+      if (!hashId) return;
+      const progress = paginationRef.current?.[relativePath];
+      if (!progress || progress.isLoadingMore) return;
+      // The store flag reaches this callback only after a re-render; this
+      // guard covers a second click before then.
+      const key = `${hashId}:${relativePath}`;
+      if (pendingMorePathsRef.current[key]) return;
+      pendingMorePathsRef.current[key] = true;
+      dispatch(
+        filesTreeListDirectory({
+          hashId,
+          level: 0,
+          path: `/${relativePath}`,
+          offset: progress.loaded,
+        })
+      ).finally(() => {
+        delete pendingMorePathsRef.current[key];
+      });
+    },
+    [hashId, dispatch]
+  );
+
   const onAddToView = useCallback(
     async (node: FsNode) => {
       if (!repositoryPath || !repositoryId || isAddingToView) return;
@@ -365,6 +398,8 @@ export const FilesTreeConnected = ({
     <>
       <FilesTree
         tree={filesTree}
+        pagination={pagination}
+        onShowMore={onShowMore}
         selectedFilePath={selectedFilePath}
         showOutOfView={showOutOfView}
         scrollElement={scrollElement}

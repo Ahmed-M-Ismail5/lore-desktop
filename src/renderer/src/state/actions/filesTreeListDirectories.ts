@@ -3,10 +3,15 @@
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { fromOperationRef } from "@renderer/observability/operationRefs";
+import { MAX_LISTING_PAGE_SIZE } from "@shared/fs";
 
+import { listingKey } from "./listingKey";
+import { childrenAt, fetchListingSpan, listingLimit } from "./listingLimit";
 import { setDirectoryListings } from "../slices/filesTreeSlice";
 
-import type { FsNode } from "@shared/fs";
+import type { SetDirectoryListing } from "../slices/filesTreeSlice";
+import type { RootState } from "../store";
+import type { FsListing, FsListingOptions, FsNode } from "@shared/fs";
 
 // Caps how many directory listings are in flight at once.
 //
@@ -48,6 +53,19 @@ function depthOf(path: string): number {
   return count;
 }
 
+function parentOf(path: string): string | null {
+  if (path === "/") return null;
+  const idx = path.lastIndexOf("/");
+  return idx <= 0 ? "/" : path.slice(0, idx);
+}
+
+function hasMissingChild(
+  present: Record<string, true>,
+  required: string[]
+): boolean {
+  return required.some((relPath) => !present[relPath]);
+}
+
 // Loads many directories and commits them in a single store mutation: one
 // dispatch per directory invalidates the expensive file-tree selector each time.
 //
@@ -59,9 +77,16 @@ function depthOf(path: string): number {
 // and commits against it, acts on `failedPaths`. Total failure still rejects.
 export const filesTreeListDirectories = createAsyncThunk<
   DirectoryListingsResult,
-  { hashId: string; paths: string[]; operation?: string }
+  {
+    hashId: string;
+    paths: string[];
+    // Entries (changed files, a navigation target and its ancestors) that must
+    // be present in their parent's listing; truncated parents are paged forward.
+    requiredPaths?: string[];
+    operation?: string;
+  }
 >("filesTree/listDirectories", async (args, thunkApi) => {
-  const { hashId, paths, operation: operationRef } = args;
+  const { hashId, paths, requiredPaths = [], operation: operationRef } = args;
   const operation = fromOperationRef(operationRef);
   // Shallowest first: the reducer drops a listing whose parent isn't grafted yet.
   const ordered = [...new Set(paths.map(normalize))].sort((a, b) => {
@@ -69,23 +94,39 @@ export const filesTreeListDirectories = createAsyncThunk<
     return depth !== 0 ? depth : a.localeCompare(b);
   });
 
-  if (ordered.length === 0) return { failedPaths: [] };
+  if (ordered.length === 0 && requiredPaths.length === 0) {
+    return { failedPaths: [] };
+  }
 
   // A worker pool rather than fixed chunks, so one slow directory doesn't idle
   // the other slots. Results land by index to keep the shallowest-first order.
   // Unset entry = failed read.
-  const results: (FsNode[] | undefined)[] = new Array(ordered.length);
+  const filesTreeState = (thunkApi.getState() as RootState).filesTree;
+  const progress = filesTreeState.pagination?.[hashId];
+  const fetchPage = (path: string, options: FsListingOptions) =>
+    operation
+      ? operation.ipc("getRepositoryFs", () =>
+          window.api.getRepositoryFs(0, path, options)
+        )
+      : window.api.getRepositoryFs(0, path, options);
+
+  const results: (FsListing | undefined)[] = new Array(ordered.length);
   let next = 0;
   const worker = async () => {
     while (next < ordered.length) {
       const index = next++;
       try {
         const path = ordered[index];
-        results[index] = await (operation
-          ? operation.ipc("getRepositoryFs", () =>
-              window.api.getRepositoryFs(0, path)
-            )
-          : window.api.getRepositoryFs(0, path));
+        const targetCount = listingLimit(
+          progress,
+          path,
+          undefined,
+          filesTreeState.list?.[hashId]
+        );
+        results[index] = await fetchListingSpan(
+          (options) => fetchPage(path, options),
+          targetCount
+        );
       } catch {
         // Reported via failedPaths below.
       }
@@ -99,12 +140,129 @@ export const filesTreeListDirectories = createAsyncThunk<
     )
   );
 
-  const listings: { path: string; nodes: FsNode[] }[] = [];
+  const requiredByParent: Record<string, string[]> = Object.create(null);
+  const indexByPath: Record<string, number> = Object.create(null);
+  for (let i = 0; i < ordered.length; i++) {
+    indexByPath[ordered[i]] = i;
+    const parent = parentOf(ordered[i]);
+    if (parent) {
+      (requiredByParent[parent] ??= []).push(listingKey(ordered[i]));
+    }
+  }
+
+  // If a parent is truncated before a child requested in this batch, page the
+  // parent forward so applyDirectoryListing can find and graft the child.
+  const extraParentListings: SetDirectoryListing[] = [];
+  // Required children whose ancestor page failed to load: they cannot graft.
+  const unreachable: Record<string, true> = Object.create(null);
+  for (const required of new Set(requiredPaths.map(normalize))) {
+    const parent = parentOf(required);
+    if (parent) (requiredByParent[parent] ??= []).push(listingKey(required));
+  }
+  const parentsToCheck = Object.keys(requiredByParent).sort((a, b) => {
+    const depth = depthOf(a) - depthOf(b);
+    return depth !== 0 ? depth : a.localeCompare(b);
+  });
+
+  for (const parent of parentsToCheck) {
+    const required = requiredByParent[parent];
+    const batchIdx = indexByPath[parent];
+    if (batchIdx !== undefined) {
+      const listing = results[batchIdx];
+      if (!listing || listing.entries.length >= listing.totalCount) continue;
+      const present: Record<string, true> = Object.create(null);
+      for (const node of listing.entries) present[node.relativePath] = true;
+      if (!hasMissingChild(present, required)) continue;
+
+      const entries = [...listing.entries];
+      let totalCount = listing.totalCount;
+      let failed = false;
+      while (
+        entries.length < totalCount &&
+        hasMissingChild(present, required)
+      ) {
+        try {
+          const more = await fetchPage(parent, {
+            offset: entries.length,
+            limit: MAX_LISTING_PAGE_SIZE,
+          });
+          totalCount = more.totalCount;
+          if (more.entries.length === 0) break;
+          for (const node of more.entries) {
+            present[node.relativePath] = true;
+            entries.push(node);
+          }
+        } catch {
+          failed = true;
+          break;
+        }
+      }
+      if (failed && hasMissingChild(present, required)) {
+        for (const key of required) if (!present[key]) unreachable[key] = true;
+      }
+      results[batchIdx] = { entries, totalCount };
+      continue;
+    }
+
+    const parentProgress = progress?.[listingKey(parent)];
+    if (!parentProgress || parentProgress.loaded >= parentProgress.total) {
+      continue;
+    }
+    const existing = childrenAt(filesTreeState.list?.[hashId], parent);
+    if (!existing) continue;
+    const present: Record<string, true> = Object.create(null);
+    for (const node of existing) present[node.relativePath] = true;
+    if (!hasMissingChild(present, required)) continue;
+
+    const initialOffset = parentProgress.loaded;
+    const extra: FsNode[] = [];
+    let totalCount = parentProgress.total;
+    let failed = false;
+    while (
+      initialOffset + extra.length < totalCount &&
+      hasMissingChild(present, required)
+    ) {
+      try {
+        const more = await fetchPage(parent, {
+          offset: initialOffset + extra.length,
+          limit: MAX_LISTING_PAGE_SIZE,
+        });
+        totalCount = more.totalCount;
+        if (more.entries.length === 0) break;
+        for (const node of more.entries) {
+          present[node.relativePath] = true;
+          extra.push(node);
+        }
+      } catch {
+        failed = true;
+        break;
+      }
+    }
+    if (failed && hasMissingChild(present, required)) {
+      for (const key of required) if (!present[key]) unreachable[key] = true;
+    }
+    if (extra.length > 0) {
+      extraParentListings.push({
+        path: parent,
+        nodes: extra,
+        totalCount,
+        offset: initialOffset,
+      });
+    }
+  }
+
+  const listings: SetDirectoryListing[] = [...extraParentListings];
   const failedPaths: string[] = [];
   for (let i = 0; i < ordered.length; i++) {
-    const nodes = results[i];
-    if (nodes) {
-      listings.push({ path: ordered[i], nodes });
+    const listing = results[i];
+    if (unreachable[listingKey(ordered[i])]) {
+      failedPaths.push(ordered[i]);
+    } else if (listing) {
+      listings.push({
+        path: ordered[i],
+        nodes: listing.entries,
+        totalCount: listing.totalCount,
+      });
     } else {
       failedPaths.push(ordered[i]);
     }
@@ -112,7 +270,7 @@ export const filesTreeListDirectories = createAsyncThunk<
 
   // Total failure is a real error (repo unloaded, handlers gone) and must not
   // present as an empty tree.
-  if (listings.length === 0) {
+  if (listings.length === 0 && ordered.length > 0) {
     throw new Error(
       `No directory listing succeeded (${failedPaths.length} failed)`
     );

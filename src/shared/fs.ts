@@ -55,6 +55,31 @@ export type FsNode = {
   isNestedRepository?: boolean;
 };
 
+export type FsListingOptions = { offset?: number; limit?: number };
+
+// One page of a directory's entries; totalCount covers every listed entry,
+// not just this page.
+export type FsListing = { entries: FsNode[]; totalCount: number };
+
+export const DEFAULT_LISTING_PAGE_SIZE = 1000;
+// Caps caller-supplied limits so one reply stays bounded.
+export const MAX_LISTING_PAGE_SIZE = 5000;
+
+export function clampListingPage(options?: FsListingOptions): {
+  offset: number;
+  limit: number;
+} {
+  const finite = (v: unknown, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.floor(v) : fallback;
+  return {
+    offset: Math.max(0, finite(options?.offset, 0)),
+    limit: Math.min(
+      MAX_LISTING_PAGE_SIZE,
+      Math.max(1, finite(options?.limit, DEFAULT_LISTING_PAGE_SIZE))
+    ),
+  };
+}
+
 export type UassetMetadataTag = {
   key: string;
   value: string;

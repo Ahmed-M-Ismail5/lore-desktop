@@ -14,7 +14,8 @@ import type {
   DirectoryPickPurpose,
   FsChangeSet,
   FsFile,
-  FsNode,
+  FsListing,
+  FsListingOptions,
   OpenDirectoryResult,
   OpenFileOptions,
   OpenFileResult,
@@ -94,7 +95,11 @@ export interface Api {
   }>;
   getPathBasename(path: string): Promise<string>;
   normalizeRepositoryPath(path: string): Promise<string>;
-  getRepositoryFs(level: number, path?: string): Promise<FsNode[]>;
+  getRepositoryFs(
+    level: number,
+    path?: string,
+    options?: FsListingOptions
+  ): Promise<FsListing>;
   loadRepositoryFile(
     path: string,
     options?: { force?: boolean }
@@ -334,8 +339,8 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.GET_PATH_BASENAME, path),
   normalizeRepositoryPath: (path) =>
     ipcRenderer.invoke(ipcEvent.NORMALIZE_REPOSITORY_PATH, path),
-  getRepositoryFs: (level, path) =>
-    ipcRenderer.invoke(ipcEvent.GET_REPOSITORY_FS, level, path),
+  getRepositoryFs: (level, path, options) =>
+    ipcRenderer.invoke(ipcEvent.GET_REPOSITORY_FS, level, path, options),
   loadRepository: (path) => ipcRenderer.invoke(ipcEvent.LOAD_REPOSITORY, path),
   unloadRepository: () => ipcRenderer.invoke(ipcEvent.UNLOAD_REPOSITORY),
   loadRepositoryFile: (path, options) =>

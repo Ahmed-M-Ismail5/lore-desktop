@@ -39,7 +39,9 @@ const REPO_PATH = "/repos/load-guard";
 
 // Directory listings are the observable side effect of the load, so counting
 // them avoids mocking the thunk (the slice reads its .pending/.fulfilled).
-const getRepositoryFs = vi.fn(() => Promise.resolve([]));
+const getRepositoryFs = vi.fn(() =>
+  Promise.resolve({ entries: [], totalCount: 0 })
+);
 
 const makeFile = (path: string) =>
   ({
@@ -85,6 +87,8 @@ const statusRead = (
     "req",
     { path: REPO_PATH }
   );
+
+const page = (entries: unknown[]) => ({ entries, totalCount: entries.length });
 
 const dirNode = (relativePath: string) => ({
   name: relativePath.split("/").pop(),
@@ -255,7 +259,7 @@ describe("SubmitFlowFilesTreeConnected staged-directory load guard", () => {
     getRepositoryFs.mockImplementation(((_level: unknown, path: unknown) =>
       path === "/other"
         ? Promise.reject(new Error("vanished"))
-        : Promise.resolve([])) as never);
+        : Promise.resolve({ entries: [], totalCount: 0 })) as never);
 
     const store = makeStore();
     act(() => {
@@ -326,13 +330,13 @@ describe("SubmitFlowFilesTreeConnected staged-directory load guard", () => {
     let otherFails = true;
     getRepositoryFs.mockImplementation(((_level: unknown, path: unknown) => {
       if (path === "/")
-        return Promise.resolve([dirNode("src"), dirNode("other")]);
-      if (path === "/src") return Promise.resolve([fileNode("src/a.ts")]);
+        return Promise.resolve(page([dirNode("src"), dirNode("other")]));
+      if (path === "/src") return Promise.resolve(page([fileNode("src/a.ts")]));
       if (path === "/other")
         return otherFails
           ? Promise.reject(new Error("vanished"))
-          : Promise.resolve([fileNode("other/b.ts")]);
-      return Promise.resolve([]);
+          : Promise.resolve(page([fileNode("other/b.ts")]));
+      return Promise.resolve({ entries: [], totalCount: 0 });
     }) as never);
 
     const store = makeStore();
@@ -386,7 +390,7 @@ describe("SubmitFlowFilesTreeConnected staged-directory load guard", () => {
     getRepositoryFs.mockImplementation(((_level: unknown, path: unknown) =>
       path === "/other"
         ? Promise.reject(new Error("vanished"))
-        : Promise.resolve([])) as never);
+        : Promise.resolve({ entries: [], totalCount: 0 })) as never);
 
     const store = makeStore();
     act(() => {
@@ -402,7 +406,8 @@ describe("SubmitFlowFilesTreeConnected staged-directory load guard", () => {
     for (let i = 0; i < 3; i++) await act(async () => {});
     expect(store.getState().alertBanners.alerts).toHaveLength(1);
 
-    getRepositoryFs.mockImplementation((() => Promise.resolve([])) as never);
+    getRepositoryFs.mockImplementation((() =>
+      Promise.resolve({ entries: [], totalCount: 0 })) as never);
     act(() => {
       store.dispatch(statusRead("rev-remote", "stale-2"));
     });
@@ -415,7 +420,7 @@ describe("SubmitFlowFilesTreeConnected staged-directory load guard", () => {
 
   const listingsByPath = (byPath: Record<string, unknown[]>) =>
     ((_level: unknown, path: unknown) =>
-      Promise.resolve(byPath[path as string] ?? [])) as never;
+      Promise.resolve(page(byPath[path as string] ?? []))) as never;
 
   const listedPaths = () => getRepositoryFs.mock.calls.map((call) => call[1]);
 

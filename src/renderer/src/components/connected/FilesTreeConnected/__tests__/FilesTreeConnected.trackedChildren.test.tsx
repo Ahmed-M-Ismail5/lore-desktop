@@ -357,16 +357,19 @@ describe("FilesTreeConnected — tracked-children fetch (ref 25958 full fix)", (
     act(() => {
       store.dispatch(
         filesTreeListDirectory.fulfilled(
-          [
-            {
-              name: "weapons",
-              relativePath: "weapons",
-              fullPath: `${REPO_PATH}/weapons`,
-              type: "directory",
-              isFetched: true,
-              children: [],
-            },
-          ],
+          {
+            entries: [
+              {
+                name: "weapons",
+                relativePath: "weapons",
+                fullPath: `${REPO_PATH}/weapons`,
+                type: "directory",
+                isFetched: true,
+                children: [],
+              },
+            ],
+            totalCount: 1,
+          },
           "req-seed",
           { hashId: REVISION, path: "/" }
         )
@@ -415,16 +418,19 @@ describe("FilesTreeConnected — tracked-children fetch (ref 25958 full fix)", (
     act(() => {
       store.dispatch(
         filesTreeListDirectory.fulfilled(
-          [
-            {
-              name: "weapons",
-              relativePath: "weapons",
-              fullPath: `${REPO_PATH}/weapons`,
-              type: "directory",
-              isFetched: true,
-              children: [],
-            },
-          ],
+          {
+            entries: [
+              {
+                name: "weapons",
+                relativePath: "weapons",
+                fullPath: `${REPO_PATH}/weapons`,
+                type: "directory",
+                isFetched: true,
+                children: [],
+              },
+            ],
+            totalCount: 1,
+          },
           "req-seed",
           { hashId: REVISION, path: "/" }
         )
@@ -479,10 +485,14 @@ describe("FilesTreeConnected — tracked-children fetch (ref 25958 full fix)", (
     // it since the attempt above already failed.
     await act(async () => {
       store.dispatch(
-        filesTreeListDirectory.fulfilled([], "req-unrelated", {
-          hashId: REVISION,
-          path: "/elsewhere",
-        })
+        filesTreeListDirectory.fulfilled(
+          { entries: [], totalCount: 0 },
+          "req-unrelated",
+          {
+            hashId: REVISION,
+            path: "/elsewhere",
+          }
+        )
       );
       await Promise.resolve();
     });

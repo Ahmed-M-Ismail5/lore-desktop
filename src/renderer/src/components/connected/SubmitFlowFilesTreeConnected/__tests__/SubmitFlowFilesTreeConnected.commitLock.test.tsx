@@ -197,7 +197,9 @@ describe("SubmitFlowFilesTreeConnected commit lock", () => {
     capturedCheckbox.length = 0;
     recorded = [];
     (window as unknown as { api: unknown }).api = {
-      getRepositoryFs: vi.fn(() => Promise.resolve([])),
+      getRepositoryFs: vi.fn(() =>
+        Promise.resolve({ entries: [], totalCount: 0 })
+      ),
     };
   });
 

@@ -90,6 +90,7 @@ function createTestStore(
       filesTree: {
         list: { [REVISION]: nodes },
         loadingDirs: {},
+        pagination: Object.create(null),
         trackedChildren: Object.create(null),
       },
     },

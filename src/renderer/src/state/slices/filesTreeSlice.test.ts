@@ -73,10 +73,14 @@ describe("filesTreeSlice", () => {
       mockFile("readme.md", "readme.md"),
     ];
 
-    const action = filesTreeListDirectory.fulfilled(payload, "req-1", {
-      hashId,
-      path: "/",
-    });
+    const action = filesTreeListDirectory.fulfilled(
+      { entries: payload, totalCount: payload.length },
+      "req-1",
+      {
+        hashId,
+        path: "/",
+      }
+    );
 
     test(initialState, action, {
       ...initialState,
@@ -104,7 +108,7 @@ describe("filesTreeSlice", () => {
     ];
 
     const action = filesTreeListDirectory.fulfilled(
-      nestedChildren,
+      { entries: nestedChildren, totalCount: nestedChildren.length },
       "req-2",
       // Verify normalization
       { hashId, path: "\\src\\" }
@@ -944,6 +948,93 @@ describe("filesTreeSlice", () => {
           filesTreeLoadFile.rejected(new Error("load failed"), "req-2", arg)
         )
       ).not.toThrow();
+    });
+  });
+
+  describe("pagination", () => {
+    const first = [mockFile("a", "big/a"), mockFile("b", "big/b")];
+    const second = [mockFile("c", "big/c"), mockFile("b", "big/b")];
+    const seeded = () => ({
+      ...initialState,
+      list: { [hashId]: [mockDir("big", "big")] },
+    });
+    const list = (entries: FsNode[], totalCount: number, offset?: number) =>
+      filesTreeListDirectory.fulfilled({ entries, totalCount }, "req", {
+        hashId,
+        path: "/big",
+        ...(offset === undefined ? {} : { offset }),
+      });
+
+    it("records progress for a truncated listing", () => {
+      const state = reducer(seeded(), list(first, 5));
+      expect(state.pagination[hashId].big).toEqual({
+        total: 5,
+        loaded: 2,
+        isLoadingMore: false,
+      });
+    });
+
+    it("appends the next page without duplicates and drops progress when complete", () => {
+      let state = reducer(seeded(), list(first, 3));
+      state = reducer(
+        state,
+        filesTreeListDirectory.pending("req", {
+          hashId,
+          path: "/big",
+          offset: 2,
+        })
+      );
+      expect(state.pagination[hashId].big.isLoadingMore).toBe(true);
+
+      state = reducer(state, list(second, 3, 2));
+      expect(state.list[hashId][0].children?.map((n) => n.name)).toEqual([
+        "a",
+        "b",
+        "c",
+      ]);
+      expect(state.pagination[hashId]?.big).toBeUndefined();
+    });
+
+    it("clears the loading flag when the page request fails", () => {
+      let state = reducer(seeded(), list(first, 5));
+      const arg = { hashId, path: "/big", offset: 2 };
+      state = reducer(state, filesTreeListDirectory.pending("req", arg));
+      state = reducer(
+        state,
+        filesTreeListDirectory.rejected(new Error("x"), "req", arg)
+      );
+      expect(state.pagination[hashId].big.isLoadingMore).toBe(false);
+    });
+
+    it("replaces the listing on a refresh without an offset", () => {
+      let state = reducer(seeded(), list(first, 5));
+      state = reducer(state, list([first[0]], 1));
+      expect(state.list[hashId][0].children).toHaveLength(1);
+      expect(state.pagination[hashId]?.big).toBeUndefined();
+    });
+
+    it("preserves concurrently appended pages when a narrower refresh lands late", () => {
+      let state = reducer(seeded(), list(first, 4));
+      state = reducer(
+        state,
+        list([mockFile("c", "big/c"), mockFile("d", "big/d")], 4, 2)
+      );
+      expect(state.list[hashId][0].children?.map((n) => n.name)).toEqual([
+        "a",
+        "b",
+        "c",
+        "d",
+      ]);
+
+      // A refresh that started before page 2 landed fulfills with only page 1.
+      state = reducer(state, list(first, 4));
+      expect(state.list[hashId][0].children?.map((n) => n.name)).toEqual([
+        "a",
+        "b",
+        "c",
+        "d",
+      ]);
+      expect(state.pagination[hashId]?.big).toBeUndefined();
     });
   });
 });

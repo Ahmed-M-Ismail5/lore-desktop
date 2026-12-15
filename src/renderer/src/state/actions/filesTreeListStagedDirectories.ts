@@ -4,7 +4,10 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 
 import { filesTreeListDirectories } from "./filesTreeListDirectories";
-import { lastLoadedRepositoryRevisionLocalSelector } from "../selectors/lastLoadedRepositorySelector";
+import {
+  lastLoadedRepositoryRevisionLocalSelector,
+  lastLoadedRepositoryStatusFilesSelector,
+} from "../selectors/lastLoadedRepositorySelector";
 import { selectMissingStagedDirectories } from "../selectors/missingStagedDirectoriesSelector";
 import { setDirectoryListings } from "../slices/filesTreeSlice";
 
@@ -40,7 +43,16 @@ export const filesTreeListStagedDirectories = createAsyncThunk<
   // even when it rejected, which would let a total listing failure fulfil
   // this thunk and render the tree with no listings.
   const { failedPaths } = await thunkApi
-    .dispatch(filesTreeListDirectories({ hashId, paths }))
+    .dispatch(
+      filesTreeListDirectories({
+        hashId,
+        paths,
+        // Changed files past the first page of their folder must still be listed.
+        requiredPaths: (
+          lastLoadedRepositoryStatusFilesSelector(getState()) ?? []
+        ).map((file) => file.path),
+      })
+    )
     .unwrap();
 
   return {

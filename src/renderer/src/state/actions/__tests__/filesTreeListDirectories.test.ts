@@ -297,4 +297,80 @@ describe("filesTreeListDirectories", () => {
 
     expect(getRepositoryFs).toHaveBeenCalledTimes(1);
   });
+
+  it("reports a parent whose further page fails but still commits its first page", async () => {
+    getRepositoryFs.mockImplementation(
+      (_level: unknown, _path: unknown, options?: { offset?: number }) =>
+        options?.offset === 1
+          ? Promise.reject(new Error("page failed"))
+          : Promise.resolve({
+              entries: [
+                { name: "a.ts", relativePath: "src/a.ts", type: "file" },
+              ],
+              totalCount: 2,
+            })
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const dispatch = vi.fn();
+    const action = await filesTreeListDirectories({
+      hashId: "rev-1",
+      paths: ["/src"],
+      requiredPaths: ["/src/z.ts"],
+    })(dispatch, () => ({ filesTree: { pagination: {} } }), undefined);
+
+    expect(action.payload).toEqual({ failedPaths: ["/src"] });
+    const listings = listingAction(dispatch).action.payload.listings;
+    expect(listings[0].nodes.map((n: { name: string }) => n.name)).toEqual([
+      "a.ts",
+    ]);
+  });
+
+  it("reports an already-listed parent whose further page fails", async () => {
+    getRepositoryFs.mockImplementation(
+      (_level: unknown, _path: unknown, options?: { offset?: number }) =>
+        options?.offset === 1
+          ? Promise.resolve({
+              entries: [
+                { name: "b.ts", relativePath: "src/b.ts", type: "file" },
+              ],
+              totalCount: 3,
+            })
+          : Promise.reject(new Error("page failed"))
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const dispatch = vi.fn();
+    const action = await filesTreeListDirectories({
+      hashId: "rev-1",
+      paths: [],
+      requiredPaths: ["/src/z.ts"],
+    })(
+      dispatch,
+      () => ({
+        filesTree: {
+          list: {
+            "rev-1": [
+              {
+                name: "src",
+                relativePath: "src",
+                type: "directory",
+                children: [
+                  { name: "a.ts", relativePath: "src/a.ts", type: "file" },
+                ],
+              },
+            ],
+          },
+          pagination: {
+            "rev-1": { src: { loaded: 1, total: 3, isLoadingMore: false } },
+          },
+        },
+      }),
+      undefined
+    );
+
+    expect(action.payload).toEqual({ failedPaths: ["/src"] });
+    const nodes = listingAction(dispatch).action.payload.listings[0].nodes;
+    expect(nodes.map((n: { name: string }) => n.name)).toContain("b.ts");
+  });
 });

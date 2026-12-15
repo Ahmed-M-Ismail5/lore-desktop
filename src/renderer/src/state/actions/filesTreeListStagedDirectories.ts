@@ -8,7 +8,11 @@ import {
   lastLoadedRepositoryRevisionLocalSelector,
   lastLoadedRepositoryStatusFilesSelector,
 } from "../selectors/lastLoadedRepositorySelector";
-import { selectMissingStagedDirectories } from "../selectors/missingStagedDirectoriesSelector";
+import {
+  requiredPathOf,
+  selectMissingStagedDirectories,
+  selectUnlistedStagedDirectories,
+} from "../selectors/missingStagedDirectoriesSelector";
 import { setDirectoryListings } from "../slices/filesTreeSlice";
 
 import type { DirectoryListingsResult } from "./filesTreeListDirectories";
@@ -30,14 +34,18 @@ export const filesTreeListStagedDirectories = createAsyncThunk<
 >("filesTree/listStagedDirectories", async (_, thunkApi) => {
   const getState = thunkApi.getState as () => RootState;
   const hashId = lastLoadedRepositoryRevisionLocalSelector(getState()) ?? "";
-  const paths = selectMissingStagedDirectories(getState());
+  const missing = selectMissingStagedDirectories(getState());
 
   // Nothing to list, but the bucket must still be created: the tree reads it
   // and the retry link needs one to drop.
-  if (paths.length === 0) {
+  if (missing.length === 0) {
     thunkApi.dispatch(setDirectoryListings({ hashId, listings: [] }));
     return { failedPaths: [], stillMissing: [] };
   }
+
+  // Truncated listed folders are not re-listed: requiredPaths pages them
+  // forward from their loaded offset.
+  const paths = selectUnlistedStagedDirectories(getState());
 
   // unwrap(), not bare await: dispatching a thunk resolves with the action
   // even when it rejected, which would let a total listing failure fulfil
@@ -50,7 +58,9 @@ export const filesTreeListStagedDirectories = createAsyncThunk<
         // Changed files past the first page of their folder must still be listed.
         requiredPaths: (
           lastLoadedRepositoryStatusFilesSelector(getState()) ?? []
-        ).map((file) => file.path),
+        )
+          .map(requiredPathOf)
+          .filter(Boolean),
       })
     )
     .unwrap();

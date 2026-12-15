@@ -155,6 +155,9 @@ export const filesTreeListDirectories = createAsyncThunk<
   const extraParentListings: SetDirectoryListing[] = [];
   // Required children whose ancestor page failed to load: they cannot graft.
   const unreachable: Record<string, true> = Object.create(null);
+  // Parents whose further page failed while a required entry was missing; they
+  // are reported without dropping the pages already read.
+  const pagingFailed: Record<string, true> = Object.create(null);
   for (const required of new Set(requiredPaths.map(normalize))) {
     const parent = parentOf(required);
     if (parent) (requiredByParent[parent] ??= []).push(listingKey(required));
@@ -199,6 +202,7 @@ export const filesTreeListDirectories = createAsyncThunk<
       }
       if (failed && hasMissingChild(present, required)) {
         for (const key of required) if (!present[key]) unreachable[key] = true;
+        pagingFailed[parent] = true;
       }
       results[batchIdx] = { entries, totalCount };
       continue;
@@ -240,6 +244,7 @@ export const filesTreeListDirectories = createAsyncThunk<
     }
     if (failed && hasMissingChild(present, required)) {
       for (const key of required) if (!present[key]) unreachable[key] = true;
+      pagingFailed[parent] = true;
     }
     if (extra.length > 0) {
       extraParentListings.push({
@@ -258,6 +263,7 @@ export const filesTreeListDirectories = createAsyncThunk<
     if (unreachable[listingKey(ordered[i])]) {
       failedPaths.push(ordered[i]);
     } else if (listing) {
+      if (pagingFailed[ordered[i]]) failedPaths.push(ordered[i]);
       listings.push({
         path: ordered[i],
         nodes: listing.entries,
@@ -266,6 +272,10 @@ export const filesTreeListDirectories = createAsyncThunk<
     } else {
       failedPaths.push(ordered[i]);
     }
+  }
+
+  for (const parent of Object.keys(pagingFailed)) {
+    if (indexByPath[parent] === undefined) failedPaths.push(parent);
   }
 
   // Total failure is a real error (repo unloaded, handlers gone) and must not

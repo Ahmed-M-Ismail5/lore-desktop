@@ -164,4 +164,46 @@ describe("filesTreeListStagedDirectories", () => {
     expect(action.type).toBe("filesTree/listStagedDirectories/rejected");
     expect(action.error?.message).toBe("load failed");
   });
+
+  // A listed folder cut to a page is paged forward through requiredPaths, not
+  // re-listed, so only the changed file's path is handed to the inner load.
+  it("pages a truncated listed folder for a changed file past page one", async () => {
+    const dispatch = vi.fn(() => ({
+      unwrap: () => Promise.resolve({ failedPaths: [] }),
+    }));
+    const node = (relativePath: string, children?: unknown[]) => ({
+      name: relativePath,
+      relativePath,
+      type: children ? "directory" : "file",
+      isFetched: !!children,
+      children,
+    });
+    const getState = () =>
+      ({
+        filesTree: {
+          list: { "rev-local-1": [node("src", [node("src/a.ts")])] },
+          pagination: {
+            "rev-local-1": {
+              src: { loaded: 1, total: 2, isLoadingMore: false },
+            },
+          },
+        },
+        repositories: {
+          lastLoadedRepositoryHash: "repo-1",
+          list: {
+            "repo-1": {
+              statusFiles: [{ path: "src/z.ts", type: LoreNodeType.FILE }],
+              statusRevision: { revisionLocal: "rev-local-1" },
+            },
+          },
+        },
+      }) as unknown as RootState;
+
+    await filesTreeListStagedDirectories()(dispatch, getState, undefined);
+
+    const { count, arg } = requested(dispatch);
+    expect(count).toBe(1);
+    expect(arg.paths).toEqual([]);
+    expect(arg.requiredPaths).toEqual(["src/z.ts"]);
+  });
 });

@@ -71,6 +71,11 @@ import {
   BASE_SCALE,
   DEFAULT_LABEL_INTERVAL,
 } from "../../utils/graph/constants";
+import {
+  CULL_BUFFER_PX,
+  cullBoundsForViewport,
+  sameCullBounds,
+} from "../../utils/graph/cullBounds";
 import { cullGraph } from "../../utils/graph/culling";
 import {
   ARCHIVED_LINEAGE_HEX,
@@ -111,6 +116,7 @@ import type {
   TGraphNode,
 } from "../../types/types";
 import type { IAppearanceContext } from "../../utils/graph/appearance/appearanceCache";
+import type { ICullBounds } from "../../utils/graph/culling";
 import type { HexColor } from "../../utils/graph/getColorFromString";
 import type {
   IRenderEdge,
@@ -768,29 +774,18 @@ export const RevisionsGraphConnected = ({
     return result;
   }, [graphStructure.branches, revealedArchivedBranchIdLookup]);
 
+  const visibilityBoundsRef = useRef<ICullBounds | null>(null);
   const visibilityBounds = useMemo(() => {
-    const VISIBILITY_BUFFER_PX = 200;
-    if (viewportDimensions.width === 0 || viewportDimensions.height === 0) {
-      return {
-        minX: -Infinity,
-        maxX: Infinity,
-        minY: -Infinity,
-        maxY: Infinity,
-      };
-    }
-    return {
-      minX: -viewport.x / viewport.scale - VISIBILITY_BUFFER_PX,
-      maxX:
-        -viewport.x / viewport.scale +
-        viewportDimensions.width / viewport.scale +
-        VISIBILITY_BUFFER_PX,
-      minY: -viewport.y / viewport.scale - VISIBILITY_BUFFER_PX,
-      maxY:
-        -viewport.y / viewport.scale +
-        viewportDimensions.height / viewport.scale +
-        VISIBILITY_BUFFER_PX,
-    };
+    const next = cullBoundsForViewport(viewport, viewportDimensions);
+    const previous = visibilityBoundsRef.current;
+    if (previous && sameCullBounds(previous, next)) return previous;
+    visibilityBoundsRef.current = next;
+    return next;
   }, [viewport, viewportDimensions]);
+  const viewportMinX =
+    viewportDimensions.width === 0 || viewportDimensions.height === 0
+      ? -Infinity
+      : -viewport.x / viewport.scale - CULL_BUFFER_PX;
 
   const culledGraph = useMemo(
     () =>
@@ -829,7 +824,7 @@ export const RevisionsGraphConnected = ({
     }
     if (
       !shouldTriggerProgressiveLoad({
-        viewportMinX: visibilityBounds.minX,
+        viewportMinX,
         leftmostLoadedX: loadedRevisionXBounds.min,
         rightmostLoadedX: loadedRevisionXBounds.max,
       })
@@ -839,7 +834,7 @@ export const RevisionsGraphConnected = ({
 
     dispatch(progressiveLoadRequested());
   }, [
-    visibilityBounds.minX,
+    viewportMinX,
     loadedRevisionXBounds,
     progressiveLoadStatus,
     graphVisible,

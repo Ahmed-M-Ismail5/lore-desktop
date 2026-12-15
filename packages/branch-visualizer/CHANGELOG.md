@@ -6,6 +6,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ### Fixed
 
+- Panning the graph on a repository with thousands of branches no longer stutters. The visible area is recalculated once per 200 pixels of movement instead of on every mouse move, each of which walked the whole graph.
 - With `revisionBatchSize` set, the first walk of each branch other than the current one waits for the current branch's first batch and stops at its oldest revision, as without the prop. Each branch used to load a full batch at startup, which on repositories with thousands of branches ran the graph out of memory.
 
 ## [2.4.0] - 2026-12-14

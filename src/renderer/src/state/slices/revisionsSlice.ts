@@ -53,6 +53,8 @@ export const REVISION_BRANCH_EVICTION_TARGET = 3072;
 export type RevisionRecency = {
   tick: number;
   count: number;
+  // Total buckets evicted; lets observers detect an eviction without scanning.
+  evictions?: number;
   lastUsed: { [shard: string]: Record<string, number> };
 };
 
@@ -214,10 +216,12 @@ const evictLeastRecentlyUsed = (
   }
   candidates.sort((a, b) => a[1] - b[1]);
   const excess = recency.count - REVISION_BRANCH_EVICTION_TARGET;
-  for (const [branchId] of candidates.slice(0, Math.max(excess, 0))) {
+  const victims = candidates.slice(0, Math.max(excess, 0));
+  for (const [branchId] of victims) {
     deleteBranchRevisions(buckets, branchId);
     untrackBranch(state, repositoryId, branchId);
   }
+  recency.evictions = (recency.evictions ?? 0) + victims.length;
 };
 
 const revisionsSlice = createSlice({

@@ -64,6 +64,27 @@ function withoutUnlistedRepositories(
   return action;
 }
 
+// Compares per-repository eviction counters, so a flush that evicts nothing
+// costs one lookup per written repository instead of a slot scan.
+function evictedBuckets(
+  before: RootState,
+  after: RootState,
+  action: ReturnType<typeof loreRevisionHistoryEntries>
+): boolean {
+  const repositoryIds = new Set(
+    action.payload.entries.map((entry) => entry.metadata.repositoryId)
+  );
+  for (const repositoryId of repositoryIds) {
+    if (
+      (after.revisions.recency[repositoryId]?.evictions ?? 0) !==
+      (before.revisions.recency[repositoryId]?.evictions ?? 0)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Slices keyed by repository id only grow; this drops what nothing can read
 // again: a removed repository's state, late Lore events for it, and the
 // revision histories of branches that no longer exist.
@@ -86,14 +107,16 @@ export const repositoryStatePruneMiddleware: Middleware =
       return result;
     }
 
+    const before = storeApi.getState();
     const result = next(action);
 
     if (
-      loreRevisionHistoryEntries.match(action) ||
       revisionBucketsPruned.match(action) ||
-      repositoryStateRemoved.match(action)
+      repositoryStateRemoved.match(action) ||
+      (loreRevisionHistoryEntries.match(action) &&
+        evictedBuckets(before, storeApi.getState(), action))
     ) {
-      releaseEvictedRevisionSelectors(storeApi.getState());
+      releaseEvictedRevisionSelectors(before, storeApi.getState());
     }
 
     if (!activeRevisionsBranchChanged.match(action)) {

@@ -149,17 +149,28 @@ export function repositorySelectorSlot(repositoryId: string) {
   return (repositorySelectorSlots[repositoryId] ??= {});
 }
 
-// Drops memoized selector results for buckets no longer in state, so evicted
-// or pruned revisions are not kept alive by selector caches.
-export function releaseEvictedRevisionSelectors(state: RootState) {
+// Drops memoized selector results for buckets that existed in `previous` and
+// are gone from `state`, so evicted or pruned revisions are not kept alive by
+// selector caches. Slots for branches that never had a bucket stay, so their
+// selector identity holds while a load is pending.
+export function releaseEvictedRevisionSelectors(
+  previous: RootState,
+  state: RootState
+) {
+  const before = previous.revisions.list;
   const list = state.revisions.list;
   for (const [key, slot] of Object.entries(branchSelectorSlots)) {
-    if (!getBranchRevisions(list[slot.repositoryId], slot.branchId)) {
+    if (
+      getBranchRevisions(before[slot.repositoryId], slot.branchId) &&
+      !getBranchRevisions(list[slot.repositoryId], slot.branchId)
+    ) {
       delete branchSelectorSlots[key];
     }
   }
   for (const repositoryId of Object.keys(repositorySelectorSlots)) {
-    if (!list[repositoryId]) delete repositorySelectorSlots[repositoryId];
+    if (before[repositoryId] && !list[repositoryId]) {
+      delete repositorySelectorSlots[repositoryId];
+    }
   }
 }
 

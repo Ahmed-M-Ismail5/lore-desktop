@@ -31,6 +31,7 @@ const withBaseState = (state: RootState) =>
       list: {},
       selectedRevisionsBranchId: null,
       activeRevisionsBranch: null,
+      recency: {},
       ...state.revisions,
     },
   }) as RootState;
@@ -190,6 +191,61 @@ describe("repositoryStatePruneMiddleware", () => {
         loreRevisionHistoryEntries({ entries: [entry("gone")] })
       );
       expect(allGone.next).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("selector release", () => {
+    const mocks = vi.hoisted(() => ({ release: vi.fn() }));
+    vi.mock("../../selectors/lastLoadedRepositoryRevisionsSelector", () => ({
+      releaseEvictedRevisionSelectors: mocks.release,
+    }));
+
+    const entries = (branches: string[]) =>
+      loreRevisionHistoryEntries({
+        entries: branches.map((branch) => ({
+          event: { revision: `${branch}-rev` } as never,
+          metadata: { repositoryId: "repo-1", branch } as never,
+        })),
+      });
+    const listedRepo = repositories({ k1: { id: "repo-1" } });
+    const withRecency = (evictions: number | undefined) =>
+      ({
+        ...listedRepo,
+        revisions: { recency: { "repo-1": { evictions } } },
+      }) as unknown as RootState;
+
+    const flush = (before: RootState, after: RootState) => {
+      let written = false;
+      const storeApi = {
+        dispatch: vi.fn(),
+        getState: () => withBaseState(written ? after : before),
+      } as unknown as MiddlewareAPI<AppDispatch, RootState>;
+      repositoryStatePruneMiddleware(storeApi)(() => {
+        written = true;
+      })(entries(["a"]));
+    };
+
+    it("skips the slot scan when a flush evicts nothing", () => {
+      mocks.release.mockClear();
+      flush(withRecency(1), withRecency(1));
+      flush(withRecency(undefined), withRecency(undefined));
+      expect(mocks.release).not.toHaveBeenCalled();
+    });
+
+    it("scans when a flush evicts a bucket", () => {
+      mocks.release.mockClear();
+      flush(withRecency(1), withRecency(2));
+      expect(mocks.release).toHaveBeenCalledTimes(1);
+    });
+
+    it("scans after a prune or repository removal", () => {
+      mocks.release.mockClear();
+      run(
+        branchState(false),
+        revisionBucketsPruned({ repositoryId: "repo-1", keepBranchIds: [] })
+      );
+      run(listedRepo, repositoryStateRemoved({ repositoryId: "repo-1" }));
+      expect(mocks.release).toHaveBeenCalledTimes(2);
     });
   });
 });

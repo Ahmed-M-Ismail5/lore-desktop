@@ -3,19 +3,41 @@
 
 import log from "electron-log";
 
-let isShuttingDown = false;
+export const SHUTDOWN_CAP_MS = 20_000;
 
-export const setupShutDown = (app: Electron.App, callback: () => void) => {
+let isShuttingDown = false;
+let isShutDown = false;
+
+export const setupShutDown = (
+  app: Electron.App,
+  callback: () => void | Promise<void>,
+  capMs: number = SHUTDOWN_CAP_MS
+) => {
   const gracefulShutdown = async (event: string) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const capped = new Promise<"capped">((resolve) => {
+      timer = setTimeout(() => resolve("capped"), capMs);
+    });
     try {
-      await callback();
-      log.info(`Graceful shutdown, reason: ${event}`);
+      const outcome = await Promise.race([
+        Promise.resolve(callback()).then(() => "done" as const),
+        capped,
+      ]);
+      if (outcome === "capped") {
+        log.warn(
+          `Graceful shutdown did not finish in ${capMs} ms, reason: ${event}`
+        );
+      } else {
+        log.info(`Graceful shutdown, reason: ${event}`);
+      }
     } catch (err) {
       log.error("Error during graceful shutdown:", err);
     } finally {
+      clearTimeout(timer);
+      isShutDown = true;
       app.quit();
     }
   };
@@ -29,7 +51,9 @@ export const setupShutDown = (app: Electron.App, callback: () => void) => {
     }
   });
 
-  app.on("will-quit", () => {
+  app.on("will-quit", (event) => {
+    if (isShutDown) return;
+    event.preventDefault();
     void gracefulShutdown("will-quit");
   });
 

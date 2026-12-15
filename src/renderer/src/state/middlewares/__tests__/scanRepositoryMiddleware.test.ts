@@ -12,6 +12,7 @@
 import { openOperation } from "@renderer/observability/operation";
 import { toOperationRef } from "@renderer/observability/operationRefs";
 import { trackRunningScan } from "@renderer/utils/runningScans";
+import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
@@ -30,7 +31,7 @@ import type { MiddlewareAPI } from "@reduxjs/toolkit";
 
 const REPO_PATH = "/repo";
 const REPO_ID = "repo-1";
-const THRESHOLD = 1_000_000;
+const THRESHOLD = SCAN_AUTO_THRESHOLD;
 
 vi.mock("../../actions/loreRepositoryScan", () => {
   const notThisAction = { match: () => false };
@@ -218,6 +219,29 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     });
   });
 
+  it("first open, repo at exact auto-scan threshold: counts and auto-scans", async () => {
+    setSelectedRepository({ fileCount: undefined, statusFiles: [] });
+    countResult.files = THRESHOLD;
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi);
+
+    expect(setRepositoryFileCount).toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      fileCount: THRESHOLD,
+    });
+    expect(setRepositoryScanState).not.toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      scanState: "unscanned",
+    });
+    expect(loreRepositoryScan).toHaveBeenCalledWith({
+      reason: "after-count",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      operation: expect.any(String),
+    });
+  });
+
   it("known large repo WITH conflict: marks unscanned, no count, no scan", async () => {
     setSelectedRepository({
       fileCount: THRESHOLD + 1,
@@ -243,6 +267,25 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     await run(storeApi);
 
     expect(loreRepositoryCount).not.toHaveBeenCalled();
+    expect(loreRepositoryScan).toHaveBeenCalledWith({
+      reason: "repository-open",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      operation: expect.any(String),
+    });
+  });
+
+  it("known repo at exact auto-scan threshold: auto-scans without counting", async () => {
+    setSelectedRepository({ fileCount: THRESHOLD, statusFiles: [] });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi);
+
+    expect(loreRepositoryCount).not.toHaveBeenCalled();
+    expect(setRepositoryScanState).not.toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      scanState: "unscanned",
+    });
     expect(loreRepositoryScan).toHaveBeenCalledWith({
       reason: "repository-open",
       repositoryPath: REPO_PATH,

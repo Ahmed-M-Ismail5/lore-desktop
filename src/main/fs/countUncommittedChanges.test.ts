@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
-import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
+import { SCAN_CHECK_THRESHOLD } from "@shared/scan";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -87,7 +87,7 @@ describe("countUncommittedChanges", () => {
   });
 
   it("is unknown, without scanning, above the scan size gate", async () => {
-    workerEmitting([fileEvent], { status: 0 }, SCAN_AUTO_THRESHOLD + 1);
+    workerEmitting([fileEvent], { status: 0 }, SCAN_CHECK_THRESHOLD + 1);
 
     expect(await countUncommittedChanges("/repos/game")).toBeNull();
     expect(runInWorker.mock.calls[0][0]).toMatchObject({
@@ -96,6 +96,13 @@ describe("countUncommittedChanges", () => {
       loreLibArgs: { count: true },
     });
     expect(scanCalls()).toHaveLength(0);
+  });
+
+  it("still scans at exactly the scan size gate", async () => {
+    workerEmitting([fileEvent], { status: 0 }, SCAN_CHECK_THRESHOLD);
+
+    expect(await countUncommittedChanges("/repos/game")).toBe(1);
+    expect(scanCalls()).toHaveLength(1);
   });
 
   it("still scans when the tracked file count fails", async () => {

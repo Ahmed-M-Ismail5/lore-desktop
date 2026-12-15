@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
+import { SCAN_CHECK_THRESHOLD } from "@shared/scan";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryExceedsScanGate } from "./loreRepositoryExceedsScanGate";
@@ -57,16 +57,16 @@ beforeEach(() => {
 
 describe("loreRepositoryExceedsScanGate", () => {
   it("counts again instead of trusting the count stored on first load, which a view change makes stale", async () => {
-    countUnwrap.mockResolvedValue({ files: SCAN_AUTO_THRESHOLD + 1 });
+    countUnwrap.mockResolvedValue({ files: SCAN_CHECK_THRESHOLD + 1 });
     expect(await run(stateWithFileCount(70))).toBe(true);
 
     countUnwrap.mockResolvedValue({ files: 70 });
-    expect(await run(stateWithFileCount(SCAN_AUTO_THRESHOLD + 1))).toBe(false);
+    expect(await run(stateWithFileCount(SCAN_CHECK_THRESHOLD + 1))).toBe(false);
     expect(countDispatches()).toHaveLength(2);
   });
 
   it("counts only the paths the scan will walk", async () => {
-    countUnwrap.mockResolvedValue({ files: SCAN_AUTO_THRESHOLD + 1 });
+    countUnwrap.mockResolvedValue({ files: SCAN_CHECK_THRESHOLD + 1 });
     expect(await run(stateWithFileCount(), ["/repos/big/Content"])).toBe(true);
     expect(countDispatches()[0].args).toEqual({
       repositoryPath: REPOSITORY_PATH,
@@ -76,7 +76,7 @@ describe("loreRepositoryExceedsScanGate", () => {
   });
 
   it("is not exceeded at exactly the threshold", async () => {
-    countUnwrap.mockResolvedValue({ files: SCAN_AUTO_THRESHOLD });
+    countUnwrap.mockResolvedValue({ files: SCAN_CHECK_THRESHOLD });
     expect(await run(stateWithFileCount())).toBe(false);
   });
 

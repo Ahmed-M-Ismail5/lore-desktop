@@ -4,7 +4,7 @@
 import { randomUUID } from "crypto";
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
-import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
+import { SCAN_CHECK_THRESHOLD } from "@shared/scan";
 import log from "electron-log";
 
 import { cancel, runInWorker } from "../lore/loreWorkerManager";
@@ -44,7 +44,7 @@ async function exceedsScanGate(
     }
   }).catch(() => null);
   if (result?.cancelled) return null;
-  return result?.status === 0 && files > SCAN_AUTO_THRESHOLD;
+  return result?.status === 0 && files > SCAN_CHECK_THRESHOLD;
 }
 
 async function scanUncommittedChanges(

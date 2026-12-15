@@ -30,7 +30,8 @@ export interface LoreRepositoryCountResult {
 
 // Counts directories/files in the tracked tree via
 // repositoryStatus({ count: true }). Reads the tree (not the FS), so it is
-// cheap even on huge repos. Gates auto-scan on load (SCAN_AUTO_THRESHOLD).
+// cheap even on huge repos. Gates auto-scan (SCAN_AUTO_THRESHOLD) and
+// user-triggered checks (SCAN_CHECK_THRESHOLD).
 export const loreRepositoryCount = createAsyncThunk<
   LoreRepositoryCountResult,
   LoreRepositoryCountRequest

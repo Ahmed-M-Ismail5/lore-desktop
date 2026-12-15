@@ -63,7 +63,7 @@ export function useUncommittedChangeCount(
     }, CHECK_TIMEOUT_MS);
 
     const scan = async (): Promise<boolean> => {
-      // A full scan of a repository above the automatic-scan gate can run for
+      // A full scan of a repository above the user-check gate (1M) can run for
       // minutes while holding the repository lock.
       const tooLarge =
         repositoryId !== null &&

@@ -11,6 +11,7 @@ import {
   __resetRunningScansForTests,
   trackRunningScan,
 } from "@renderer/utils/runningScans";
+import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { filesTreeListDirectories } from "../../actions/filesTreeListDirectories";
@@ -1135,7 +1136,7 @@ describe("repositoryFsMiddleware", () => {
     });
 
     it("scans large repos when previously scanned (staleness is possible)", async () => {
-      mockRepository({ fileCount: 1_500_000 });
+      mockRepository({ fileCount: SCAN_AUTO_THRESHOLD + 1 });
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
@@ -1491,8 +1492,25 @@ describe("repositoryFsMiddleware", () => {
       });
     });
 
+    it("auto-scans on overflow at the exact size gate", async () => {
+      mockRepository({ fileCount: SCAN_AUTO_THRESHOLD });
+      const { storeApi, dispatch } = makeStoreApi({ filesTree });
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo");
+
+      expect(loreRepositoryScan).toHaveBeenCalledWith({
+        reason: "watcher-overflow",
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+      });
+      expect(dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: addUnscannedChanges.type })
+      );
+    });
+
     it("shows the scan banner instead of a full scan above the size gate", async () => {
-      mockRepository({ fileCount: 2_000_000 });
+      mockRepository({ fileCount: SCAN_AUTO_THRESHOLD + 1 });
       const { storeApi, dispatch } = makeStoreApi({ filesTree });
       const { overflowCallback } = install(storeApi);
 
@@ -1522,7 +1540,7 @@ describe("repositoryFsMiddleware", () => {
     });
 
     it.each([
-      ["above the size gate", 2_000_000],
+      ["above the size gate", SCAN_AUTO_THRESHOLD + 1],
       ["of unknown size", undefined],
     ])(
       "shows the banner instead of a folder scan on a repository %s",

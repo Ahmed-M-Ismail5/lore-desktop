@@ -646,6 +646,29 @@ describe("long-lived worker shutdown", () => {
     expect(history.kill).not.toHaveBeenCalled();
   });
 
+  it("gives idle shared and revisionHistory workers the full exit window at quit", async () => {
+    const pList = runInWorker(listArgs({ commandId: "l1" }), vi.fn());
+    const pHistory = runInWorker(revisionArgs({ commandId: "r1" }), vi.fn());
+    const [shared, history] = getChildren();
+    shared.emit("message", { type: "result", commandId: "l1", status: 0 });
+    history.emit("message", { type: "result", commandId: "r1", status: 0 });
+    await Promise.all([pList, pHistory]);
+
+    const done = shutdownLoreWorker();
+    await vi.advanceTimersByTimeAsync(WORKER_EXIT_GRACE_MS - 1);
+    expect(shared.kill).not.toHaveBeenCalled();
+    expect(history.kill).not.toHaveBeenCalled();
+
+    shared.emit("message", { type: "shutdown", status: 0 });
+    shared.emit("exit", 0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history.kill).toHaveBeenCalledTimes(1);
+    history.emit("exit", 1);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(shared.kill).not.toHaveBeenCalled();
+  });
+
   it("forks fresh workers for commands after a quit-time shutdown", async () => {
     warmupLoreWorker();
     const shared = getChildren()[0];
@@ -1269,8 +1292,10 @@ describe("shutdownLoreWorker", () => {
     const done = shutdownLoreWorker();
     expect(child.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
 
-    // Grace window plus the bounded wait for the forced kill's exit.
     await vi.advanceTimersByTimeAsync(4500);
+    expect(child.kill).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(WORKER_EXIT_GRACE_MS + 1000);
     await done;
     expect(child.kill).toHaveBeenCalled();
   });

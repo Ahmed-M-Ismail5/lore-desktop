@@ -589,7 +589,7 @@ export async function shutdownLoreWorker(): Promise<void> {
     if (!child || terminating.has(child)) continue;
     clearIdleTimer(child);
     if (hasRunningCall(child)) killDetached(child, "shutdown");
-    else requestExit(child, "shutdown");
+    else exitGracefully(child, "shutdown");
   }
 
   await Promise.all(

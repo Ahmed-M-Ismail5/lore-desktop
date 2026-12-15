@@ -4,7 +4,8 @@
 // Long-lived utilityProcess worker running cancellable Lore SDK calls (scan,
 // clone, list, info). Each invoke streams events to the parent and synthesizes
 // a terminal result. Cancel breaks the targeted command's stream via the async
-// iterator's return(); the parent escalates to killing the worker on shutdown.
+// iterator's return(). On shutdown the worker calls lore.shutdown() and exits;
+// the parent kills it only if that fails or the exit takes too long.
 
 import { lore } from "@lore-vcs/sdk";
 import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
@@ -58,8 +59,6 @@ function shutdownLore(): number {
 async function run(args: InvokeArguments, correlationId: string) {
   const { commandId } = args;
 
-  // Defence in depth: lore.ts refuses these before routing here, but the worker
-  // must not turn an unchecked name into an SDK call if it ever gets one.
   if (shuttingDown) {
     post({
       type: "result",
@@ -70,6 +69,8 @@ async function run(args: InvokeArguments, correlationId: string) {
     return;
   }
 
+  // Defence in depth: lore.ts refuses these before routing here, but the worker
+  // must not turn an unchecked name into an SDK call if it ever gets one.
   if (!isLoreCommandName(args.loreLibCall)) {
     post({
       type: "result",

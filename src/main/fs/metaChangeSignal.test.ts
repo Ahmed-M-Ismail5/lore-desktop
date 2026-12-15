@@ -9,6 +9,7 @@ import {
   isCausedByOwnLoreActivity,
   noteIgnoredMetaChange,
   onMissedMetaChange,
+  reconcileRepositoryEpoch,
 } from "../lore/ownLoreActivity";
 import { hasRepositoryMarker } from "../utils/repositoryMarker";
 
@@ -18,16 +19,38 @@ vi.mock("../lore/ownLoreActivity", () => ({
   isSameLoreRepository: (a: string, b: string) => a === b,
   noteIgnoredMetaChange: vi.fn(),
   onMissedMetaChange: vi.fn(),
+  reconcileRepositoryEpoch: vi.fn(),
 }));
 vi.mock("../utils/repositoryMarker", () => ({ hasRepositoryMarker: vi.fn() }));
 
 describe("metaChangeSignal", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.mocked(hasRepositoryMarker).mockReturnValue(true);
     vi.mocked(isCausedByOwnLoreActivity).mockReturnValue(false);
+    vi.mocked(reconcileRepositoryEpoch).mockReturnValue("unavailable");
   });
 
-  it("reports an outside change", () => {
+  it("reports an outside write the epoch shows, even during own activity", () => {
+    vi.mocked(reconcileRepositoryEpoch).mockReturnValue("outside");
+    vi.mocked(isCausedByOwnLoreActivity).mockReturnValue(true);
+    expect(metaChangeSignal("/repo", 1_000)).toBe(
+      ipcEvent.REPOSITORY_META_CHANGE
+    );
+    expect(noteIgnoredMetaChange).not.toHaveBeenCalled();
+  });
+
+  it.each(["seen", "pending"] as const)(
+    "stays quiet without the time window when the epoch is %s",
+    (verdict) => {
+      vi.mocked(reconcileRepositoryEpoch).mockReturnValue(verdict);
+      expect(metaChangeSignal("/repo", 1_000)).toBeNull();
+      expect(isCausedByOwnLoreActivity).not.toHaveBeenCalled();
+      expect(noteIgnoredMetaChange).not.toHaveBeenCalled();
+    }
+  );
+
+  it("falls back to the time window: reports an outside change", () => {
     expect(metaChangeSignal("/repo", 1_000)).toBe(
       ipcEvent.REPOSITORY_META_CHANGE
     );
@@ -67,20 +90,28 @@ describe("replayMissedMetaChanges", () => {
 
   it("sends a meta change for the watched repository", () => {
     const { send, listener } = listen();
-    listener("/repo");
+    listener("/repo", "replay");
     expect(send).toHaveBeenCalledWith(ipcEvent.REPOSITORY_META_CHANGE);
+  });
+
+  it("sends a meta change for an outside write found as own activity settles", () => {
+    const { send, listener } = listen();
+    listener("/repo", "outsideWrite");
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      ipcEvent.REPOSITORY_META_CHANGE
+    );
   });
 
   it("ignores another repository's busy period", () => {
     const { send, listener } = listen();
-    listener("/other");
+    listener("/other", "replay");
     expect(send).not.toHaveBeenCalled();
   });
 
   it("stays quiet once the metadata folder is gone", () => {
     const { send, listener } = listen();
     vi.mocked(hasRepositoryMarker).mockReturnValue(false);
-    listener("/repo");
+    listener("/repo", "replay");
     expect(send).not.toHaveBeenCalled();
   });
 });

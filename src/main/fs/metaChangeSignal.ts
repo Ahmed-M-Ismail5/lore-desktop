@@ -9,6 +9,7 @@ import {
   isSameLoreRepository,
   noteIgnoredMetaChange,
   onMissedMetaChange,
+  reconcileRepositoryEpoch,
 } from "../lore/ownLoreActivity";
 import { hasRepositoryMarker } from "../utils/repositoryMarker";
 
@@ -23,6 +24,12 @@ export function metaChangeSignal(
   // Deleting .lore/.urc lands here too; without one every Lore call fails.
   if (!hasRepositoryMarker(repositoryPath)) {
     return ipcEvent.REPOSITORY_METADATA_MISSING;
+  }
+  const verdict = reconcileRepositoryEpoch(repositoryPath);
+  if (verdict === "outside") return ipcEvent.REPOSITORY_META_CHANGE;
+  if (verdict !== "unavailable") {
+    log.info(`Repository meta change ignored: epoch ${verdict}`);
+    return null;
   }
   // Desktop's own reads write .lore too; refreshing on them loops.
   if (isCausedByOwnLoreActivity(repositoryPath, firstEventAt)) {
@@ -39,11 +46,13 @@ export function replayMissedMetaChanges(
   repositoryPath: string,
   send: (signal: typeof ipcEvent.REPOSITORY_META_CHANGE) => void
 ): () => void {
-  return onMissedMetaChange((busyRepositoryPath) => {
+  return onMissedMetaChange((busyRepositoryPath, reason) => {
     if (!isSameLoreRepository(busyRepositoryPath, repositoryPath)) return;
     if (!hasRepositoryMarker(repositoryPath)) return;
     log.info(
-      "Repository meta change replayed after Desktop's own Lore activity"
+      reason === "outsideWrite"
+        ? "Repository meta change: outside write seen as Desktop's own Lore activity settled"
+        : "Repository meta change replayed after Desktop's own Lore activity"
     );
     send(ipcEvent.REPOSITORY_META_CHANGE);
   });

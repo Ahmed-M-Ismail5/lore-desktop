@@ -22,6 +22,7 @@ import {
 import { app, type IpcMainInvokeEvent, type WebContents } from "electron";
 import log from "electron-log";
 
+import { mayAdvanceEpoch } from "./epochAdvancingCalls";
 import { createInFlightCommands, defaultTrigger } from "./inFlightCommands";
 import {
   formatLoreError,
@@ -448,7 +449,10 @@ export function initLoreIPC(
     let viewFilePath: string | undefined;
 
     // Paired with the finally below so a throw can't leave the repo marked busy.
-    const endOwnLoreActivity = beginOwnLoreActivity(args.repositoryPath);
+    const endOwnLoreActivity = beginOwnLoreActivity(
+      args.repositoryPath,
+      mayAdvanceEpoch(loreLibCall, args.loreLibArgs)
+    );
     try {
       // Strip renderer-controlled globals before dispatch.
       if (args.loreLibArgs && typeof args.loreLibArgs === "object") {
@@ -513,7 +517,7 @@ export function initLoreIPC(
       // and before the end so the showingResults summary precedes the empty one.
       batcher.flush();
       observe(() => inFlight.end(commandId));
-      endOwnLoreActivity();
+      endOwnLoreActivity(status === 0 && !cancelled);
       // Recycle on credential changes even if command failed.
       if (mutatesCredentials(args)) recycleWorkers();
       if (observability) {

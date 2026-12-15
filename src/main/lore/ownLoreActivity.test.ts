@@ -36,12 +36,12 @@ describe("ownLoreActivity", () => {
     const end = beginOwnLoreActivity(REPO);
     vi.advanceTimersByTime(60_000);
     expect(isOwnLoreActivity(REPO)).toBe(true);
-    end();
+    end(true);
   });
 
   it("keeps counting for the quiet window after the last command ends", () => {
     const end = beginOwnLoreActivity(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS - 1);
     expect(isOwnLoreActivity(REPO)).toBe(true);
     vi.advanceTimersByTime(1);
@@ -51,10 +51,10 @@ describe("ownLoreActivity", () => {
   it("stays active until every overlapping command ends", () => {
     const endFirst = beginOwnLoreActivity(REPO);
     const endSecond = beginOwnLoreActivity(REPO);
-    endFirst();
+    endFirst(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(isOwnLoreActivity(REPO)).toBe(true);
-    endSecond();
+    endSecond(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(isOwnLoreActivity(REPO)).toBe(false);
   });
@@ -62,24 +62,24 @@ describe("ownLoreActivity", () => {
   it("ignores a second end call for the same command", () => {
     const endFirst = beginOwnLoreActivity(REPO);
     const endSecond = beginOwnLoreActivity(REPO);
-    endFirst();
-    endFirst();
+    endFirst(true);
+    endFirst(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(isOwnLoreActivity(REPO)).toBe(true);
-    endSecond();
+    endSecond(true);
   });
 
   it("does not count another repository's commands", () => {
     const other = process.platform === "win32" ? "D:\\other" : "/other";
     const end = beginOwnLoreActivity(other);
     expect(isOwnLoreActivity(REPO)).toBe(false);
-    end();
+    end(true);
   });
 
   it("ignores commands with no repository", () => {
     const end = beginOwnLoreActivity("");
     expect(isOwnLoreActivity(REPO)).toBe(false);
-    end();
+    end(true);
   });
 
   it.runIf(process.platform === "win32")(
@@ -87,7 +87,7 @@ describe("ownLoreActivity", () => {
     () => {
       const end = beginOwnLoreActivity("d:\\REPO");
       expect(isOwnLoreActivity(REPO)).toBe(true);
-      end();
+      end(true);
     }
   );
 });
@@ -116,7 +116,7 @@ describe("missed meta-change replay", () => {
   it("replays one change after a long busy period that ignored one", () => {
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS - 1);
     expect(replayed).toEqual([]);
     vi.advanceTimersByTime(1);
@@ -128,22 +128,22 @@ describe("missed meta-change replay", () => {
   it("does not replay after a short busy period", () => {
     const end = runCommand(LONG_MS - 1);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(replayed).toEqual([]);
   });
 
   it("does not replay when nothing was ignored", () => {
-    runCommand(LONG_MS)();
+    runCommand(LONG_MS)(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(replayed).toEqual([]);
   });
 
   it("treats back-to-back commands as one busy period", () => {
-    runCommand(3_000)();
+    runCommand(3_000)(true);
     vi.advanceTimersByTime(QUIET_MS - 1);
     noteIgnoredMetaChange(REPO);
-    runCommand(3_000)();
+    runCommand(3_000)(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(replayed).toEqual([REPO]);
   });
@@ -151,7 +151,7 @@ describe("missed meta-change replay", () => {
   it("waits for a command that starts during the quiet window", () => {
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS - 1);
     const endNext = runCommand(10_000);
     expect(replayed).toEqual([]);
@@ -163,7 +163,7 @@ describe("missed meta-change replay", () => {
   it("does not let the replayed refresh trigger another replay", () => {
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
     const endRefresh = runCommand(500);
     noteIgnoredMetaChange(REPO);
@@ -175,7 +175,7 @@ describe("missed meta-change replay", () => {
   it("still replays when the timer fires a millisecond early", () => {
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     // Node timers can run 1 ms before Date.now() says the delay has passed.
     vi.setSystemTime(Date.now() - 1);
     vi.advanceTimersByTime(QUIET_MS);
@@ -185,7 +185,7 @@ describe("missed meta-change replay", () => {
   it("does not let a slow replay refresh replay itself", () => {
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(replayed).toHaveLength(1);
 
@@ -206,7 +206,7 @@ describe("missed meta-change replay", () => {
   it("treats a refresh that starts late as the replay's own", () => {
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(replayed).toHaveLength(1);
 
@@ -222,7 +222,7 @@ describe("missed meta-change replay", () => {
   it("flags changes again in work that starts long after a replay", () => {
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
 
     vi.advanceTimersByTime(60_000);
@@ -238,7 +238,7 @@ describe("missed meta-change replay", () => {
     stop();
     const end = runCommand(LONG_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
     expect(replayed).toEqual([]);
   });
@@ -264,7 +264,7 @@ describe("replay on window focus", () => {
     const end = beginOwnLoreActivity(REPO);
     vi.advanceTimersByTime(SHORT_MS);
     noteIgnoredMetaChange(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
   };
 
@@ -292,7 +292,7 @@ describe("replay on window focus", () => {
 
   it("does nothing on focus when nothing was ignored", () => {
     const end = beginOwnLoreActivity(REPO);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
     replayIgnoredMetaChangesOnFocus();
     expect(replayed).toEqual([]);
@@ -303,7 +303,7 @@ describe("replay on window focus", () => {
     const end = beginOwnLoreActivity(REPO);
     replayIgnoredMetaChangesOnFocus();
     expect(replayed).toEqual([]);
-    end();
+    end(true);
     vi.advanceTimersByTime(QUIET_MS);
     replayIgnoredMetaChangesOnFocus();
     expect(replayed).toEqual([REPO]);
@@ -345,7 +345,7 @@ describe("isCausedByOwnLoreActivity", () => {
     const end = beginOwnLoreActivity(REPO);
     vi.advanceTimersByTime(100);
     expect(isCausedByOwnLoreActivity(REPO, Date.now())).toBe(true);
-    end();
+    end(true);
   });
 
   it("treats a change that began before the busy period as an outside one", () => {
@@ -354,6 +354,6 @@ describe("isCausedByOwnLoreActivity", () => {
     const end = beginOwnLoreActivity(REPO);
     vi.advanceTimersByTime(500);
     expect(isCausedByOwnLoreActivity(REPO, cliWriteAt)).toBe(false);
-    end();
+    end(true);
   });
 });

@@ -24,7 +24,6 @@ import { refreshRepositoryStatusMiddleware } from "../middlewares/refreshReposit
 import { repositoryFsMiddleware } from "../middlewares/repositoryFsMiddleware";
 import { repositoryMetaMiddleware } from "../middlewares/repositoryMetaMiddleware";
 import { scanRepositoryMiddleware } from "../middlewares/scanRepositoryMiddleware";
-import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 
 import type { AppDispatch, RootState } from "../store";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
@@ -575,9 +574,10 @@ describe("metadata signal outcomes", () => {
     expect(metaOutcomes()).toEqual(["received"]);
   });
 
-  it("counts a signal dropped as the app's own write", async () => {
+  it("does not drop a signal right after the app's own write", async () => {
     const { storeApi } = makeStoreApi();
     const invoke = repositoryMetaMiddleware(storeApi)(vi.fn((a) => a));
+    markSessionLoaded(invoke);
     invoke(
       loreFileStage.fulfilled(undefined as never, "req", {
         repositoryPath: "/repo",
@@ -586,10 +586,9 @@ describe("metadata signal outcomes", () => {
       } as never)
     );
 
-    await metaCallback?.({ kinds: ["lock"] });
+    await metaCallback?.({ kinds: ["other"] });
 
-    expect(metaOutcomes()).toEqual(["received", "droppedOwnWrite"]);
-    expect(lastLoadedRepositorySelector).not.toHaveBeenCalled();
+    expect(metaOutcomes()).toEqual(["received"]);
   });
 
   it("counts a signal dropped while an in-app write is in flight", async () => {

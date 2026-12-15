@@ -8,34 +8,17 @@ import { MAX_PENDING_PATHS, REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 import log from "electron-log";
 import { debounce } from "radash";
 
-import { VIEW_FILE_NAME } from "./readActiveViewRules";
-
-import type {
-  FsChangeSet,
-  MetaChangeKind,
-  RepositoryMetaChange,
-} from "@shared/fs";
+import type { FsChangeSet, RepositoryMetaChange } from "@shared/fs";
 import type { FSWatcher } from "fs";
 
 type EntryInfo = { mtimeMs: number; size: number; isDir: boolean };
 
-const META_KIND_BY_NAME: Readonly<Record<string, MetaChangeKind>> =
-  Object.assign(Object.create(null), {
-    "config.toml": "config",
-    lock: "lock",
-    [VIEW_FILE_NAME]: "view",
-    id: "identity",
-    instance: "identity",
-  });
+const MUTABLE_STATE_FOLDER = "mutable";
 
-// Takes a name relative to the metadata folder. Only the kind leaves this
-// function: the name must never reach IPC, a record or a log.
-export function classifyMetaEntry(relativeName: string): MetaChangeKind {
-  const first = relativeName.split(/[\\/]/, 1)[0];
-  const known = META_KIND_BY_NAME[first];
-  if (known) return known;
-  if (first.endsWith(".lock")) return "lock";
-  return "other";
+export function isRepositoryStateEntry(relativeName: string): boolean {
+  if (relativeName === "") return true;
+  const [first, ...rest] = relativeName.split(/[\\/]/);
+  return first === MUTABLE_STATE_FOLDER && rest.length <= 1;
 }
 
 const EXTRA_CREATED_TIME_WINDOW = 1500;
@@ -50,6 +33,9 @@ export const MAX_INDEX_ENTRIES = 200_000;
 
 export const WATCH_RESTART_DELAY_MS = 1_000;
 export const MAX_WATCH_RESTARTS = 3;
+// Lore creates the metadata folder before its mutable folder, so a recreated
+// one can briefly have nothing to watch yet.
+export const MAX_MUTABLE_WATCH_ATTEMPTS = 10;
 
 // Deepest folder holding both paths, by whole path segments.
 export function commonAncestor(a: string, b: string): string {
@@ -387,14 +373,11 @@ export function watchRepo(
   };
 
   const metaChanges = createMetaChangeLog();
-  const pendingMetaKinds = new Set<MetaChangeKind>();
   const debouncedMetaFlush = onMetaChange
     ? debounce({ delay: DEBOUNCE_CHANGES_MS }, () => {
         const firstEventAt = metaChanges.firstEventAt() ?? Date.now();
         log.info(metaChanges.drain());
-        const kinds = [...pendingMetaKinds].sort();
-        pendingMetaKinds.clear();
-        onMetaChange(firstEventAt, { kinds });
+        onMetaChange(firstEventAt, { kinds: ["other"] });
       })
     : undefined;
 
@@ -413,10 +396,9 @@ export function watchRepo(
   };
   const rescanRepository = () => rescanFolder(repoAbs, false);
 
-  const signalMetaChange = (name: string, kind: MetaChangeKind) => {
+  const signalMetaChange = (name: string) => {
     if (!debouncedMetaFlush) return;
     metaChanges.add(name);
-    pendingMetaKinds.add(kind);
     debouncedMetaFlush();
   };
 
@@ -437,7 +419,7 @@ export function watchRepo(
       // files overflows it while our command runs, and those files changed.
       const isMetadataScope = isStaticExcluded(scope);
       if (isMetadataScope || (scope === repoAbs && isOwnLoreActivity?.())) {
-        signalMetaChange("<overflow>", "other");
+        signalMetaChange("<overflow>");
         return;
       }
       rescanFolder(scope, true);
@@ -446,11 +428,9 @@ export function watchRepo(
 
     const full = resolve(repoAbs, fileName);
     if (isStaticExcluded(full)) {
-      // Metadata dir: repo-wide signal (e.g. CLI commit).
-      signalMetaChange(
-        fileName,
-        classifyMetaEntry(staticExcludedRelative(full))
-      );
+      if (isRepositoryStateEntry(staticExcludedRelative(full))) {
+        signalMetaChange(fileName);
+      }
       return;
     }
     if (isDynamicExcluded(full)) return;
@@ -479,6 +459,12 @@ export function watchRepo(
 
   // Recursive watchers by top-level folder name (Windows split mode only).
   const topLevelWatchers: Record<string, FSWatcher> = Object.create(null);
+  // Shallow mutable-folder watchers by metadata folder (Windows split mode only).
+  const mutableWatchers: Record<string, FSWatcher> = Object.create(null);
+  const mutableRetryTimers: Record<
+    string,
+    ReturnType<typeof setTimeout>
+  > = Object.create(null);
   let splitWatchers: FSWatcher[] = [];
   let failed = false;
   // A stale watcher's late error must not restart the current set.
@@ -527,10 +513,65 @@ export function watchRepo(
     return next;
   };
 
-  const isMetadataFolderName = (name: string) =>
-    staticExcluded.some(
+  const metadataFolderNamed = (name: string) =>
+    staticExcluded.find(
       (dir) => foldCase(dir) === foldCase(join(repoAbs, name))
     );
+  const isMetadataFolderName = (name: string) =>
+    metadataFolderNamed(name) !== undefined;
+
+  const detachMutable = (dir: string) => {
+    clearTimeout(mutableRetryTimers[dir]);
+    delete mutableRetryTimers[dir];
+    mutableWatchers[dir]?.close();
+    delete mutableWatchers[dir];
+  };
+
+  const attachMutable = (dir: string): boolean => {
+    if (mutableWatchers[dir]) return true;
+    try {
+      mutableWatchers[dir] = watchFolder(
+        join(dir, MUTABLE_STATE_FOLDER),
+        false,
+        undefined,
+        () => onMutableError(dir)
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // An epoch replaced before the watcher came back was seen by nothing, so a
+  // late attach reports a meta change; the epoch check drops it if it was own.
+  const scheduleMutableAttach = (dir: string, attempt: number) => {
+    clearTimeout(mutableRetryTimers[dir]);
+    if (attempt > MAX_MUTABLE_WATCH_ATTEMPTS) {
+      delete mutableRetryTimers[dir];
+      log.debug(`Gave up watching ${join(dir, MUTABLE_STATE_FOLDER)}`);
+      return;
+    }
+    const startedIn = generation;
+    mutableRetryTimers[dir] = setTimeout(() => {
+      delete mutableRetryTimers[dir];
+      if (closed || startedIn !== generation) return;
+      if (attachMutable(dir)) {
+        signalMetaChange(relative(repoAbs, join(dir, MUTABLE_STATE_FOLDER)));
+      } else {
+        scheduleMutableAttach(dir, attempt + 1);
+      }
+    }, WATCH_RESTART_DELAY_MS);
+  };
+
+  const rewatchMutable = (dir: string) => {
+    detachMutable(dir);
+    if (!attachMutable(dir)) scheduleMutableAttach(dir, 1);
+  };
+
+  const onMutableError = (dir: string) => {
+    detachMutable(dir);
+    scheduleMutableAttach(dir, 1);
+  };
 
   const attachTopLevel = (name: string) => {
     const folder = join(repoAbs, name);
@@ -583,7 +624,15 @@ export function watchRepo(
     }
     try {
       for (const entry of readdirSync(repoAbs, { withFileTypes: true })) {
-        if (entry.isDirectory()) attachTopLevel(entry.name);
+        if (!entry.isDirectory()) continue;
+        const metadataDir = metadataFolderNamed(entry.name);
+        if (metadataDir === undefined) attachTopLevel(entry.name);
+        else if (
+          !mutableWatchers[metadataDir] &&
+          !mutableRetryTimers[metadataDir]
+        ) {
+          rewatchMutable(metadataDir);
+        }
       }
     } catch (err) {
       log.debug("Top-level reconcile failed:", err);
@@ -592,17 +641,23 @@ export function watchRepo(
 
   const onRootEntry = (name: string, event: string) => {
     const first = name.split(/[\\/]/, 1)[0];
-    if (first === name) {
-      // A new or removed top-level entry: attach or drop its recursive watcher.
+    const metadataDir = first === name ? metadataFolderNamed(name) : undefined;
+    if (first === name && (metadataDir === undefined || event === "rename")) {
+      // A new or removed top-level entry: attach or drop its watcher. A
+      // metadata folder that appears may replace one whose watcher is stale.
       // The check races close() and restarts, so it only acts on its own set.
       const startedIn = generation;
       const isCurrent = () => !closed && startedIn === generation;
       void fsp.lstat(join(repoAbs, name)).then(
         (st) => {
-          if (isCurrent() && st.isDirectory()) attachTopLevel(name);
+          if (!isCurrent() || !st.isDirectory()) return;
+          if (metadataDir === undefined) attachTopLevel(name);
+          else rewatchMutable(metadataDir);
         },
         () => {
-          if (isCurrent()) detachTopLevel(name);
+          if (!isCurrent()) return;
+          if (metadataDir === undefined) detachTopLevel(name);
+          else detachMutable(metadataDir);
         }
       );
     }
@@ -613,6 +668,7 @@ export function watchRepo(
     for (const w of splitWatchers) w.close();
     splitWatchers = [];
     for (const name of Object.keys(topLevelWatchers)) detachTopLevel(name);
+    for (const dir of staticExcluded) detachMutable(dir);
   };
 
   // Lore's own writes into .lore overflow the Windows kernel buffer of a
@@ -630,15 +686,8 @@ export function watchRepo(
       closeWatchers();
       throw err;
     }
-    for (const dir of staticExcluded) {
-      for (const metaDir of [dir, join(dir, "mutable")]) {
-        try {
-          splitWatchers.push(watchFolder(metaDir, false));
-        } catch {
-          // Not every repository has the folder.
-        }
-      }
-    }
+    // Not every repository has both metadata folders.
+    for (const dir of staticExcluded) attachMutable(dir);
   };
 
   const startWatcher = () => {

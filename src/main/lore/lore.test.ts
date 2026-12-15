@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -15,6 +15,7 @@ import { initLoreIPC } from "./lore";
 import {
   __resetOwnLoreActivityForTests,
   isOwnLoreActivity,
+  onMissedMetaChange,
 } from "./ownLoreActivity";
 import { createScratchCloneDirectory } from "../fs/scratchCloneDirectory";
 import { createTmpFilesDir, removeTmpFilesDir } from "../fs/tmpFilesDir";
@@ -613,6 +614,60 @@ describe("initLoreIPC", () => {
       await handler(makeIpcEvent(), makeArgs());
 
       expect(isOwnLoreActivity(loadedRoot, afterQuietWindow())).toBe(false);
+    });
+
+    describe("epoch ownership", () => {
+      const mutableFolder = path.join(loadedRoot, ".lore", "mutable");
+      const writeEpoch = (counter: bigint) => {
+        const buffer = Buffer.alloc(16);
+        buffer.writeBigUInt64LE(counter, 8);
+        writeFileSync(path.join(mutableFolder, "epoch"), buffer);
+      };
+      const switchThatAdvancesTo = (counter: bigint, status: number) => {
+        vi.mocked(lore).branchSwitch = vi.fn().mockReturnValue({
+          asyncIter: async function* () {
+            writeEpoch(counter);
+            yield { tag: LoreEventTag.COMPLETE, data: { status } };
+          },
+        });
+      };
+      let missed: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        mkdirSync(mutableFolder, { recursive: true });
+        writeEpoch(7n);
+        missed = vi.fn();
+        onMissedMetaChange(missed);
+      });
+
+      afterEach(() => {
+        rmSync(mutableFolder, { recursive: true, force: true });
+      });
+
+      it("credits an advance to a successful own write", async () => {
+        switchThatAdvancesTo(8n, 0);
+
+        await handler(
+          makeIpcEvent(),
+          makeArgs({ loreLibCall: "branchSwitch" as never })
+        );
+
+        expect(missed).not.toHaveBeenCalled();
+      });
+
+      it("reports an outside write during an own write that failed", async () => {
+        switchThatAdvancesTo(8n, 1);
+
+        await handler(
+          makeIpcEvent(),
+          makeArgs({ loreLibCall: "branchSwitch" as never })
+        );
+
+        expect(missed).toHaveBeenCalledExactlyOnceWith(
+          loadedRoot,
+          "outsideWrite"
+        );
+      });
     });
   });
 

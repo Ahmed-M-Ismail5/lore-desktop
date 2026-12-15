@@ -6,9 +6,8 @@ import { sep as PATH_SEP, join } from "path";
 import { REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { classifyMetaEntry, watchRepo } from "../watchRepo";
+import { isRepositoryStateEntry, watchRepo } from "../watchRepo";
 
-import type { MetaChangeKind } from "@shared/fs";
 import type * as FsModule from "fs";
 
 const watchMock = vi.hoisted(() => ({
@@ -34,15 +33,7 @@ vi.mock("fs", async (importOriginal) => {
   };
 });
 
-describe("meta kinds", () => {
-  const ALL_KINDS: readonly MetaChangeKind[] = [
-    "config",
-    "identity",
-    "lock",
-    "other",
-    "view",
-  ];
-
+describe("repository state entries", () => {
   const collectStrings = (value: unknown): string[] => {
     if (typeof value === "string") return [value];
     if (Array.isArray(value)) return value.flatMap(collectStrings);
@@ -56,23 +47,20 @@ describe("meta kinds", () => {
   };
 
   it.each([
-    ["config.toml", "config"],
-    ["lock", "lock"],
-    ["repository.lock", "lock"],
-    ["view", "view"],
-    ["id", "identity"],
-    ["instance", "identity"],
-    ["something-else", "other"],
-    ["", "other"],
-  ] as const)("classifies %j as %s", (name, kind) => {
-    expect(classifyMetaEntry(name)).toBe(kind);
-  });
-
-  it("classifies nested entries by their first segment", () => {
-    expect(classifyMetaEntry("instance/abc")).toBe("identity");
-    expect(classifyMetaEntry("view\\nested")).toBe("view");
-    expect(classifyMetaEntry("store/repository.lock")).toBe("other");
-    expect(classifyMetaEntry("config.toml.bak")).toBe("other");
+    ["", true],
+    ["mutable", true],
+    [join("mutable", "epoch"), true],
+    [join("mutable", "epoch.new"), true],
+    ["mutable/lock", true],
+    [join("mutable", "index", "3f", "a1b2"), false],
+    [join("immutable", "index", "ab", "index_3.tmp"), false],
+    ["immutable", false],
+    ["config.toml", false],
+    ["lock", false],
+    ["view", false],
+    ["instance", false],
+  ] as const)("treats %j as a state entry: %s", (name, expected) => {
+    expect(isRepositoryStateEntry(name)).toBe(expected);
   });
 
   describe("flush", () => {
@@ -105,45 +93,58 @@ describe("meta kinds", () => {
       return { onMetaChange, onChanges, handle, emit };
     };
 
-    it("combines kinds within the debounce window into one sorted, de-duplicated flush", () => {
+    it("signals once for .lore/mutable writes in one debounce window", () => {
       const { onMetaChange, handle, emit } = start();
 
-      emit(join(".lore", "view"));
-      emit(join(".lore", "lock"));
+      emit(join(".lore", "mutable", "epoch.new"));
+      emit(join(".lore", "mutable", "epoch.new"));
+      emit(join(".lore", "mutable", "epoch"));
+      emit(join(".urc", "mutable", "epoch"));
+      vi.advanceTimersByTime(REPOSITORY_WATCH_DEBOUNCE_MS + 1);
+
+      expect(onMetaChange).toHaveBeenCalledExactlyOnceWith(expect.any(Number), {
+        kinds: ["other"],
+      });
+      handle.close();
+    });
+
+    it("ignores the immutable store and the rest of .lore", () => {
+      const { onMetaChange, onChanges, handle, emit } = start();
+
+      for (let i = 0; i < 52_130; i++) {
+        emit(join(".lore", "immutable", "index", "ab", `index_${i}.tmp`));
+      }
+      emit(join(".lore", "mutable", "index", "3f", "a1b2"));
       emit(join(".lore", "config.toml"));
       emit(join(".lore", "lock"));
-      emit(join(".urc", "instance"));
+      emit(join(".lore", "view"));
+      emit(join(".lore", "instance"));
+      vi.advanceTimersByTime(REPOSITORY_WATCH_DEBOUNCE_MS + 1);
+
+      expect(onMetaChange).not.toHaveBeenCalled();
+      expect(onChanges).not.toHaveBeenCalled();
+      handle.close();
+    });
+
+    it("signals when the metadata folder itself changes", () => {
+      const { onMetaChange, handle, emit } = start();
+
+      emit(".lore");
       vi.advanceTimersByTime(REPOSITORY_WATCH_DEBOUNCE_MS + 1);
 
       expect(onMetaChange).toHaveBeenCalledTimes(1);
-      expect(onMetaChange).toHaveBeenCalledWith(expect.any(Number), {
-        kinds: ["config", "identity", "lock", "view"],
-      });
-
-      emit(join(".lore", "secret-entry"));
-      vi.advanceTimersByTime(REPOSITORY_WATCH_DEBOUNCE_MS + 1);
-
-      expect(onMetaChange).toHaveBeenCalledTimes(2);
-      expect(onMetaChange).toHaveBeenLastCalledWith(expect.any(Number), {
-        kinds: ["other"],
-      });
       handle.close();
     });
 
     it("never puts a path or entry name in the payload", () => {
       const { onMetaChange, handle, emit } = start();
 
-      emit(join(".lore", "secret-project-name", "deep.bin"));
-      emit(join(".lore", "my-file.lock"));
-      emit(".lore");
+      emit(join(".lore", "mutable", "secret-project-name"));
       vi.advanceTimersByTime(REPOSITORY_WATCH_DEBOUNCE_MS + 1);
 
       expect(onMetaChange).toHaveBeenCalledTimes(1);
-      const strings = collectStrings(onMetaChange.mock.calls[0][1]).filter(
-        (s) => s !== "kinds"
-      );
-      expect(strings).toEqual(["lock", "other"]);
-      for (const s of strings) expect(ALL_KINDS).toContain(s);
+      const strings = collectStrings(onMetaChange.mock.calls[0][1]);
+      expect(strings).toEqual(["kinds", "other"]);
       handle.close();
     });
 

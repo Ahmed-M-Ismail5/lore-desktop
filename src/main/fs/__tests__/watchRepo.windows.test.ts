@@ -14,11 +14,13 @@ interface FakeWatcher {
   recursive: boolean;
   listener: Listener;
   close: ReturnType<typeof vi.fn>;
+  fail: (err: Error) => void;
 }
 
 const state = vi.hoisted(() => ({
   watchers: [] as FakeWatcher[],
   entries: [] as { name: string; isDirectory: () => boolean }[],
+  missing: new Set<string>(),
 }));
 const lstat = vi.hoisted(() => vi.fn());
 
@@ -32,14 +34,22 @@ vi.mock("fs", async (importOriginal) => {
       options: { recursive: boolean },
       listener: Listener
     ) => {
+      if (state.missing.has(path)) throw new Error(`ENOENT: ${path}`);
+      const errorHandlers: ((err: Error) => void)[] = [];
       const watcher = {
         path,
         recursive: options.recursive,
         listener,
         close: vi.fn(),
+        fail: (err: Error) => errorHandlers.forEach((handler) => handler(err)),
       };
       state.watchers.push(watcher);
-      return { on: vi.fn(), close: watcher.close };
+      return {
+        on: (event: string, handler: (err: Error) => void) => {
+          if (event === "error") errorHandlers.push(handler);
+        },
+        close: watcher.close,
+      };
     },
     promises: { ...actual.promises, lstat },
   };
@@ -48,12 +58,25 @@ vi.mock("electron-log", () => ({
   default: { debug: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
-const { watchRepo } = await import("../watchRepo");
+const { MAX_MUTABLE_WATCH_ATTEMPTS, WATCH_RESTART_DELAY_MS, watchRepo } =
+  await import("../watchRepo");
 
 const REPO = resolve("/repo");
 const dir = (name: string) => ({ name, isDirectory: () => true });
 const file = (name: string) => ({ name, isDirectory: () => false });
 const at = (path: string) => state.watchers.find((w) => w.path === path);
+const openAt = (path: string) =>
+  state.watchers.filter(
+    (w) => w.path === path && w.close.mock.calls.length === 0
+  );
+const MUTABLE = join(REPO, ".lore", "mutable");
+const folderStat = {
+  isDirectory: () => true,
+  isFile: () => false,
+  isSymbolicLink: () => false,
+  mtimeMs: 0,
+  size: 0,
+};
 const originalPlatform = process.platform;
 
 // Delivers a write to every open watcher that would see it: a recursive one on
@@ -89,6 +112,7 @@ describe("watchRepo on Windows", () => {
     vi.useFakeTimers();
     state.watchers = [];
     state.entries = [dir(".lore"), dir("Content"), dir("Docs"), file("a.txt")];
+    state.missing = new Set();
     lstat.mockReset();
     Object.defineProperty(process, "platform", { value: "win32" });
   });
@@ -106,10 +130,7 @@ describe("watchRepo on Windows", () => {
     expect(at(join(REPO, "Docs"))).toMatchObject({ recursive: true });
     expect(at(join(REPO, "a.txt"))).toBeUndefined();
     const lore = state.watchers.filter((w) => w.path.includes(".lore"));
-    expect(lore.map((w) => w.path)).toEqual([
-      join(REPO, ".lore"),
-      join(REPO, ".lore", "mutable"),
-    ]);
+    expect(lore.map((w) => w.path)).toEqual([join(REPO, ".lore", "mutable")]);
     expect(lore.every((w) => !w.recursive)).toBe(true);
     handle.close();
   });
@@ -158,7 +179,7 @@ describe("watchRepo on Windows", () => {
     handle.close();
   });
 
-  it("signals a metadata change for .lore writes", async () => {
+  it("signals a metadata change for .lore/mutable writes", async () => {
     const onMeta = vi.fn();
     const handle = watchRepo(REPO, [".lore"], vi.fn(), onMeta, vi.fn());
 
@@ -194,6 +215,135 @@ describe("watchRepo on Windows", () => {
     epochReplace();
     await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
 
+    expect(onMeta).toHaveBeenCalledTimes(1);
+    handle.close();
+  });
+
+  describe("a deleted and recreated metadata folder", () => {
+    const deleteMetadata = async () => {
+      lstat.mockRejectedValue(new Error("ENOENT"));
+      state.missing.add(MUTABLE);
+      at(REPO)!.listener("rename", ".lore");
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+    };
+    const recreateMetadata = async () => {
+      lstat.mockResolvedValue(folderStat);
+      at(REPO)!.listener("rename", ".lore");
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it("reports an epoch replaced after the metadata and mutable folders come back", async () => {
+      const onMeta = vi.fn();
+      const handle = watchRepo(REPO, [".lore"], vi.fn(), onMeta, vi.fn());
+      const original = at(MUTABLE)!;
+
+      await deleteMetadata();
+      expect(original.close).toHaveBeenCalled();
+      await recreateMetadata();
+      await vi.advanceTimersByTimeAsync(WATCH_RESTART_DELAY_MS);
+      state.missing.delete(MUTABLE);
+      await vi.advanceTimersByTimeAsync(WATCH_RESTART_DELAY_MS);
+      expect(openAt(MUTABLE)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+      onMeta.mockClear();
+
+      epochReplace();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+
+      expect(onMeta).toHaveBeenCalledTimes(1);
+      expect(onMeta.mock.calls[0][1]).toMatchObject({ kinds: ["other"] });
+      handle.close();
+    });
+
+    it("watches a mutable folder that is already there at once", async () => {
+      const onMeta = vi.fn();
+      const handle = watchRepo(REPO, [".lore"], vi.fn(), onMeta, vi.fn());
+
+      await deleteMetadata();
+      state.missing.delete(MUTABLE);
+      await recreateMetadata();
+      expect(openAt(MUTABLE)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+      onMeta.mockClear();
+
+      epochReplace();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+      expect(onMeta).toHaveBeenCalledTimes(1);
+      handle.close();
+    });
+
+    it("replaces a stale mutable watcher when the folder reappears", async () => {
+      const handle = watchRepo(REPO, [".lore"], vi.fn(), vi.fn(), vi.fn());
+      const original = at(MUTABLE)!;
+
+      await recreateMetadata();
+
+      expect(original.close).toHaveBeenCalled();
+      expect(openAt(MUTABLE)).toHaveLength(1);
+      expect(openAt(MUTABLE)[0]).not.toBe(original);
+      handle.close();
+    });
+
+    it("reports a meta change when a late mutable watcher attaches", async () => {
+      const onMeta = vi.fn();
+      const handle = watchRepo(REPO, [".lore"], vi.fn(), onMeta, vi.fn());
+
+      await deleteMetadata();
+      await recreateMetadata();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+      onMeta.mockClear();
+      state.missing.delete(MUTABLE);
+      await vi.advanceTimersByTimeAsync(WATCH_RESTART_DELAY_MS);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+
+      expect(onMeta).toHaveBeenCalledTimes(1);
+      handle.close();
+    });
+
+    it("stops retrying when the mutable folder never appears", async () => {
+      const handle = watchRepo(REPO, [".lore"], vi.fn(), vi.fn(), vi.fn());
+
+      await deleteMetadata();
+      await recreateMetadata();
+      await vi.advanceTimersByTimeAsync(
+        WATCH_RESTART_DELAY_MS * (MAX_MUTABLE_WATCH_ATTEMPTS + 1)
+      );
+      state.missing.delete(MUTABLE);
+      await vi.advanceTimersByTimeAsync(WATCH_RESTART_DELAY_MS * 5);
+
+      expect(openAt(MUTABLE)).toHaveLength(0);
+      handle.close();
+    });
+
+    it("stops retrying once closed", async () => {
+      const handle = watchRepo(REPO, [".lore"], vi.fn(), vi.fn(), vi.fn());
+
+      await deleteMetadata();
+      await recreateMetadata();
+      handle.close();
+      state.missing.delete(MUTABLE);
+      await vi.advanceTimersByTimeAsync(WATCH_RESTART_DELAY_MS * 2);
+
+      expect(openAt(MUTABLE)).toHaveLength(0);
+    });
+  });
+
+  it("re-watches the mutable folder after its watcher errors, leaving the others running", async () => {
+    const onMeta = vi.fn();
+    const handle = watchRepo(REPO, [".lore"], vi.fn(), onMeta, vi.fn());
+    const original = at(MUTABLE)!;
+    const content = at(join(REPO, "Content"))!;
+
+    original.fail(new Error("EPERM"));
+    await vi.advanceTimersByTimeAsync(WATCH_RESTART_DELAY_MS);
+    await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
+    onMeta.mockClear();
+
+    expect(original.close).toHaveBeenCalled();
+    expect(content.close).not.toHaveBeenCalled();
+    expect(openAt(MUTABLE)).toHaveLength(1);
+    epochReplace();
+    await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
     expect(onMeta).toHaveBeenCalledTimes(1);
     handle.close();
   });
@@ -274,7 +424,7 @@ describe("watchRepo on Windows", () => {
       () => false
     );
 
-    at(join(REPO, ".lore"))!.listener("change", null);
+    at(join(REPO, ".lore", "mutable"))!.listener("change", null);
     await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS + 10);
 
     expect(onOverflow).not.toHaveBeenCalled();

@@ -5,6 +5,12 @@ import { resolve } from "path";
 
 import { REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 
+import {
+  isSameEpoch,
+  readRepositoryEpoch,
+  type RepositoryEpoch,
+} from "./repositoryEpoch";
+
 // A command's last .lore write reaches the watcher up to one debounce after it
 // ends; the margin covers fs event delivery lag.
 const OWN_ACTIVITY_QUIET_MS = REPOSITORY_WATCH_DEBOUNCE_MS + 500;
@@ -30,10 +36,18 @@ interface RepositoryActivity {
   // or a slow refresh would replay itself again and again.
   isReplayRefresh: boolean;
   timer?: ReturnType<typeof setTimeout>;
+  epoch: RepositoryEpoch | null;
+  runningEpochWrites: number;
+  succeededEpochWrites: number;
 }
 
+export type EpochVerdict = "outside" | "seen" | "pending" | "unavailable";
+export type MissedMetaChangeReason = "replay" | "outsideWrite";
+
 const activity: Record<string, RepositoryActivity> = Object.create(null);
-let missedChangeListener: ((repositoryPath: string) => void) | null = null;
+let missedChangeListener:
+  | ((repositoryPath: string, reason: MissedMetaChangeReason) => void)
+  | null = null;
 
 const keyOf = (repositoryPath: string) => {
   const resolved = resolve(repositoryPath);
@@ -48,7 +62,49 @@ const isActive = (entry: RepositoryActivity | undefined, now: number) =>
 
 function sendReplay(entry: RepositoryActivity) {
   entry.replayedAt = Date.now();
-  missedChangeListener?.(entry.repositoryPath);
+  missedChangeListener?.(entry.repositoryPath, "replay");
+}
+
+function entryFor(repositoryPath: string, now = Date.now()) {
+  const key = keyOf(repositoryPath);
+  return (activity[key] ??= {
+    repositoryPath,
+    running: 0,
+    periodStartedAt: now,
+    ignoredChange: false,
+    isReplayRefresh: false,
+    epoch: readRepositoryEpoch(repositoryPath),
+    runningEpochWrites: 0,
+    succeededEpochWrites: 0,
+  });
+}
+
+function reconcileEpoch(entry: RepositoryActivity): EpochVerdict {
+  const current = readRepositoryEpoch(entry.repositoryPath);
+  const previous = entry.epoch;
+  if (!current) {
+    entry.epoch = null;
+    entry.succeededEpochWrites = 0;
+    return "unavailable";
+  }
+  if (previous && isSameEpoch(previous, current)) {
+    entry.succeededEpochWrites = 0;
+    return "seen";
+  }
+  const advance =
+    previous && previous.id === current.id
+      ? current.counter - previous.counter
+      : null;
+  if (advance !== null && advance > 0n && entry.runningEpochWrites > 0) {
+    return "pending";
+  }
+  const isOwn =
+    advance !== null &&
+    advance > 0n &&
+    advance <= BigInt(entry.succeededEpochWrites);
+  entry.epoch = current;
+  entry.succeededEpochWrites = 0;
+  return isOwn ? "seen" : "outside";
 }
 
 function settleWhenQuiet(entry: RepositoryActivity) {
@@ -73,20 +129,15 @@ function settleWhenQuiet(entry: RepositoryActivity) {
   }, OWN_ACTIVITY_QUIET_MS);
 }
 
-export function beginOwnLoreActivity(repositoryPath: string): () => void {
+export function beginOwnLoreActivity(
+  repositoryPath: string,
+  mayAdvanceEpoch = true
+): (succeeded: boolean) => void {
   if (!repositoryPath) return () => {};
-  const key = keyOf(repositoryPath);
   const now = Date.now();
-  let entry = activity[key];
-  if (!entry) {
-    entry = activity[key] = {
-      repositoryPath,
-      running: 0,
-      periodStartedAt: now,
-      ignoredChange: false,
-      isReplayRefresh: false,
-    };
-  } else if (!isActive(entry, now)) {
+  const isNew = !activity[keyOf(repositoryPath)];
+  const entry = entryFor(repositoryPath, now);
+  if (!isNew && !isActive(entry, now)) {
     entry.periodStartedAt = now;
     entry.ignoredChange = false;
     entry.isReplayRefresh =
@@ -95,15 +146,33 @@ export function beginOwnLoreActivity(repositoryPath: string): () => void {
     entry.replayedAt = undefined;
   }
   entry.running++;
+  if (mayAdvanceEpoch) entry.runningEpochWrites++;
   const tracked = entry;
   let ended = false;
-  return () => {
+  return (succeeded) => {
     if (ended) return;
     ended = true;
     tracked.running = Math.max(0, tracked.running - 1);
     tracked.lastEndedAt = Date.now();
+    if (mayAdvanceEpoch) {
+      tracked.runningEpochWrites = Math.max(0, tracked.runningEpochWrites - 1);
+      if (succeeded) tracked.succeededEpochWrites++;
+    }
     if (tracked.running === 0) settleWhenQuiet(tracked);
+    if (activity[keyOf(tracked.repositoryPath)] !== tracked) return;
+    if (reconcileEpoch(tracked) === "outside") {
+      missedChangeListener?.(tracked.repositoryPath, "outsideWrite");
+    }
   };
+}
+
+export function trackRepositoryEpoch(repositoryPath: string): void {
+  const entry = entryFor(repositoryPath);
+  entry.epoch ??= readRepositoryEpoch(repositoryPath);
+}
+
+export function reconcileRepositoryEpoch(repositoryPath: string): EpochVerdict {
+  return reconcileEpoch(entryFor(repositoryPath));
 }
 
 // True while Desktop's own Lore commands may still be behind a .lore change.
@@ -144,7 +213,7 @@ export function replayIgnoredMetaChangesOnFocus(now = Date.now()) {
 }
 
 export function onMissedMetaChange(
-  listener: (repositoryPath: string) => void
+  listener: (repositoryPath: string, reason: MissedMetaChangeReason) => void
 ): () => void {
   missedChangeListener = listener;
   return () => {

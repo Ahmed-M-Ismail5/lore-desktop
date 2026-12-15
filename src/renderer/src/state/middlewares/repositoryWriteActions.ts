@@ -13,7 +13,6 @@ import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreFileReset } from "../actions/loreFileReset";
 import { loreFileStage } from "../actions/loreFileStage";
 import { loreFileUnstage } from "../actions/loreFileUnstage";
-import { loreMarkDirty } from "../actions/loreMarkDirty";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
 
@@ -95,14 +94,4 @@ export const isRepoWideWrite = isAnyOf(
 
   loreRevisionCommit.fulfilled,
   loreRevisionCommit.rejected
-);
-
-// Both groups plus the writes that drive their own refresh and so are absent
-// from them. The metadata watcher cannot tell our own .lore write from a CLI
-// commit, so it needs every write; anything missing here costs one redundant
-// repo-wide read, never a stale tree.
-export const isRepositoryWrite = isAnyOf(
-  isScopedWrite,
-  isRepoWideWrite,
-  loreMarkDirty.fulfilled
 );

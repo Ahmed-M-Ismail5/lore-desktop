@@ -10,10 +10,8 @@ import { REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 
 import { anyRevisionFetchUnconfirmed } from "./anyRevisionFetchUnconfirmed";
 import { revisionFetchOutcome } from "./refreshRevisionsMiddleware";
-import { isRepositoryWrite } from "./repositoryWriteActions";
 import { createSessionLoadedRepository } from "./sessionLoadedRepository";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
-import { loreMarkDirty } from "../actions/loreMarkDirty";
 import { loreRevisionHistory } from "../actions/loreRevisionHistory";
 import { repositoryRouteExited } from "../actions/repositoryRouteExited";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
@@ -28,16 +26,11 @@ import type { RepositoryMetaChange } from "@shared/fs";
 // The repo metadata (.lore/.urc) changed on disk without an in-app action that
 // triggered it — typically a commit/sync made from the CLI while the same repo
 // is open here. Re-read status so committed files stop showing as modified, and
-// reload the current branch's revision list so the new revision appears.
-
-// The signal is debounced, so it describes the repository as of up to that long
-// ago; the margin covers fs event delivery lag on top of it.
-const OWN_WRITE_WINDOW_MS = REPOSITORY_WATCH_DEBOUNCE_MS + 500;
+// reload the current branch's revision list when the status shows a commit or
+// branch change.
 
 // Optional: an older preload or a test bridge may lack it.
-const recordMetaChange = (
-  outcome: "received" | "droppedOwnWrite" | "droppedInFlight"
-): void => {
+const recordMetaChange = (outcome: "received" | "droppedInFlight"): void => {
   window.api.recordObservability?.({ kind: "metaChange", outcome });
 };
 
@@ -79,19 +72,34 @@ const inAppOperationInFlight = (state: RootState): boolean =>
   state.revisions.isCommitting ||
   state.revisions.isSyncing;
 
-const isCompletedRepoWideRead = (action: unknown): boolean =>
-  loreLoadRepository.fulfilled.match(action) &&
-  !(action as ReturnType<typeof loreLoadRepository.fulfilled>).meta.arg
-    .statusArgs?.paths?.length;
+type StatusRevision = {
+  branch: string;
+  revision: string;
+  revisionLocal: string;
+};
+
+const loadedStatusRevision = (action: unknown): StatusRevision | undefined =>
+  loreLoadRepository.fulfilled.match(action)
+    ? (action as ReturnType<typeof loreLoadRepository.fulfilled>).payload
+        ?.statusRevision
+    : undefined;
+
+const isSameHead = (
+  before: StatusRevision | undefined,
+  after: StatusRevision | undefined
+): boolean =>
+  !!before &&
+  !!after &&
+  before.branch === after.branch &&
+  before.revision === after.revision &&
+  before.revisionLocal === after.revisionLocal;
 
 export const repositoryMetaMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
   const sessionLoaded = createSessionLoadedRepository(storeApi.getState);
-  let lastOwnWriteAt = 0;
-  // Mark-dirty writes .lore once per chunk but settles once, after the last
-  // chunk, so a slow run would outlast the window from its earlier writes.
-  let markDirtyRunsInFlight = 0;
+  let historyOwed = false;
+  let headSeen: StatusRevision | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryRepositoryPath: string | undefined;
 
@@ -113,6 +121,8 @@ export const repositoryMetaMiddleware: Middleware = (
   // An aborted load cannot reach activation, so cannot reopen the repo left.
   const endLifecycle = (): void => {
     generation++;
+    historyOwed = false;
+    headSeen = undefined;
     dropRetry();
     for (const dispatched of inFlight) dispatched.abort?.();
     inFlight.clear();
@@ -140,18 +150,6 @@ export const repositoryMetaMiddleware: Middleware = (
     isRetry: boolean
   ): Promise<void> => {
     if (routeExited) return;
-    // Our own writes touch .lore too, and each already drives its own refresh.
-    // The in-flight flags below cannot catch them: the signal arrives after the
-    // action settled, so it is compared against a timestamp instead. A retry
-    // answers a refused read, not a signal, so it skips this.
-    if (
-      !isRetry &&
-      (markDirtyRunsInFlight > 0 ||
-        Date.now() - lastOwnWriteAt < OWN_WRITE_WINDOW_MS)
-    ) {
-      recordMetaChange("droppedOwnWrite");
-      return;
-    }
 
     const state = storeApi.getState();
     const repository = sessionLoaded.current();
@@ -212,6 +210,14 @@ export const repositoryMetaMiddleware: Middleware = (
     const repositoryId = repository?.id;
     const branchId = state.branches.selectedBranchId;
     const [loadResult] = await Promise.allSettled([load]);
+    if (refreshGeneration === generation) {
+      const head =
+        loadResult.status === "fulfilled"
+          ? loadedStatusRevision(loadResult.value)
+          : undefined;
+      if (!isSameHead(headSeen, head)) historyOwed = true;
+      if (head) headSeen = head;
+    }
     // An in-app operation begun during the load cancelled the history reads it
     // found; one started now would escape that and race it.
     const deferred =
@@ -221,6 +227,7 @@ export const repositoryMetaMiddleware: Middleware = (
     let fetchResults: PromiseSettledResult<unknown>[] = [];
     // A refused load is retried whole, history included.
     if (
+      historyOwed &&
       repositoryId &&
       branchId &&
       refreshGeneration === generation &&
@@ -258,6 +265,9 @@ export const repositoryMetaMiddleware: Middleware = (
         storeApi.dispatch(
           pruneStaleBranchRevisions({ repositoryId, branchId })
         );
+      }
+      if (refreshGeneration === generation && !fetchResults.some(isRefused)) {
+        historyOwed = false;
       }
     }
 
@@ -323,6 +333,7 @@ export const repositoryMetaMiddleware: Middleware = (
         .activate !== false
     ) {
       routeExited = false;
+      headSeen = loadedStatusRevision(action);
     }
     const trackedPath = retryRepositoryPath ?? inFlightPath;
     if (
@@ -333,20 +344,6 @@ export const repositoryMetaMiddleware: Middleware = (
       endLifecycle();
     }
     trackActivatingLoad(action);
-    if (loreMarkDirty.pending.match(action)) markDirtyRunsInFlight++;
-    if (
-      loreMarkDirty.fulfilled.match(action) ||
-      loreMarkDirty.rejected.match(action)
-    ) {
-      markDirtyRunsInFlight = Math.max(0, markDirtyRunsInFlight - 1);
-      lastOwnWriteAt = Date.now();
-    }
-    // A completed repo-wide read also counts: the signal describes an older
-    // state, so it has nothing left to contribute. Scoped reads do not — they
-    // refreshed only their own paths.
-    if (isRepositoryWrite(action) || isCompletedRepoWideRead(action)) {
-      lastOwnWriteAt = Date.now();
-    }
     return result;
   };
 };

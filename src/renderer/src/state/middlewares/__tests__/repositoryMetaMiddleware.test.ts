@@ -4,9 +4,10 @@
 // Tests for the repo-metadata watcher refresh.
 //
 // A change under the .lore/.urc metadata dir (e.g. a CLI commit on the same
-// repo) reloads repository status and the current branch's revision list. The
-// refresh is suppressed while an in-app commit or branch switch is in flight,
-// since those drive their own refresh and write to .lore as they run.
+// repo) reloads repository status, and the current branch's revision list when
+// the status shows a commit or branch change. The refresh is suppressed while
+// an in-app commit or branch switch is in flight, since those drive their own
+// refresh and write to .lore as they run.
 //
 // @vitest-environment jsdom
 
@@ -279,26 +280,8 @@ describe("repositoryMetaMiddleware", () => {
     expect(loreRevisionHistory).not.toHaveBeenCalled();
   });
 
-  // The signal is debounced, so it lands after the write settled. Only writes
-  // may suppress it: a read that merely happened nearby must not, or an external
-  // CLI commit right after one is dropped and the tree stays stale.
-  describe("own-write suppression", () => {
-    const stage = () =>
-      loreFileStage.fulfilled(undefined, "req", {
-        repositoryPath: "/repo",
-        repositoryId: "repo-1",
-        paths: ["/repo/a.txt"],
-      });
-
-    it("refreshes when only a read preceded the change", async () => {
-      const { storeApi } = makeStoreApi();
-      const { metaCallback, invoke } = install(storeApi);
-
-      invoke({ type: "lore/revisionHistory/fulfilled" });
-      invoke({ type: "lore/branchList/fulfilled" });
-      invoke({ type: "lore/revisionInfo/fulfilled" });
-      await metaCallback()();
-
+  describe("no own-write window", () => {
+    const expectRefresh = () =>
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
         activate: false,
@@ -308,105 +291,145 @@ describe("repositoryMetaMiddleware", () => {
         operation: expect.any(String),
         operationSettledByCaller: true,
       });
-    });
 
-    it("skips the refresh right after one of our writes", async () => {
+    it("refreshes right after one of our writes", async () => {
       const { storeApi } = makeStoreApi();
       const { metaCallback, invoke } = install(storeApi);
 
-      invoke(stage());
-      vi.mocked(loreLoadRepository).mockClear();
+      invoke(
+        loreFileStage.fulfilled(undefined, "req", {
+          repositoryPath: "/repo",
+          repositoryId: "repo-1",
+          paths: ["/repo/a.txt"],
+        })
+      );
       await metaCallback()();
 
-      expect(loreLoadRepository).not.toHaveBeenCalled();
-      expect(markBranchRevisionsStale).not.toHaveBeenCalled();
+      expectRefresh();
     });
 
-    // The watcher debounce restarts on every .lore write, and a checkDirty read
-    // persists dirty flags — so the signal is timed off the read, not the action.
-    // Without this the window would depend on how long a read takes.
-    it("skips the refresh after a completed repo-wide read", async () => {
+    it("refreshes right after a completed repo-wide read", async () => {
       const { storeApi } = makeStoreApi();
       const { metaCallback, invoke } = install(storeApi);
 
       invoke(
         loreLoadRepository.fulfilled({} as never, "req", {
           path: "/repo",
+          activate: false,
           statusArgs: { staged: true, checkDirty: true },
         })
       );
-      vi.mocked(loreLoadRepository).mockClear();
       await metaCallback()();
 
-      expect(loreLoadRepository).not.toHaveBeenCalled();
+      expectRefresh();
     });
 
-    // A scoped read refreshed only its own paths, so it cannot stand in for the
-    // repo-wide signal.
-    it("still refreshes after a completed scoped read", async () => {
+    it("refreshes during a mark-dirty run", async () => {
       const { storeApi } = makeStoreApi();
       const { metaCallback, invoke } = install(storeApi);
 
       invoke(
-        loreLoadRepository.fulfilled({} as never, "req", {
-          path: "/repo",
-          statusArgs: { staged: true, checkDirty: true, paths: ["a.txt"] },
+        loreMarkDirty.pending("req", {
+          repositoryPath: "/repo",
+          paths: ["/repo/a.txt"],
         })
       );
-      vi.mocked(loreLoadRepository).mockClear();
       await metaCallback()();
 
-      expect(loreLoadRepository).toHaveBeenCalledWith({
-        path: "/repo",
-        activate: false,
-        background: true,
-        noBlock: true,
-        statusArgs: { staged: true },
-        operation: expect.any(String),
-        operationSettledByCaller: true,
-      });
+      expectRefresh();
+    });
+  });
+
+  describe("history reload", () => {
+    const head = {
+      branch: "branch-1",
+      revision: "rev-1",
+      revisionLocal: "rev-1",
+    };
+    const wouldBlock = { name: "WouldBlockError", message: "busy" };
+
+    const fulfilledLoad = (statusRevision: object, arg: object) => ({
+      type: "lore/loadRepository/fulfilled",
+      payload: { statusRevision },
+      meta: { requestId: "load", arg },
     });
 
-    it("skips the refresh for the whole of a mark-dirty run", async () => {
-      vi.useFakeTimers();
-      const { storeApi } = makeStoreApi();
-      const { metaCallback, invoke } = install(storeApi);
-      const arg = { repositoryPath: "/repo", paths: ["/repo/a.txt"] };
+    function withHeads(
+      heads: object[],
+      history: () => unknown = () => ({
+        type: "lore/revisionHistory/fulfilled",
+      })
+    ) {
+      const remaining = [...heads];
+      return makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            return Promise.resolve(
+              fulfilledLoad(remaining.shift() ?? head, { activate: false })
+            );
+          }
+          if (type === "lore/revisionHistory/mock") {
+            return Promise.resolve(history());
+          }
+          return undefined;
+        },
+      });
+    }
 
-      invoke(loreMarkDirty.pending("req", arg));
-      vi.advanceTimersByTime(10_000);
-      await metaCallback()();
-      expect(loreLoadRepository).not.toHaveBeenCalled();
+    const installLoaded = (storeApi: ReturnType<typeof makeStoreApi>) => {
+      const installed = install(storeApi.storeApi, { loaded: false });
+      installed.invoke(fulfilledLoad(head, { path: "/repo" }));
+      return installed;
+    };
 
-      invoke(loreMarkDirty.rejected(new Error("failed"), "req", arg));
-      await metaCallback()();
-      expect(loreLoadRepository).not.toHaveBeenCalled();
+    it("skips history when the status shows no commit or branch change", async () => {
+      const { metaCallback } = installLoaded(withHeads([head]));
 
-      vi.advanceTimersByTime(2001);
       await metaCallback()();
+
       expect(loreLoadRepository).toHaveBeenCalledTimes(1);
-      vi.useRealTimers();
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
     });
 
-    it("refreshes again once the window has elapsed", async () => {
-      vi.useFakeTimers();
-      const { storeApi } = makeStoreApi();
-      const { metaCallback, invoke } = install(storeApi);
+    it.each([
+      ["a commit", { ...head, revision: "rev-2", revisionLocal: "rev-2" }],
+      ["a branch switch", { ...head, branch: "branch-2" }],
+    ])("reloads history after %s", async (_name, changed) => {
+      const { metaCallback } = installLoaded(withHeads([changed]));
 
-      invoke(stage());
-      vi.advanceTimersByTime(2001);
-      vi.mocked(loreLoadRepository).mockClear();
       await metaCallback()();
 
-      expect(loreLoadRepository).toHaveBeenCalledWith({
-        path: "/repo",
-        activate: false,
-        background: true,
-        noBlock: true,
-        statusArgs: { staged: true },
-        operation: expect.any(String),
-        operationSettledByCaller: true,
-      });
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it("compares with the head it last saw, not one another load stored", async () => {
+      const changed = { ...head, revision: "rev-2", revisionLocal: "rev-2" };
+      const { metaCallback } = installLoaded(withHeads([changed, changed]));
+
+      await metaCallback()();
+      await metaCallback()();
+
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps history owed across a refused history read", async () => {
+      vi.useFakeTimers();
+      const changed = { ...head, revision: "rev-2", revisionLocal: "rev-2" };
+      let refusals = 1;
+      const { metaCallback } = installLoaded(
+        withHeads([changed, changed], () =>
+          refusals-- > 0
+            ? { type: "lore/revisionHistory/rejected", error: wouldBlock }
+            : { type: "lore/revisionHistory/fulfilled" }
+        )
+      );
+
+      await metaCallback()();
+      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
+
+      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
+      expect(loreRevisionHistory).toHaveBeenCalledTimes(2);
       vi.useRealTimers();
     });
   });
@@ -705,25 +728,6 @@ describe("repositoryMetaMiddleware", () => {
       await metaCallback()();
       await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS * 5);
 
-      expect(loreLoadRepository).toHaveBeenCalledTimes(2);
-    });
-
-    it("keeps the retry when a signal is dropped as our own write", async () => {
-      const { storeApi } = withRefusals({ load: 1, history: 1 });
-      const { metaCallback, invoke } = install(storeApi);
-
-      await metaCallback()();
-      invoke(
-        loreFileStage.fulfilled(undefined, "req", {
-          repositoryPath: "/repo",
-          repositoryId: "repo-1",
-          paths: ["/repo/a.txt"],
-        })
-      );
-      await metaCallback()();
-      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(REPOSITORY_WATCH_DEBOUNCE_MS);
       expect(loreLoadRepository).toHaveBeenCalledTimes(2);
     });
 

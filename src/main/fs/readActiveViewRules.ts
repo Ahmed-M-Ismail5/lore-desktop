@@ -21,7 +21,7 @@ import type { ActiveViewFile, ActiveViewRulesResult } from "@shared/fs";
 // Where clone --view and view-changing syncs leave the active view; no SDK
 // call reports it. .urc is the metadata folder's pre-rename name.
 const METADATA_FOLDER_NAMES = [".lore", ".urc"];
-export const VIEW_FILE_NAME = "view";
+const VIEW_FILE_NAME = "view";
 
 // O_NONBLOCK: opening a FIFO for reading would otherwise wait for a writer.
 // O_NOFOLLOW: a leaf swapped for a symlink after the lstat below fails with

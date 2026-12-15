@@ -32,6 +32,7 @@ import {
 import {
   isOwnLoreActivity,
   replayIgnoredMetaChangesOnFocus,
+  trackRepositoryEpoch,
 } from "../lore/ownLoreActivity";
 import { shutdownUassetPreviewWorker } from "./uasset/uassetPreview";
 import { watchRepo, type WatchRepoHandle } from "./watchRepo";
@@ -322,6 +323,7 @@ export function initFsIPC(
     }
   );
 
+  trackRepositoryEpoch(repositoryPath);
   // Metadata dirs: their changes still fire REPOSITORY_META_CHANGE. Ignore
   // paths are pushed later via SET_REPOSITORY_EXCLUDED_PATHS.
   watcherHandle = watchRepo(

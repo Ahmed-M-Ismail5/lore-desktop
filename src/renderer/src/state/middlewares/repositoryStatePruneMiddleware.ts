@@ -6,6 +6,9 @@ import {
   repositoryStateRemoved,
   revisionBucketsPruned,
 } from "../actions/repositoryState";
+import { releaseEvictedRevisionSelectors } from "../selectors/lastLoadedRepositoryRevisionsSelector";
+import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
+import { revisionsHistorySelectedBranchIdSelector } from "../selectors/revisionsHistorySelectedBranchIdSelector";
 import {
   loreBranchListBegin,
   loreBranchListEnd,
@@ -13,7 +16,10 @@ import {
 } from "../slices/branchesSlice";
 import { removeRepository } from "../slices/repositoriesSlice";
 import { forEachBranchRevisions } from "../slices/revisionShards";
-import { loreRevisionHistoryEntries } from "../slices/revisionsSlice";
+import {
+  activeRevisionsBranchChanged,
+  loreRevisionHistoryEntries,
+} from "../slices/revisionsSlice";
 import { loreUserInfoEntry } from "../slices/usersSlice";
 
 import type { AppDispatch, RootState } from "../store";
@@ -81,6 +87,29 @@ export const repositoryStatePruneMiddleware: Middleware =
     }
 
     const result = next(action);
+
+    if (
+      loreRevisionHistoryEntries.match(action) ||
+      revisionBucketsPruned.match(action) ||
+      repositoryStateRemoved.match(action)
+    ) {
+      releaseEvictedRevisionSelectors(storeApi.getState());
+    }
+
+    if (!activeRevisionsBranchChanged.match(action)) {
+      const state = storeApi.getState();
+      const repositoryId = lastLoadedRepositorySelector(state)?.id;
+      const branchId = revisionsHistorySelectedBranchIdSelector(state);
+      const active = state.revisions.activeRevisionsBranch;
+      const nextActive =
+        repositoryId && branchId ? { repositoryId, branchId } : null;
+      if (
+        active?.repositoryId !== nextActive?.repositoryId ||
+        active?.branchId !== nextActive?.branchId
+      ) {
+        storeApi.dispatch(activeRevisionsBranchChanged(nextActive));
+      }
+    }
 
     if (loreBranchList.fulfilled.match(action)) {
       const { repositoryId } = action.meta.arg;

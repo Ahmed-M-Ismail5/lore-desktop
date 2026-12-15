@@ -4,17 +4,21 @@
 import {
   shardBranchRevisions,
   getBranchRevisions,
+  revisionShardOf,
 } from "@renderer/state/slices/revisionShards";
 import { sliceTester } from "@renderer/utils/sliceTester";
 import { ulid } from "ulid";
 
 import reducer, {
+  activeRevisionsBranchChanged,
   initialState,
   clearBranchRevisions,
   markBranchRevisionsStale,
   pruneStaleBranchRevisions,
   selectRevisionsBranch,
   loreRevisionHistoryEntries,
+  MAX_REVISION_BRANCHES_PER_REPOSITORY,
+  REVISION_BRANCH_EVICTION_TARGET,
 } from "./revisionsSlice";
 import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
@@ -74,9 +78,17 @@ describe("revisionsSlice", () => {
       isSyncing: false,
       isLoadingMore: false,
       pendingFirstPageReads: {},
+      recency: {
+        "repo-1": {
+          count: 1,
+          tick: 1,
+          lastUsed: { [revisionShardOf("main")]: { main: 1 } },
+        },
+      },
       staleBranches: {},
       selectedRevisionsBranchId: null,
       selectedRevisionsRepositoryId: null,
+      activeRevisionsBranch: null,
       list: {
         "repo-1": shardBranchRevisions({
           main: {
@@ -125,9 +137,19 @@ describe("revisionsSlice", () => {
       isSyncing: false,
       isLoadingMore: false,
       pendingFirstPageReads: {},
+      recency: {
+        "repo-1": {
+          count: 1,
+          tick: 1,
+          lastUsed: {
+            [revisionShardOf("new-branch-id")]: { "new-branch-id": 1 },
+          },
+        },
+      },
       staleBranches: {},
       selectedRevisionsBranchId: null,
       selectedRevisionsRepositoryId: null,
+      activeRevisionsBranch: null,
       list: {
         "repo-1": shardBranchRevisions({
           "new-branch-id": {
@@ -149,6 +171,7 @@ describe("revisionsSlice", () => {
       isSyncing: false,
       isLoadingMore: false,
       pendingFirstPageReads: {},
+      recency: {},
       staleBranches: {},
       selectedRevisionsBranchId: null,
       list: {
@@ -190,6 +213,13 @@ describe("revisionsSlice", () => {
       isSyncing: false,
       isLoadingMore: false,
       pendingFirstPageReads: {},
+      recency: {
+        "repo-1": {
+          count: 1,
+          tick: 1,
+          lastUsed: { [revisionShardOf("main")]: { main: 1 } },
+        },
+      },
       staleBranches: {},
       selectedRevisionsBranchId: null,
       list: {
@@ -551,5 +581,210 @@ describe("revisionsSlice", () => {
         isSyncing: false,
       }
     );
+  });
+});
+
+describe("revisionsSlice branch eviction", () => {
+  const CAP = MAX_REVISION_BRANCHES_PER_REPOSITORY;
+  const write = (
+    state: IInitialStateType,
+    repositoryId: string,
+    branches: string[]
+  ) =>
+    reducer(
+      state,
+      loreRevisionHistoryEntries({
+        entries: branches.map((branch) => ({
+          event: {
+            revision: `${branch}-rev`,
+            revisionNumber: 1,
+          } as unknown as LoreRevisionHistoryEntryEventData,
+          metadata: {
+            repositoryId,
+            branch,
+          } as unknown as RevisionHistoryMetadata,
+        })),
+      })
+    );
+  const names = (n: number, from = 0) =>
+    Array.from({ length: n }, (_, i) => `b${from + i}`);
+  const cached = (state: IInitialStateType, repositoryId: string) => {
+    const out: string[] = [];
+    for (const shard of Object.values(state.list[repositoryId] ?? {})) {
+      out.push(...Object.keys(shard));
+    }
+    return out;
+  };
+
+  const tracked = (state: IInitialStateType, repositoryId: string) => {
+    const out: string[] = [];
+    for (const shard of Object.values(
+      state.recency[repositoryId]?.lastUsed ?? {}
+    )) {
+      out.push(...Object.keys(shard));
+    }
+    return out;
+  };
+
+  it("keeps everything at or under the cap", () => {
+    const state = write(initialState, "r", names(CAP));
+    expect(cached(state, "r")).toHaveLength(CAP);
+    expect(state.recency.r.count).toBe(CAP);
+  });
+
+  it("evicts least recently used branches past the cap", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = write(state, "r", ["extra"]);
+    const left = cached(state, "r");
+    expect(left).toHaveLength(REVISION_BRANCH_EVICTION_TARGET);
+    expect(left).toContain("extra");
+    expect(left).not.toContain("b0");
+    expect(left).toContain(`b${CAP - 1}`);
+    expect(state.recency.r.count).toBe(REVISION_BRANCH_EVICTION_TARGET);
+    expect(tracked(state, "r")).toHaveLength(REVISION_BRANCH_EVICTION_TARGET);
+  });
+
+  it("shares untouched recency shards across single-branch writes", () => {
+    const first = write(initialState, "r", names(200));
+    const next = write(first, "r", ["b0"]);
+    const touchedShard = revisionShardOf("b0");
+    let reused = 0;
+    for (const [shardKey, shard] of Object.entries(first.recency.r.lastUsed)) {
+      if (shardKey === touchedShard) {
+        expect(next.recency.r.lastUsed[shardKey]).not.toBe(shard);
+      } else {
+        expect(next.recency.r.lastUsed[shardKey]).toBe(shard);
+        reused++;
+      }
+    }
+    expect(reused).toBeGreaterThan(0);
+  });
+
+  it("refreshes recency when a branch is written again", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = write(state, "r", ["b0"]);
+    state = write(state, "r", ["extra"]);
+    const left = cached(state, "r");
+    expect(left).toContain("b0");
+    expect(left).not.toContain("b1");
+  });
+
+  it("never evicts the selected branch of the repository", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = {
+      ...state,
+      selectedRevisionsRepositoryId: "r",
+      selectedRevisionsBranchId: "b0",
+    };
+    state = write(state, "r", ["extra"]);
+    expect(cached(state, "r")).toContain("b0");
+    expect(cached(state, "r")).not.toContain("b1");
+  });
+
+  it("never evicts the active (current) branch when no override is set", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = reducer(
+      state,
+      activeRevisionsBranchChanged({ repositoryId: "r", branchId: "b0" })
+    );
+    state = reducer(
+      state,
+      activeRevisionsBranchChanged({ repositoryId: "r", branchId: "b0" })
+    );
+    state = write(state, "r", names(10, CAP));
+    expect(cached(state, "r")).toContain("b0");
+    expect(cached(state, "r")).not.toContain("b1");
+  });
+
+  it("does not protect the selected branch of another repository", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = {
+      ...state,
+      selectedRevisionsRepositoryId: "other",
+      selectedRevisionsBranchId: "b0",
+    };
+    state = write(state, "r", ["extra"]);
+    expect(cached(state, "r")).not.toContain("b0");
+  });
+
+  it("never evicts branches written in the same batch", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = write(state, "r", ["x1", "x2", "b0"]);
+    const left = cached(state, "r");
+    expect(left).toEqual(expect.arrayContaining(["x1", "x2", "b0"]));
+    expect(left).toHaveLength(REVISION_BRANCH_EVICTION_TARGET);
+  });
+
+  it("never evicts stale or first-page-loading branches", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = reducer(
+      state,
+      markBranchRevisionsStale({ repositoryId: "r", branchId: "b1" })
+    );
+    state = {
+      ...state,
+      pendingFirstPageReads: { "r:b2": 1, "other:b3": 1 },
+    };
+    state = write(state, "r", ["extra"]);
+    const left = cached(state, "r");
+    expect(left).toEqual(expect.arrayContaining(["b1", "b2"]));
+    expect(left).not.toContain("b3");
+  });
+
+  it("refreshes recency on select and stale marking", () => {
+    let state = write(initialState, "r", names(CAP));
+    state = { ...state, selectedRevisionsRepositoryId: "r" };
+    state = reducer(state, selectRevisionsBranch("b0"));
+    state = reducer(state, selectRevisionsBranch(null));
+    state = write(state, "r", ["extra"]);
+    expect(cached(state, "r")).toContain("b0");
+    expect(cached(state, "r")).not.toContain("b1");
+  });
+
+  it("keeps repositories independent", () => {
+    let state = write(initialState, "a", names(CAP));
+    state = write(state, "b", names(5));
+    state = write(state, "a", ["extra"]);
+    expect(cached(state, "b")).toHaveLength(5);
+  });
+
+  it("cleans up tracking when buckets are pruned or the repo is removed", () => {
+    let state = write(initialState, "r", names(10));
+    state = reducer(
+      state,
+      revisionBucketsPruned({ repositoryId: "r", keepBranchIds: ["b0", "b1"] })
+    );
+    expect(state.recency.r.count).toBe(2);
+    expect(tracked(state, "r").sort()).toEqual(["b0", "b1"]);
+    state = reducer(state, repositoryStateRemoved({ repositoryId: "r" }));
+    expect(state.recency.r).toBeUndefined();
+    expect(state.list.r).toBeUndefined();
+  });
+
+  it("keeps tracking when a bucket is only emptied", () => {
+    let state = write(initialState, "r", names(3));
+    state = reducer(
+      state,
+      clearBranchRevisions({ repositoryId: "r", branchId: "b0" })
+    );
+    state = reducer(
+      state,
+      revisionHistoryGapDropped({
+        repositoryId: "r",
+        branchId: "b1",
+        hashes: ["b1-rev"],
+      })
+    );
+    expect(state.recency.r.count).toBe(3);
+    expect(cached(state, "r")).toHaveLength(3);
+  });
+
+  it("bounds retained branches across repeated loads of many branches", () => {
+    let state = initialState;
+    for (let i = 0; i < 20; i++) {
+      state = write(state, "r", names(500, i * 500));
+      expect(cached(state, "r").length).toBeLessThanOrEqual(CAP);
+      expect(state.recency.r.count).toBe(cached(state, "r").length);
+    }
   });
 });

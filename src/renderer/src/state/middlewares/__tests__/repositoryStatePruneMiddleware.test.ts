@@ -18,11 +18,30 @@ import { repositoryStatePruneMiddleware } from "../repositoryStatePruneMiddlewar
 import type { AppDispatch, RootState } from "../../store";
 import type { MiddlewareAPI, UnknownAction } from "@reduxjs/toolkit";
 
+const withBaseState = (state: RootState) =>
+  ({
+    ...state,
+    repositories: {
+      list: {},
+      lastLoadedRepositoryHash: null,
+      ...state.repositories,
+    },
+    branches: { selectedBranchId: null, ...state.branches },
+    revisions: {
+      list: {},
+      selectedRevisionsBranchId: null,
+      activeRevisionsBranch: null,
+      ...state.revisions,
+    },
+  }) as RootState;
+
 const run = (
   states: [RootState, RootState] | RootState,
   action: UnknownAction
 ) => {
-  const [before, after] = Array.isArray(states) ? states : [states, states];
+  const [before, after] = (
+    Array.isArray(states) ? states : [states, states]
+  ).map(withBaseState);
   let calls = 0;
   const dispatch = vi.fn();
   const next = vi.fn();

@@ -121,12 +121,47 @@ function sortIncrementally(
   return base.concat(added);
 }
 
-// Per-branch selector factory. Caches one selector instance per branchId so
-// createSelector's size-1 memo works correctly across repeated calls.
-const branchSelectorCache: Record<
+type BranchSelectorSlot = {
+  repositoryId: string;
+  branchId: string;
+  sorted?: ReturnType<typeof createSelector>;
+  projected?: ReturnType<typeof createSelector>;
+};
+
+// One slot per queried branch holds every derived selector, so evicting a
+// branch releases its memoized results in one delete.
+const branchSelectorSlots: Record<string, BranchSelectorSlot> =
+  Object.create(null);
+const repositorySelectorSlots: Record<
   string,
-  ReturnType<typeof createSelector>
+  { index?: (state: RootState) => unknown }
 > = Object.create(null);
+
+export function branchSelectorSlot(
+  repositoryId: string,
+  branchId: string
+): BranchSelectorSlot {
+  const key = `${repositoryId}:${branchId}`;
+  return (branchSelectorSlots[key] ??= { repositoryId, branchId });
+}
+
+export function repositorySelectorSlot(repositoryId: string) {
+  return (repositorySelectorSlots[repositoryId] ??= {});
+}
+
+// Drops memoized selector results for buckets no longer in state, so evicted
+// or pruned revisions are not kept alive by selector caches.
+export function releaseEvictedRevisionSelectors(state: RootState) {
+  const list = state.revisions.list;
+  for (const [key, slot] of Object.entries(branchSelectorSlots)) {
+    if (!getBranchRevisions(list[slot.repositoryId], slot.branchId)) {
+      delete branchSelectorSlots[key];
+    }
+  }
+  for (const repositoryId of Object.keys(repositorySelectorSlots)) {
+    if (!list[repositoryId]) delete repositorySelectorSlots[repositoryId];
+  }
+}
 
 export function selectRevisionsForBranch(
   state: RootState,
@@ -134,7 +169,8 @@ export function selectRevisionsForBranch(
   branchId: string
 ): RevisionEntry[] {
   if (!repositoryId) return [];
-  let selector = branchSelectorCache[`${repositoryId}:${branchId}`];
+  const slot = branchSelectorSlot(repositoryId, branchId);
+  let selector = slot.sorted;
   if (!selector) {
     selector = createSelector(
       [
@@ -143,7 +179,7 @@ export function selectRevisionsForBranch(
       ],
       dedupAndSortRevisions
     );
-    branchSelectorCache[`${repositoryId}:${branchId}`] = selector;
+    slot.sorted = selector;
   }
   return (selector as (state: RootState) => RevisionEntry[])(state);
 }

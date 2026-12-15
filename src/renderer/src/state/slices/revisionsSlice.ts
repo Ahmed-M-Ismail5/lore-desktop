@@ -13,6 +13,7 @@ import {
   ensureBranchRevisions,
   forEachBranchRevisions,
   getBranchRevisions,
+  revisionShardOf,
 } from "./revisionShards";
 import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
@@ -41,6 +42,20 @@ export type RevisionListEntry = LoreRevisionHistoryEntryEventData & {
   metadata: RevisionHistoryMetadata;
 };
 
+export const MAX_REVISION_BRANCHES_PER_REPOSITORY = 4096;
+// Evicting down to a low-water mark amortizes the O(branches) victim scan
+// over many writes instead of running it on every write past the cap.
+export const REVISION_BRANCH_EVICTION_TARGET = 3072;
+
+// Per-repository LRU bookkeeping for the cached branch buckets. `lastUsed` is
+// sharded by branch id like `list` so a single-branch write only copies one
+// small shard under Immer instead of every tracked branch.
+export type RevisionRecency = {
+  tick: number;
+  count: number;
+  lastUsed: { [shard: string]: Record<string, number> };
+};
+
 export interface IInitialStateType {
   list: {
     [repositoryId: string]: RevisionShards<RevisionListEntry>;
@@ -60,6 +75,10 @@ export interface IInitialStateType {
   // the list shows a loading row while the viewed branch's count is above zero
   // and it has no rows yet.
   pendingFirstPageReads: Record<string, number>;
+  recency: Record<string, RevisionRecency>;
+  // Branch the history view effectively shows (override or current branch);
+  // mirrored by middleware because the slice can't see branch state.
+  activeRevisionsBranch: { repositoryId: string; branchId: string } | null;
 }
 
 export const initialState: IInitialStateType = {
@@ -72,6 +91,8 @@ export const initialState: IInitialStateType = {
   isSyncing: false,
   isLoadingMore: false,
   pendingFirstPageReads: {},
+  recency: {},
+  activeRevisionsBranch: null,
 };
 
 type FirstPageReadArg = {
@@ -104,12 +125,127 @@ const settleFirstPageRead = (state: IInitialStateType, key: string | null) => {
   else delete state.pendingFirstPageReads[key];
 };
 
+// Created lazily so buckets restored from persistence are tracked too.
+const recencyFor = (
+  state: IInitialStateType,
+  repositoryId: string
+): RevisionRecency => {
+  const existing = state.recency[repositoryId];
+  if (existing) return existing;
+  const lastUsed: { [shard: string]: Record<string, number> } =
+    Object.create(null);
+  let count = 0;
+  forEachBranchRevisions(original(state)?.list[repositoryId], (branchId) => {
+    const key = revisionShardOf(branchId);
+    (lastUsed[key] ??= Object.create(null))[branchId] = 0;
+    count++;
+  });
+  return (state.recency[repositoryId] = { tick: 0, count, lastUsed });
+};
+
+const touchBranch = (
+  state: IInitialStateType,
+  repositoryId: string,
+  branchId: string
+) => {
+  const recency = recencyFor(state, repositoryId);
+  const shardKey = revisionShardOf(branchId);
+  const shard = (recency.lastUsed[shardKey] ??= Object.create(null));
+  if (!(branchId in shard)) recency.count++;
+  shard[branchId] = ++recency.tick;
+};
+
+const untrackBranch = (
+  state: IInitialStateType,
+  repositoryId: string,
+  branchId: string
+) => {
+  const recency = state.recency[repositoryId];
+  if (!recency) return;
+  const shardKey = revisionShardOf(branchId);
+  const shard = recency.lastUsed[shardKey];
+  if (!shard || !(branchId in shard)) return;
+  delete shard[branchId];
+  if (Object.keys(shard).length === 0) delete recency.lastUsed[shardKey];
+  recency.count--;
+};
+
+const evictLeastRecentlyUsed = (
+  state: IInitialStateType,
+  repositoryId: string,
+  written: Record<string, true>
+) => {
+  const recency = state.recency[repositoryId];
+  const buckets = state.list[repositoryId];
+  if (
+    !recency ||
+    !buckets ||
+    recency.count <= MAX_REVISION_BRANCHES_PER_REPOSITORY
+  )
+    return;
+
+  const protectedIds: Record<string, true> = Object.assign(
+    Object.create(null),
+    written
+  );
+  if (
+    state.selectedRevisionsRepositoryId === repositoryId &&
+    state.selectedRevisionsBranchId
+  ) {
+    protectedIds[state.selectedRevisionsBranchId] = true;
+  }
+  const active = state.activeRevisionsBranch;
+  if (active?.repositoryId === repositoryId) {
+    protectedIds[active.branchId] = true;
+  }
+  const prefix = `${repositoryId}:`;
+  for (const key of [
+    ...Object.keys(state.staleBranches),
+    ...Object.keys(state.pendingFirstPageReads),
+  ]) {
+    if (key.startsWith(prefix)) protectedIds[key.slice(prefix.length)] = true;
+  }
+
+  const candidates: Array<[string, number]> = [];
+  for (const shard of Object.values(recency.lastUsed)) {
+    for (const [branchId, tick] of Object.entries(shard)) {
+      if (!protectedIds[branchId]) candidates.push([branchId, tick]);
+    }
+  }
+  candidates.sort((a, b) => a[1] - b[1]);
+  const excess = recency.count - REVISION_BRANCH_EVICTION_TARGET;
+  for (const [branchId] of candidates.slice(0, Math.max(excess, 0))) {
+    deleteBranchRevisions(buckets, branchId);
+    untrackBranch(state, repositoryId, branchId);
+  }
+};
+
 const revisionsSlice = createSlice({
   name: "revisionsSlice",
   initialState,
   reducers: {
     selectRevisionsBranch: (state, action: PayloadAction<string | null>) => {
       state.selectedRevisionsBranchId = action.payload;
+      const repositoryId = state.selectedRevisionsRepositoryId;
+      if (
+        action.payload &&
+        repositoryId &&
+        getBranchRevisions(state.list[repositoryId], action.payload)
+      ) {
+        touchBranch(state, repositoryId, action.payload);
+      }
+    },
+    activeRevisionsBranchChanged: (
+      state,
+      action: PayloadAction<{ repositoryId: string; branchId: string } | null>
+    ) => {
+      state.activeRevisionsBranch = action.payload;
+      if (action.payload) {
+        const { repositoryId, branchId } = action.payload;
+        if (getBranchRevisions(state.list[repositoryId], branchId)) {
+          touchBranch(state, repositoryId, branchId);
+        }
+      }
     },
     // Empty a branch's revision bucket synchronously. Dispatched before an
     // onlyBranch refetch so full-ancestry entries left by earlier
@@ -134,6 +270,9 @@ const revisionsSlice = createSlice({
     ) => {
       const { repositoryId, branchId } = action.payload;
       state.staleBranches[`${repositoryId}:${branchId}`] = {};
+      if (getBranchRevisions(state.list[repositoryId], branchId)) {
+        touchBranch(state, repositoryId, branchId);
+      }
     },
     pruneStaleBranchRevisions: (
       state,
@@ -166,6 +305,10 @@ const revisionsSlice = createSlice({
       prepare: prepareAutoBatched<RevisionHistoryEntriesPayload>(),
       reducer(state, action: PayloadAction<RevisionHistoryEntriesPayload>) {
         const byHash = indexRevisionHashes(action.payload.entries);
+        const writtenByRepo: Record<
+          string,
+          Record<string, true>
+        > = Object.create(null);
         for (const { event, metadata } of action.payload.entries) {
           const { repositoryId, branchKey: branchKeyMeta, branch } = metadata;
           const { revision } = event;
@@ -181,6 +324,11 @@ const revisionsSlice = createSlice({
             state.staleBranches[staleKey][revision] = true;
           }
 
+          // Track before creating the bucket so a lazy seed sees only
+          // buckets that already existed.
+          touchBranch(state, repositoryId, branchKey);
+          (writtenByRepo[repositoryId] ??= Object.create(null))[branchKey] =
+            true;
           const repoShards = (state.list[repositoryId] ??= Object.create(null));
           const branchMap = ensureBranchRevisions(repoShards, branchKey);
 
@@ -192,6 +340,9 @@ const revisionsSlice = createSlice({
             metadata: internRevisionMetadata(metadata),
           };
         }
+        for (const [repositoryId, written] of Object.entries(writtenByRepo)) {
+          evictLeastRecentlyUsed(state, repositoryId, written);
+        }
       },
     },
   },
@@ -199,6 +350,10 @@ const revisionsSlice = createSlice({
     builder.addCase(repositoryStateRemoved, (state, action) => {
       const { repositoryId } = action.payload;
       delete state.list[repositoryId];
+      delete state.recency[repositoryId];
+      if (state.activeRevisionsBranch?.repositoryId === repositoryId) {
+        state.activeRevisionsBranch = null;
+      }
       for (const key of Object.keys(state.staleBranches)) {
         if (key.startsWith(`${repositoryId}:`)) delete state.staleBranches[key];
       }
@@ -214,7 +369,10 @@ const revisionsSlice = createSlice({
       forEachBranchRevisions(original(buckets), (branchId) => {
         if (!keep.has(branchId)) dropped.push(branchId);
       });
-      for (const branchId of dropped) deleteBranchRevisions(buckets, branchId);
+      for (const branchId of dropped) {
+        deleteBranchRevisions(buckets, branchId);
+        untrackBranch(state, repositoryId, branchId);
+      }
     });
     builder.addCase(revisionHistoryGapDropped, (state, action) => {
       const { repositoryId, branchId, hashes } = action.payload;
@@ -288,6 +446,7 @@ const revisionsSlice = createSlice({
 
 export const {
   selectRevisionsBranch,
+  activeRevisionsBranchChanged,
   clearBranchRevisions,
   markBranchRevisionsStale,
   pruneStaleBranchRevisions,

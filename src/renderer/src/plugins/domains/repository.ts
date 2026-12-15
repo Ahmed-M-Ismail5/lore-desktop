@@ -23,7 +23,11 @@ import {
   lastLoadedRepositoryBaseBranchesSelector,
   lastLoadedRepositoryCombinedBranchesSelector,
 } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
-import { selectRevisionsForBranch } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
+import {
+  branchSelectorSlot,
+  repositorySelectorSlot,
+  selectRevisionsForBranch,
+} from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
 import {
   lastLoadedRepositoryBranchListSelector,
   lastLoadedRepositoryBranchListStatusSelector,
@@ -345,12 +349,7 @@ function projectRevisionMessage(entry: Revision): Revision {
 // mapping is memoized at the same granularity as the upstream dedup/sort.
 // Without this, `.map()` allocates a new array on every Redux dispatch,
 // defeating the data plane's identity-diff.
-// NOTE: entries are never evicted — one selector per branch ever queried.
-// Acceptable: branch count is bounded in practice (tens, not thousands).
-const projectedRevisionsSelectorCache: Record<
-  string,
-  ReturnType<typeof createSelector>
-> = Object.create(null);
+// Cached in the branch's selector slot, released when its bucket is evicted.
 
 function selectRevisions(
   state: RootState,
@@ -358,14 +357,14 @@ function selectRevisions(
 ): Revision[] {
   const repoId = activeRepoId(state);
   if (!repoId) return [];
-  const cacheKey = `${repoId}:${args.branchId}`;
-  let selector = projectedRevisionsSelectorCache[cacheKey];
+  const slot = branchSelectorSlot(repoId, args.branchId);
+  let selector = slot.projected;
   if (!selector) {
     selector = createSelector(
       [(s: RootState) => selectRevisionsForBranch(s, repoId, args.branchId)],
       (sorted): Revision[] => sorted.map(projectRevisionMessage)
     );
-    projectedRevisionsSelectorCache[cacheKey] = selector;
+    slot.projected = selector;
   }
   return (selector as (state: RootState) => Revision[])(state);
 }
@@ -373,16 +372,14 @@ function selectRevisions(
 // Per-repo hash → entry index over every branch bucket, including buckets for
 // branches no longer in the branch list (merge-parent walks land there keyed
 // by the revision's own branch). Memoized on the repo's `list` sub-tree.
-const revisionIndexSelectorCache: Record<
-  string,
-  (state: RootState) => Record<string, Revision>
-> = Object.create(null);
-
 function selectRevisionIndex(
   state: RootState,
   repoId: string
 ): Record<string, Revision> {
-  let selector = revisionIndexSelectorCache[repoId];
+  const slot = repositorySelectorSlot(repoId);
+  let selector = slot.index as
+    | ((state: RootState) => Record<string, Revision>)
+    | undefined;
   if (!selector) {
     selector = createSelector(
       [(s: RootState) => s.revisions.list[repoId]],
@@ -396,7 +393,7 @@ function selectRevisionIndex(
         return index;
       }
     );
-    revisionIndexSelectorCache[repoId] = selector;
+    slot.index = selector;
   }
   return selector(state);
 }

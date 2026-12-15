@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { type FilterType } from "@renderer/components/RepositoriesSidebar";
-import { useSetTimeout } from "@renderer/hooks/useSetTimeout";
+import { useDebouncedSearch } from "@renderer/hooks/useDebouncedSearch";
 import { type SliceRepository } from "@renderer/state/slices/repositoriesSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { type CssProps } from "@renderer/theme/styles";
 import { filterRepositoriesByQuery } from "@renderer/utils/filterRepositoriesByQuery";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 export const layoutStyle: CssProps = {
@@ -101,33 +101,8 @@ export function useRepositoriesSearch(
   // the search.
   resetKey?: string
 ) {
-  // Live keystroke value, so the input never lags behind typing; searchQuery
-  // is the debounced, trimmed value the list is filtered on.
-  const [searchValue, setSearchValue] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
-
-  const { startTimeout, stopTimeout } = useSetTimeout(
-    setSearchQuery,
-    SEARCH_DEBOUNCE_MS
-  );
-
-  const resetSearch = useCallback(() => {
-    stopTimeout();
-    setSearchValue("");
-    setSearchQuery("");
-  }, [stopTimeout]);
-
-  useEffect(() => {
-    resetSearch();
-  }, [resetKey, resetSearch]);
-
-  const handleSearchChange = useCallback(
-    (next: string) => {
-      setSearchValue(next);
-      startTimeout(next.trim());
-    },
-    [startTimeout]
-  );
+  const { searchValue, searchQuery, handleSearchChange, handleSearchClear } =
+    useDebouncedSearch(SEARCH_DEBOUNCE_MS, resetKey);
 
   const searchedRepos = useMemo(
     () => filterRepositoriesByQuery(repos, searchQuery),
@@ -138,8 +113,7 @@ export function useRepositoriesSearch(
     searchValue,
     searchQuery,
     handleSearchChange,
-    // The clear button must not wait out the debounce the way typing does.
-    handleSearchClear: resetSearch,
+    handleSearchClear,
     searchedRepos,
   };
 }

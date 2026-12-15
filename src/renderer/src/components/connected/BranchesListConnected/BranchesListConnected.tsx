@@ -34,8 +34,9 @@ import {
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
+import { filterBranchesByName } from "@renderer/utils/filterBranchesByName";
 import { isDefaultBranch } from "@renderer/utils/sortBranchList";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
 
@@ -90,13 +91,19 @@ export interface IBranchesListProps {
   scrollElement?: HTMLDivElement | null;
   marginRef?: RefObject<HTMLDivElement | null>;
   currentBranch: LoreBranchListEntryEventData | null;
+  searchQuery?: string;
+  // Already name-filtered by the page; saves a second pass over the list.
+  searchedBranches?: LoreBranchListEntryEventData[];
 }
 
-export const BranchesListConnected = ({
+// Memoised so keystrokes in the page's search input do not rebuild every row.
+export const BranchesListConnected = memo(function BranchesListConnected({
   scrollElement,
   marginRef,
   currentBranch,
-}: IBranchesListProps) => {
+  searchQuery = "",
+  searchedBranches,
+}: IBranchesListProps) {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
@@ -115,15 +122,13 @@ export const BranchesListConnected = ({
   );
   // An archived branch stays in the slice until the follow-up refetch prunes
   // it; hide it now rather than leave an actionable row for that long.
-  const branches = useMemo(
-    () =>
-      archiving
-        ? allBranches.filter(
-            (branch) => archiving[branch.name]?.status !== "archived"
-          )
-        : allBranches,
-    [allBranches, archiving]
-  );
+  const branches = useMemo(() => {
+    const named =
+      searchedBranches ?? filterBranchesByName(allBranches, searchQuery);
+    return archiving
+      ? named.filter((branch) => archiving[branch.name]?.status !== "archived")
+      : named;
+  }, [allBranches, archiving, searchQuery, searchedBranches]);
   const defaultBranchId = useAppSelector(
     lastLoadedRepositoryDefaultBranchIdSelector
   );
@@ -282,6 +287,13 @@ export const BranchesListConnected = ({
               </Text>
             </div>
           )}
+          {!isRefreshing && branches.length === 0 && !!searchQuery && (
+            <div role="status" css={branchesLoadingStyle}>
+              <Text variant="listMD" color="secondary">
+                {t("branches.search.noResults", { query: searchQuery })}
+              </Text>
+            </div>
+          )}
           <RowCommitContext.Provider value={onRowCommit}>
             <Virtualizer
               scrollRef={scrollRef}
@@ -325,4 +337,4 @@ export const BranchesListConnected = ({
       </div>
     </div>
   );
-};
+});

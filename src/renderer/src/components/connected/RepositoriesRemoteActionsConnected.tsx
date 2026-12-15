@@ -31,6 +31,7 @@ interface Props {
   pageTitle: string;
   filteredRepos: SliceRepository[];
   isLoading: boolean;
+  hasCachedRepos?: boolean;
   serverUrl: string | undefined;
   onCreated: () => void;
   emptyTitle?: string;
@@ -43,6 +44,7 @@ export function RepositoriesRemoteActionsConnected({
   pageTitle,
   filteredRepos,
   isLoading,
+  hasCachedRepos = false,
   serverUrl,
   onCreated,
   emptyTitle,
@@ -103,7 +105,7 @@ export function RepositoriesRemoteActionsConnected({
       <div css={tableContainerStyle}>
         <RepositoriesTable
           repos={filteredRepos}
-          reposLoading={isLoading}
+          reposLoading={isLoading && !hasCachedRepos}
           emptyTitle={emptyTitle ?? t("remoteRepositories.empty")}
           showServerColumn={false}
           showCloneCount

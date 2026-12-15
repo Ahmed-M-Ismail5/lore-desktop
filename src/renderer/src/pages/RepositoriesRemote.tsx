@@ -336,6 +336,7 @@ export function RepositoriesRemote() {
           pageTitle={pageTitle}
           filteredRepos={searchedRepos}
           isLoading={isLoading}
+          hasCachedRepos={!!cachedRepos?.length}
           serverUrl={serverUrl}
           onCreated={refetch}
           emptyTitle={emptyTitle}

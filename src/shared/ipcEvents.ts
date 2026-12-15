@@ -101,6 +101,7 @@ export enum ipcEvent {
   LORE_EVENT = "lore:event",
   LORE_INVOKE_CANCEL = "lore:invoke:cancel",
   LORE_IN_FLIGHT = "lore:in-flight",
+  LORE_BRANCH_PUSHED = "lore:branch-pushed",
   // Renderer -> main invoke with only a content address; main reads it from
   // the loaded repository's store and returns sniffed image bytes.
   REVISION_DESCRIPTION_IMAGE = "revision:description-image",

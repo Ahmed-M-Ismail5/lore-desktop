@@ -262,6 +262,22 @@ const branchesSlice = createSlice({
     setCreateBranchError: (state, action: PayloadAction<string | null>) => {
       state.createBranchError = action.payload;
     },
+    remoteBranchTipsPushed: (
+      state,
+      action: PayloadAction<{
+        repositoryId: string;
+        tips: { branch: string; revision: string }[];
+      }>
+    ) => {
+      const repo = state.list[action.payload.repositoryId];
+      if (!repo) return;
+      for (const { branch, revision } of action.payload.tips) {
+        const entry = Object.hasOwn(repo.remote, branch)
+          ? repo.remote[branch]
+          : undefined;
+        if (entry && entry.latest !== revision) entry.latest = revision;
+      }
+    },
     loreBranchListBegin: (
       state,
       action: PayloadAction<
@@ -894,6 +910,7 @@ const branchesSlice = createSlice({
 
 export const {
   setCreateBranchError,
+  remoteBranchTipsPushed,
   loreBranchListBegin,
   loreBranchListEntries,
   loreBranchListEnd,

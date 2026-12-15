@@ -6095,6 +6095,10 @@ describe("ipcMiddleware", () => {
           )
         );
         completeCurrent(revisionHistorySends()[0].commandId, 1700000000);
+        mockedState.branchesSlice = {
+          ...(mockedState.branchesSlice as Record<string, unknown>),
+          viewedBranchId: "branch-1",
+        };
 
         ipcProvider.triggerCallback(
           createPlatformPayload("cmd-p2", PlatformEventTag.BRANCH_PUSHED, {

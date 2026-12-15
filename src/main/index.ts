@@ -73,11 +73,13 @@ import {
   createScratchCloneDirectory,
   deleteScratchClone,
 } from "./fs/scratchCloneDirectory";
+import { QUIT_CLOSE_CAP_MS } from "./lore/branchPushSubscription";
 import {
   initDescriptionImageIPC,
   shutdownDescriptionImageIPC,
 } from "./lore/descriptionImage";
 import { initLoreIPC, shutdownLoreIPC } from "./lore/lore";
+import { createLoreBranchPushSubscription } from "./lore/loreBranchPushes";
 import { shutdownLoreWorker } from "./lore/loreWorkerManager";
 import { buildApplicationMenu } from "./menu";
 import { startObservability } from "./observability/bootstrap";
@@ -158,6 +160,10 @@ let isValidRepositoryPath = false;
 // sends the page to the repositories list for good — it does not ask again.
 let repositoryPathReady: Promise<unknown> = Promise.resolve();
 let mainWindow: BrowserWindow;
+const branchPushes = createLoreBranchPushSubscription((batch) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send(ipcEvent.LORE_BRANCH_PUSHED, batch);
+});
 let consoleView: WebContentsView | undefined;
 let consoleHeight = CONSOLE_HEIGHT_MINIMIZED;
 let consoleExpanded = false;
@@ -461,7 +467,10 @@ async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
   }
   // Here rather than in LOAD_REPOSITORY: command-line startup and opening into
   // an empty instance activate a repository without the renderer asking.
-  if (isValidRepositoryPath) observabilityHooks?.onRepositoryLoaded(newPath);
+  if (isValidRepositoryPath) {
+    branchPushes.open(repositoryPath);
+    observabilityHooks?.onRepositoryLoaded(newPath);
+  }
   return isValidRepositoryPath;
 }
 
@@ -644,6 +653,7 @@ app
 
     ipcMain.handle(ipcEvent.UNLOAD_REPOSITORY, () => {
       shutdownFsIPC();
+      void branchPushes.close();
       if (repositoryPath) {
         observability.onRepositoryUnloaded(repositoryPath);
       }
@@ -1011,13 +1021,14 @@ setupShutDown(app, async () => {
   // Before shutdownDbIPC: a consent save still accepted would hit a closed
   // database. After the plugins, whose records go to the journal, not the DB.
   observabilityHooks?.beforeDatabaseClose();
+  const branchPushesIdle = await branchPushes.closeWithin(QUIT_CLOSE_CAP_MS);
   await Promise.all([
     callAsync(shutdownFsIPC),
     callAsync(shutdownDescriptionImageIPC),
     callAsync(shutdownDbIPC),
     // Cancel+kill any in-flight scan/clone worker so no SDK child process leaks.
     callAsync(shutdownLoreWorker),
-    callAsync(shutdownLoreIPC),
+    callAsync(() => shutdownLoreIPC({ callsStillRunning: !branchPushesIdle })),
     callAsync(shutdownAutoUpdaterIPC),
   ]);
   // After the workers stop, so their last records reach the journal.

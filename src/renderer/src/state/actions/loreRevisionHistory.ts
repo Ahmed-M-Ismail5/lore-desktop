@@ -6,7 +6,10 @@ import { createAsyncThunk } from "@reduxjs/toolkit";
 import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke, isAbortError } from "@renderer/utils/awaitLoreInvoke";
 import { runProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
-import { enqueueLoreCall } from "@renderer/utils/loreQueue";
+import {
+  enqueueLoreCall,
+  type LoreQueuePriority,
+} from "@renderer/utils/loreQueue";
 import {
   registerCancellableRead,
   type ReadSurface,
@@ -79,6 +82,7 @@ interface RevisionsHistoryRequest {
   // Set by the page that started this read, so leaving that page cancels it.
   // Omitted for background refreshes and plugin-driven reads — see ReadSurface.
   surface?: ReadSurface;
+  priority?: LoreQueuePriority;
   // Unix millis lower bound: the SDK stops the walk at revisions created
   // before this. The branch-visualizer pairs it with a revision anchor to
   // scroll back one time window at a time.
@@ -293,10 +297,11 @@ export const loreRevisionHistory = createAsyncThunk<
         // Branch Explorer walks every branch; only the current one is what the
         // user is looking at.
         priority:
-          surface === "branchExplorer" &&
+          request.priority ??
+          (surface === "branchExplorer" &&
           branchKey !== state.branches.selectedBranchId
             ? "background"
-            : "foreground",
+            : "foreground"),
         operation,
       }
     );

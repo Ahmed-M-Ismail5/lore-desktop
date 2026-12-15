@@ -29,6 +29,7 @@ const BRANCH_ARCHIVED = "branchArchived";
 const BRANCH_SWITCHED = "branchSwitched";
 const BRANCH_PUSHED = "branchPushed";
 const BRANCH_COMMITTED = "branchCommitted";
+export const BRANCH_PUSHED_COMMAND_PREFIX = "sync-branch-pushed-";
 
 // Read-after-write guard: poll a forced read until the new tip is readable
 // before emitting branchCommitted, so the viz's one-branch fetch doesn't read
@@ -212,7 +213,7 @@ export function createBranchSetSync(deps: BranchSetSyncDeps): BranchSetSync {
         emitBranchEvent(
           BRANCH_PUSHED,
           { branchId: b.id, revisionId: b.latest },
-          `sync-branch-pushed-${b.id}`
+          `${BRANCH_PUSHED_COMMAND_PREFIX}${b.id}`
         );
       } else {
         emitBranchCommittedWhenReadable(b.id, b.latest);

@@ -18,6 +18,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 - Focusing a revision, from the Focus button or the editor, now returns the zoom to the default level while it pans, and also when the revision is already in view at another zoom. Viewing a branch keeps the current zoom.
 - The `@lore-vcs/sdk` peer dependency accepts 0.14.x or 0.15.x, so hosts can move to SDK 0.15.0. The dead handling of the `ERROR` event, which SDK 0.15.0 removed and earlier versions never sent, is gone; behaviour is unchanged.
 - The date strip above the graph is 32px tall instead of 44px, with a 1px bottom border and no top border, so it lines up with a 32px panel header beside it.
+- A `branchPushed` platform event reads branch info and history only for a branch the graph shows: one with revisions loaded, a local copy, the current, viewed or selected branch, or the current user's own branch. For any other branch it moves the cached remote tip and sends no command. An archived branch is still restored as before.
 - The editor's branch-archived platform event is named `branchArchived`, and `PlatformEventTag.BRANCH_ARCHIVED` is added for it. The old `branchDeleted` tag is still accepted for one release.
 
 ### Fixed

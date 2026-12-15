@@ -11,7 +11,7 @@ import { ipcEvent } from "@shared/ipcEvents";
 import { isCancellable } from "@shared/loreWorker";
 import log from "electron-log";
 
-import { initLoreIPC } from "./lore";
+import { initLoreIPC, shutdownLoreIPC } from "./lore";
 import {
   __resetOwnLoreActivityForTests,
   isOwnLoreActivity,
@@ -2542,5 +2542,24 @@ describe("initLoreIPC — view-file plumbing", () => {
     expect(sdkCall).not.toHaveBeenCalled();
     // Nothing was written, so there is nothing to clean up.
     expect(cleanupViewFileMock).toHaveBeenCalledWith(undefined);
+  });
+});
+
+describe("shutdownLoreIPC", () => {
+  beforeEach(() => {
+    vi.mocked(lore).shutdown = vi.fn();
+  });
+
+  it("shuts Lore down when no in-process call is running", () => {
+    shutdownLoreIPC();
+    expect(lore.shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the blocking Lore shutdown while a call is still running", () => {
+    shutdownLoreIPC({ callsStillRunning: true });
+    expect(lore.shutdown).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Skipping Lore shutdown")
+    );
   });
 });

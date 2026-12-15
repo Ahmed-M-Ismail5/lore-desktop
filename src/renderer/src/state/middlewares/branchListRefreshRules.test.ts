@@ -53,7 +53,7 @@ describe("branchListRefreshRule", () => {
     ["merge", "force", "none"],
     ["create", "force", "none"],
     ["archive", "force", "none"],
-    ["push", "force", "force"],
+    ["push", "force", "none"],
     ["sync", "force", "force"],
     ["manual", "force", "force"],
     ["remoteEnabled", "none", "force"],

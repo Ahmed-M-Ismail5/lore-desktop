@@ -598,7 +598,15 @@ export function initLoreIPC(
   warmupLoreWorker();
 }
 
-export function shutdownLoreIPC() {
+export function shutdownLoreIPC({
+  callsStillRunning = false,
+}: { callsStillRunning?: boolean } = {}) {
+  if (callsStillRunning) {
+    log.warn(
+      "Skipping Lore shutdown: an in-process Lore call is still running"
+    );
+    return;
+  }
   try {
     lore.shutdown();
   } catch (e) {

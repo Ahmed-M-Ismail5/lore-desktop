@@ -46,8 +46,7 @@ const RULES: Record<BranchListTrigger, BranchListRefreshRule> = {
   merge: LOCAL_ONLY_CHANGE,
   create: LOCAL_ONLY_CHANGE,
   archive: LOCAL_ONLY_CHANGE,
-  // A push moves the server's tip; only push and sync touch the remote list.
-  push: { local: "force", remote: "force" },
+  push: LOCAL_ONLY_CHANGE,
   sync: { local: "force", remote: "force" },
   manual: { local: "force", remote: "force" },
   // With the split off the remote half rides the combined local listing.

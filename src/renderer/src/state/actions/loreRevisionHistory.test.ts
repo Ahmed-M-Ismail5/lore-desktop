@@ -505,7 +505,11 @@ describe("loreRevisionHistory delta-stop", () => {
 describe("loreRevisionHistory queue priority", () => {
   const SELECTED_BRANCH = "selected-branch";
 
-  const priorityOf = async (branch: string, surface?: "branchExplorer") => {
+  const priorityOf = async (
+    branch: string,
+    surface?: "branchExplorer",
+    priority?: "foreground" | "background"
+  ) => {
     runCounter++;
     const getState = vi.fn().mockReturnValue({
       revisions: { list: {}, selectedRevisionsBranchId: null },
@@ -517,9 +521,21 @@ describe("loreRevisionHistory queue priority", () => {
       path: REPO_PATH,
       force: true,
       ...(surface ? { surface } : {}),
+      ...(priority ? { priority } : {}),
     })(vi.fn(), getState, undefined);
     return enqueueLoreCallSpy.mock.lastCall?.[2]?.priority;
   };
+
+  it("uses an explicit priority over the surface-derived one", async () => {
+    awaitLoreInvokeMock.mockResolvedValue({ status: 0 });
+
+    expect(await priorityOf(SELECTED_BRANCH, undefined, "background")).toBe(
+      "background"
+    );
+    expect(
+      await priorityOf("other-branch", "branchExplorer", "foreground")
+    ).toBe("foreground");
+  });
 
   it("queues only Branch Explorer walks of other branches as background", async () => {
     awaitLoreInvokeMock.mockResolvedValue({ status: 0 });

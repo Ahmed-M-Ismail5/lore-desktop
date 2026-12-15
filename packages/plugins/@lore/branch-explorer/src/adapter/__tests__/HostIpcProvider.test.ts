@@ -190,6 +190,35 @@ describe("HostIpcProvider", () => {
       expect(received.map((r) => r.commandId)).toEqual(["A", "B", "C"]);
     });
 
+    it("keeps only the latest buffered branchPushed per branch while hidden", () => {
+      const provider = new HostIpcProvider(mockDeps());
+      const received: IpcCallbackPayload[] = [];
+      provider.on((payload) => received.push(payload));
+      const pushed = (branchId: string, revisionId: string) => ({
+        event: JSON.stringify({
+          tagName: "branchPushed",
+          data: { branchId, revisionId },
+        }),
+        commandId: `sync-branch-pushed-${branchId}`,
+        commandName: "platform:event" as const,
+      });
+
+      provider.setVisible(false);
+      internal(provider).emitPlatform(pushed("b1", "r1"));
+      internal(provider).emitPlatform(platformPayload("A"));
+      internal(provider).emitPlatform(pushed("b2", "s1"));
+      internal(provider).emitPlatform(pushed("b1", "r2"));
+      provider.setVisible(true);
+
+      expect(
+        received.map((r) => [r.commandId, (r as PlatformCallbackPayload).event])
+      ).toEqual([
+        ["A", platformPayload("A").event],
+        ["sync-branch-pushed-b2", pushed("b2", "s1").event],
+        ["sync-branch-pushed-b1", pushed("b1", "r2").event],
+      ]);
+    });
+
     it("delivers platform events immediately while visible", () => {
       const provider = new HostIpcProvider(mockDeps());
       const received: IpcCallbackPayload[] = [];

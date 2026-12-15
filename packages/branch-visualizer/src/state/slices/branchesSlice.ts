@@ -181,6 +181,14 @@ const branchesSlice = createSlice({
         }
       }
     },
+    remoteBranchTipPushed: (
+      state,
+      action: PayloadAction<{ branchId: string; revisionId: string }>
+    ) => {
+      const { branchId, revisionId } = action.payload;
+      const entry = state.list.remote.find((b) => b.id === branchId);
+      if (entry && entry.latest !== revisionId) entry.latest = revisionId;
+    },
     branchArchived: (state, action: PayloadAction<string>) => {
       const branchId = action.payload;
       state.list.local = state.list.local.filter((b) => b.id !== branchId);
@@ -358,6 +366,7 @@ export const {
   setCurrentBranchId,
   loreBranchInfo,
   branchArchived,
+  remoteBranchTipPushed,
   branchCopyConfirmed,
   archivedBranchInfoReceived,
   archivedBranchCleared,

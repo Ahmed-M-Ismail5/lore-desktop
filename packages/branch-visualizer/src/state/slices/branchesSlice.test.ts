@@ -6,6 +6,7 @@ import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import branchesSlice, {
   archivedBranchInfoReceived,
   branchArchived,
+  remoteBranchTipPushed,
   hideArchivedBranches,
   revealArchivedBranches,
   setCurrentBranchId,
@@ -443,6 +444,44 @@ describe("branchesSlice", () => {
 
       expect(result.archivedBranches["branch-id-1"]).toBeDefined();
       expect(result.revealedArchivedBranchIds).toContain("branch-id-1");
+    });
+  });
+
+  describe("remoteBranchTipPushed", () => {
+    it("Should move the remote entry's tip and leave the local copy alone", () => {
+      const local = createMockBranchListEntry({ id: "b", latest: "local" });
+      const remote = createMockBranchListEntry({
+        id: "b",
+        location: LoreBranchLocation.REMOTE,
+        latest: "old",
+      });
+      const state: IInitialStateType = {
+        ...initialState,
+        list: { local: [local], remote: [remote] },
+      };
+
+      branchesSliceTester(
+        state,
+        remoteBranchTipPushed({ branchId: "b", revisionId: "new" }),
+        {
+          ...initialState,
+          list: { local: [local], remote: [{ ...remote, latest: "new" }] },
+        }
+      );
+    });
+
+    it("Should ignore a branch without a remote entry", () => {
+      const local = createMockBranchListEntry({ id: "b" });
+      const state: IInitialStateType = {
+        ...initialState,
+        list: { local: [local], remote: [] },
+      };
+
+      branchesSliceTester(
+        state,
+        remoteBranchTipPushed({ branchId: "b", revisionId: "new" }),
+        state
+      );
     });
   });
 

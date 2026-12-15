@@ -7,6 +7,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type { AppSettings, RuntimeSettings } from "@shared/appSettings";
 import type { ChangelogEntry, UpdateStatus } from "@shared/autoUpdater";
+import type { BranchPushBatch } from "@shared/branchPushes";
 import type { DescriptionImageResult } from "@shared/descriptionImage";
 import type {
   ActiveViewRulesResult,
@@ -128,6 +129,7 @@ export interface Api {
   onRepositoryMetadataMissing(
     cb: (event: IpcRendererEvent) => void
   ): IpcUnsubscribe;
+  onBranchPushes(cb: (batch: BranchPushBatch) => void): IpcUnsubscribe;
   setRepositoryExcludedPaths(paths: readonly string[]): Promise<void>;
   addRepositoryToIgnore(
     relativePath: string,
@@ -373,6 +375,13 @@ const api: Api = {
     ipcRenderer.on(ipcEvent.REPOSITORY_META_CHANGE, listener);
     return () =>
       ipcRenderer.removeListener(ipcEvent.REPOSITORY_META_CHANGE, listener);
+  },
+  onBranchPushes: (cb) => {
+    const listener = (_event: IpcRendererEvent, batch: BranchPushBatch) =>
+      cb(batch);
+    ipcRenderer.on(ipcEvent.LORE_BRANCH_PUSHED, listener);
+    return () =>
+      ipcRenderer.removeListener(ipcEvent.LORE_BRANCH_PUSHED, listener);
   },
   onRepositoryMetadataMissing: (cb) => {
     ipcRenderer.on(ipcEvent.REPOSITORY_METADATA_MISSING, cb);

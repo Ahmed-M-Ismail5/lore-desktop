@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-// A commit or merge re-reads only the current branch; only push and sync
-// relist the remote; concurrent refreshes of one repository share a listing.
+// A commit or merge re-reads only the current branch; only sync relists the
+// remote; concurrent refreshes of one repository share a listing.
 //
 // @vitest-environment jsdom
 
@@ -177,7 +177,7 @@ describe("branchListMiddleware single-branch refresh", () => {
     );
   });
 
-  it("relists remote after a push", () => {
+  it("relists only local after a push", () => {
     const { storeApi } = setup(true);
 
     branchListMiddleware(storeApi)(vi.fn())(
@@ -187,7 +187,10 @@ describe("branchListMiddleware single-branch refresh", () => {
     );
 
     expect(loreBranchList).toHaveBeenCalledWith(
-      expect.objectContaining({ location: "remote", force: true })
+      expect.objectContaining({ location: "local", force: true })
+    );
+    expect(loreBranchList).not.toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote" })
     );
   });
 

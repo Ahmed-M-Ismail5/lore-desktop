@@ -20,6 +20,7 @@ import { backgroundFailureMiddleware } from "./middlewares/backgroundFailureMidd
 import { backgroundProcessesMiddleware } from "./middlewares/backgroundProcessesMiddleware";
 import { branchListMiddleware } from "./middlewares/branchListMiddleware";
 import { branchMergeAlertMiddleware } from "./middlewares/branchMergeAlertMiddleware";
+import { branchPushMiddleware } from "./middlewares/branchPushMiddleware";
 import { branchSwitchMiddleware } from "./middlewares/branchSwitchMiddleware";
 import { conflictAlertMiddleware } from "./middlewares/conflictAlertMiddleware";
 import { conflictBranchTrackingMiddleware } from "./middlewares/conflictBranchTrackingMiddleware";
@@ -246,6 +247,7 @@ export const store = configureStore({
         revisionsNavigationMiddleware,
         pluginPageActivationMiddleware,
         branchListMiddleware,
+        branchPushMiddleware,
         branchMergeAlertMiddleware,
         repositoryImportAlertMiddleware,
         repoLastUpdatedMiddleware,

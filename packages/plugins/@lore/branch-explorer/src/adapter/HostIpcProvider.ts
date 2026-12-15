@@ -9,7 +9,10 @@
 // streaming fetches use `bridge.commands`. The legacy `bridge.repository`
 // and `bridge.lore` namespaces are not consumed.
 
-import { createBranchSetSync } from "./branchSetSync";
+import {
+  BRANCH_PUSHED_COMMAND_PREFIX,
+  createBranchSetSync,
+} from "./branchSetSync";
 import { createCommandRouter } from "./commandRouter";
 import {
   createArchiveBranchHandler,
@@ -452,11 +455,23 @@ export class HostIpcProvider implements IIpcProvider {
     // Queue while hidden, or behind a still-draining reserved slot, so order
     // is preserved; otherwise emit straight through.
     if (this.hidden || this.pendingPlatform.length > 0) {
+      if (payload.commandId.startsWith(BRANCH_PUSHED_COMMAND_PREFIX)) {
+        this.dropBufferedPlatform(payload.commandId);
+      }
       this.pendingPlatform.push({ ready: true, params: payload });
       this.drainPlatform();
       return;
     }
     this.callback?.(payload);
+  }
+
+  private dropBufferedPlatform(commandId: string): void {
+    for (let i = this.pendingPlatform.length - 1; i >= 0; i--) {
+      const slot = this.pendingPlatform[i];
+      if (slot.ready && slot.params?.commandId === commandId) {
+        this.pendingPlatform.splice(i, 1);
+      }
+    }
   }
 
   private drainPlatform(): void {

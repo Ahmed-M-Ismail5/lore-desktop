@@ -10,7 +10,10 @@ import { useTranslation } from "react-i18next";
 
 import { applyBlockResolutionEdits } from "./applyBlockResolutionEdits";
 import { blockLinesToEditText } from "./blockLinesToEditText";
-import { buildBlockDecorations } from "./conflictDecorations";
+import {
+  buildBlockDecorations,
+  createUnchangedCache,
+} from "./conflictDecorations";
 import { createTrackedRanges } from "./conflictTrackedRanges";
 import { applyViewZones } from "./conflictViewZones";
 import { containerStyle } from "./containerStyle";
@@ -94,6 +97,7 @@ export const ConflictResultMonacoEditor = memo(
     // creation and after each non-programmatic edit).
     const deletedLineNumbersRef = useRef<Set<number>>(new Set());
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const unchangedCacheRef = useRef(createUnchangedCache());
     const trackedRangesRef = useRef<{ blockIndex: number; rangeId: string }[]>(
       []
     );
@@ -323,7 +327,8 @@ export const ConflictResultMonacoEditor = memo(
           blockRanges,
           resolutions,
           manualEdits,
-          blockLineData
+          blockLineData,
+          unchangedCacheRef.current
         );
 
         // Add green decorations for non-conflict insert lines
@@ -634,6 +639,7 @@ export const ConflictResultMonacoEditor = memo(
       const didReload = fileChanged || revisionChanged;
 
       if (didReload) {
+        unchangedCacheRef.current = createUnchangedCache();
         isProgrammaticEditRef.current = true;
         try {
           const model = editor.getModel();

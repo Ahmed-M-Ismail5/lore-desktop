@@ -15,33 +15,101 @@ export interface BlockLineData {
   baseLines: string[];
 }
 
+export const MAX_LCS_CELLS = 250_000;
+
+// Above the cap the O(m * n) DP table is too costly for the main thread, so
+// match a greedy in-order subsequence in O(m + n) time. This preserves both
+// line order and multiplicity without allocating a DP table.
+function computeUnchangedGreedySubsequence(
+  currentLines: string[],
+  baseLines: string[],
+  start: number,
+  curEnd: number,
+  baseEnd: number
+): number[] {
+  const positions: Record<string, number[]> = Object.create(null);
+  for (let j = start; j < baseEnd; j++) {
+    const line = baseLines[j];
+    (positions[line] ??= []).push(j);
+  }
+  const cursors: Record<string, number> = Object.create(null);
+  const matched: number[] = [];
+  let minBaseIndex = start;
+  for (let i = start; i < curEnd; i++) {
+    const line = currentLines[i];
+    const list = positions[line];
+    if (!list) continue;
+    let cursor = cursors[line] ?? 0;
+    while (cursor < list.length && list[cursor] < minBaseIndex) {
+      cursor++;
+    }
+    if (cursor < list.length) {
+      matched.push(i);
+      minBaseIndex = list[cursor] + 1;
+      cursor++;
+    }
+    cursors[line] = cursor;
+  }
+  return matched;
+}
+
 // Computes which indices in currentLines are "unchanged" relative to baseLines
 // using LCS. Lines matched by LCS are considered unchanged (same content, possibly
 // at a different position due to insertions/deletions around them).
-function computeUnchangedIndices(
+export function computeUnchangedIndices(
   currentLines: string[],
   baseLines: string[]
 ): Set<number> {
-  const m = currentLines.length;
-  const n = baseLines.length;
+  const unchanged = new Set<number>();
+  let prefix = 0;
+  const minLen = Math.min(currentLines.length, baseLines.length);
+  while (prefix < minLen && currentLines[prefix] === baseLines[prefix]) {
+    unchanged.add(prefix);
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    currentLines[currentLines.length - 1 - suffix] ===
+      baseLines[baseLines.length - 1 - suffix]
+  ) {
+    unchanged.add(currentLines.length - 1 - suffix);
+    suffix++;
+  }
+  const curEnd = currentLines.length - suffix;
+  const baseEnd = baseLines.length - suffix;
+  const m = curEnd - prefix;
+  const n = baseEnd - prefix;
+  if (m === 0 || n === 0) return unchanged;
+  if ((m + 1) * (n + 1) > MAX_LCS_CELLS) {
+    for (const idx of computeUnchangedGreedySubsequence(
+      currentLines,
+      baseLines,
+      prefix,
+      curEnd,
+      baseEnd
+    )) {
+      unchanged.add(idx);
+    }
+    return unchanged;
+  }
   const dp: number[][] = Array.from({ length: m + 1 }, () =>
     new Array(n + 1).fill(0)
   );
   for (let i = 1; i <= m; i++) {
     for (let j = 1; j <= n; j++) {
-      if (currentLines[i - 1] === baseLines[j - 1]) {
+      if (currentLines[prefix + i - 1] === baseLines[prefix + j - 1]) {
         dp[i][j] = dp[i - 1][j - 1] + 1;
       } else {
         dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
       }
     }
   }
-  const unchanged = new Set<number>();
   let i = m;
   let j = n;
   while (i > 0 && j > 0) {
-    if (currentLines[i - 1] === baseLines[j - 1]) {
-      unchanged.add(i - 1);
+    if (currentLines[prefix + i - 1] === baseLines[prefix + j - 1]) {
+      unchanged.add(prefix + i - 1);
       i--;
       j--;
     } else if (dp[i - 1][j] >= dp[i][j - 1]) {
@@ -53,13 +121,62 @@ function computeUnchangedIndices(
   return unchanged;
 }
 
+interface UnchangedCacheEntry {
+  currentLines: string[];
+  baseLines: string[];
+  unchanged: Set<number>;
+}
+
+// Per-block LCS results keyed by block index. Indices are relative to the
+// block start, so entries stay valid when edits elsewhere shift its line numbers.
+export interface UnchangedCache {
+  entries: Record<number, UnchangedCacheEntry>;
+  misses: number;
+}
+
+export function createUnchangedCache(): UnchangedCache {
+  return { entries: Object.create(null), misses: 0 };
+}
+
+function sameLines(a: string[], b: string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function getUnchanged(
+  cache: UnchangedCache | undefined,
+  blockIndex: number,
+  currentLines: string[],
+  baseLines: string[]
+): Set<number> {
+  const hit = cache?.entries[blockIndex];
+  if (
+    hit &&
+    sameLines(hit.currentLines, currentLines) &&
+    sameLines(hit.baseLines, baseLines)
+  ) {
+    return hit.unchanged;
+  }
+  const unchanged = computeUnchangedIndices(currentLines, baseLines);
+  if (cache) {
+    cache.misses++;
+    cache.entries[blockIndex] = { currentLines, baseLines, unchanged };
+  }
+  return unchanged;
+}
+
 function addPerLineDecorations(
   decorations: monaco.editor.IModelDeltaDecoration[],
   startLine: number,
-  currentLines: string[],
-  baseLines: string[]
+  ld: BlockLineData,
+  cache: UnchangedCache | undefined
 ): void {
-  const unchanged = computeUnchangedIndices(currentLines, baseLines);
+  const { currentLines, baseLines } = ld;
+  const unchanged = getUnchanged(cache, ld.blockIndex, currentLines, baseLines);
   for (let i = 0; i < currentLines.length; i++) {
     if (unchanged.has(i)) continue;
 
@@ -85,7 +202,8 @@ export function buildBlockDecorations(
   blockRanges: ResultBlockRange[],
   blockResolutions: BlockResolutions | null,
   manuallyEditedBlocks: Record<number, true>,
-  blockLineData: BlockLineData[]
+  blockLineData: BlockLineData[],
+  cache?: UnchangedCache
 ): monaco.editor.IModelDeltaDecoration[] {
   const decorations: monaco.editor.IModelDeltaDecoration[] = [];
   const lineDataByBlock: Record<number, BlockLineData> = {};
@@ -103,12 +221,7 @@ export function buildBlockDecorations(
     if (isManual) {
       // Manually edited — per-line green for lines differing from base
       if (ld) {
-        addPerLineDecorations(
-          decorations,
-          startLine,
-          ld.currentLines,
-          ld.baseLines
-        );
+        addPerLineDecorations(decorations, startLine, ld, cache);
       }
       continue;
     }
@@ -130,22 +243,24 @@ export function buildBlockDecorations(
         },
       });
       if (ld && !choice && ld.baseLines.length > 0) {
-        addPerLineDecorations(
-          decorations,
-          startLine,
-          ld.currentLines,
-          ld.baseLines
-        );
+        addPerLineDecorations(decorations, startLine, ld, cache);
       }
     } else {
       // Resolved — per-line green for lines differing from base
       if (ld) {
-        addPerLineDecorations(
-          decorations,
-          startLine,
-          ld.currentLines,
-          ld.baseLines
-        );
+        addPerLineDecorations(decorations, startLine, ld, cache);
+      }
+    }
+  }
+
+  if (cache) {
+    const activeBlocks: Record<number, true> = Object.create(null);
+    for (const range of blockRanges) {
+      activeBlocks[range.blockIndex] = true;
+    }
+    for (const key of Object.keys(cache.entries)) {
+      if (!activeBlocks[Number(key)]) {
+        delete cache.entries[Number(key)];
       }
     }
   }

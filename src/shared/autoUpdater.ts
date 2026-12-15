@@ -26,5 +26,11 @@ export interface UpdateStatus {
 export interface ChangelogEntry {
   version: string;
   date: string;
-  items: string[];
+  // Legacy shape (every entry through 0.15.0): a single flat list. Still read
+  // and rendered as-is — only a new entry gets features/fixes below.
+  items?: string[];
+  features?: string[];
+  fixes?: string[];
+  // Hand-authored only; the generator never populates this.
+  upgradeNotes?: string[];
 }

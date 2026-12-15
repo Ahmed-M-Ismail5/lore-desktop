@@ -23,6 +23,7 @@ import {
   setIsCheckingForUpdates,
 } from "@renderer/state/slices/updatesSlice";
 import { spacing } from "@renderer/theme/spacing";
+import { changelogGroups } from "@renderer/utils/changelogGroups";
 import config from "@shared/config";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -108,6 +109,9 @@ const changelogScrollStyle: CssProps = {
   overflowY: "scroll",
   // min-height: 0 prevents flex children from ignoring overflow constraints
   minHeight: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: themeVars.size.dimension[8],
 };
 
 const changelogListStyle: CssProps = {
@@ -116,6 +120,49 @@ const changelogListStyle: CssProps = {
   display: "flex",
   flexDirection: "column",
   gap: themeVars.size.dimension[8],
+};
+
+const changelogGroupStyle: CssProps = {
+  display: "flex",
+  flexDirection: "column",
+  gap: themeVars.size.dimension[4],
+};
+
+const changelogSubheadingStyle: CssProps = {
+  marginTop: themeVars.size.dimension[4],
+  marginBottom: themeVars.size.dimension[2],
+};
+
+const ChangelogGroup = ({
+  heading,
+  items,
+}: {
+  heading?: string;
+  items: string[];
+}) => {
+  if (items.length === 0) return null;
+  return (
+    <div css={changelogGroupStyle}>
+      {heading ? (
+        <Text
+          variant="uiSMBold"
+          color="secondary"
+          css={changelogSubheadingStyle}
+        >
+          {heading}
+        </Text>
+      ) : null}
+      <ul css={changelogListStyle}>
+        {items.map((item, index) => (
+          <li key={index}>
+            <Text variant="uiMD" color="secondary">
+              {item}
+            </Text>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 };
 
 export const UpdatesModalConnected = () => {
@@ -268,15 +315,17 @@ export const UpdatesModalConnected = () => {
               {updateStatus.status !== "idle" && renderUpdateStatus()}
               {latestEntry ? (
                 <div css={changelogScrollStyle}>
-                  <ul css={changelogListStyle}>
-                    {latestEntry.items.map((item, index) => (
-                      <li key={index}>
-                        <Text variant="uiMD" color="secondary">
-                          {item}
-                        </Text>
-                      </li>
-                    ))}
-                  </ul>
+                  {changelogGroups(latestEntry, {
+                    features: t("updates.changelog.features"),
+                    fixes: t("updates.changelog.fixes"),
+                    upgradeNotes: t("updates.changelog.upgradeNotes"),
+                  }).map((group, index) => (
+                    <ChangelogGroup
+                      key={group.heading ?? index}
+                      heading={group.heading}
+                      items={group.items}
+                    />
+                  ))}
                 </div>
               ) : (
                 updateStatus.status === "idle" && (

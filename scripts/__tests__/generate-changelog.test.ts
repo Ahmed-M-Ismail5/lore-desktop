@@ -76,14 +76,16 @@ describe("buildEntry", () => {
     ].join("\n")
   );
 
-  it("collects only feat+fix since the previous release, features first", () => {
+  it("collects feat+fix since the previous release into separate lists", () => {
     const entry = buildEntry(commits, "0.8.501", "2026-07-22");
     expect(entry).toEqual({
       version: "0.8.501",
       date: "2026-07-22",
-      items: [
+      features: [
         "Attribute local-only authors to current user",
         "Support loreignore",
+      ],
+      fixes: [
         "Fix Linux package maintainer field",
         "Sync file preview scrolling across panels",
       ],
@@ -93,15 +95,14 @@ describe("buildEntry", () => {
   it("stops at the previous version's bump (excludes prior release's commits)", () => {
     const entry = buildEntry(commits, "0.8.501", "2026-07-22");
     // 1225 belongs to 0.8.500 — must not leak into 0.8.501.
-    expect(entry.items).not.toContain("Keep the branch-dropdown selection");
+    expect(entry.fixes).not.toContain("Keep the branch-dropdown selection");
   });
 
   it("drops chore/deps/docs and the current version's own bump", () => {
     const entry = buildEntry(commits, "0.8.501", "2026-07-22");
-    expect(entry.items).not.toContain("Bump version to 0.8.501");
-    expect(entry.items.some((i) => /peerDependencies|ADR/i.test(i))).toBe(
-      false
-    );
+    const all = [...entry.features, ...entry.fixes];
+    expect(all).not.toContain("Bump version to 0.8.501");
+    expect(all.some((i) => /peerDependencies|ADR/i.test(i))).toBe(false);
   });
 
   it("dedupes identical humanized items", () => {
@@ -112,7 +113,7 @@ describe("buildEntry", () => {
         "1 chore: bump version to 0.1.0",
       ].join("\n")
     );
-    expect(buildEntry(dupes, "0.2.0", "2026-01-01").items).toEqual([
+    expect(buildEntry(dupes, "0.2.0", "2026-01-01").fixes).toEqual([
       "Same fix",
     ]);
   });
@@ -129,8 +130,11 @@ describe("buildEntry", () => {
       ].join("\n")
     );
     const entry = buildEntry(nightly, "0.9.000-nightly.3245", "2026-08-05");
-    expect(entry.items).toEqual(["Add feature X", "Fix bug Y"]);
-    expect(entry.items).not.toContain("Shipped in the 0.9.000 release");
+    expect(entry.features).toEqual(["Add feature X"]);
+    expect(entry.fixes).toEqual(["Fix bug Y"]);
+    expect([...entry.features, ...entry.fixes]).not.toContain(
+      "Shipped in the 0.9.000 release"
+    );
   });
 });
 

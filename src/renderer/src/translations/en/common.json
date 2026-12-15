@@ -470,6 +470,9 @@
   "updates.error": "Update error: {{error}}",
 
   "updates.changelog.empty": "No changelog available.",
+  "updates.changelog.features": "Features",
+  "updates.changelog.fixes": "Fixes",
+  "updates.changelog.upgradeNotes": "Upgrade notes",
 
   "updates.snackbar.ready": "Update v{{version}} is ready to install",
   "updates.snackbar.available": "Update v{{version}} is available",

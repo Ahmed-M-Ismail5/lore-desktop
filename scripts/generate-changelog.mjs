@@ -97,9 +97,10 @@ export function humanize(subject) {
 
 // Walk newest-first commits, collecting feat/fix items until the previous
 // release's bump commit. The current version's own bump commit is skipped.
-// Returns { version, date, items } — features first, then fixes.
+// Returns { version, date, features, fixes } — the legacy flat `items` field
+// is only ever read, never written by this generator.
 export function buildEntry(commits, version, date) {
-  const feats = [];
+  const features = [];
   const fixes = [];
   const seen = new Set();
 
@@ -116,10 +117,10 @@ export function buildEntry(commits, version, date) {
     const key = item.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    (parsed.type === "feat" ? feats : fixes).push(item);
+    (parsed.type === "feat" ? features : fixes).push(item);
   }
 
-  return { version, date, items: [...feats, ...fixes] };
+  return { version, date, features, fixes };
 }
 
 // Upsert the entry at the top of the changelog array, replacing any existing
@@ -137,11 +138,12 @@ function main() {
 
   const commits = loreOneline(args.branch, args.limit);
   const entry = buildEntry(commits, version, date);
+  const total = entry.features.length + entry.fixes.length;
 
   if (!args.write) {
     console.log(JSON.stringify([entry], null, 2));
     console.error(
-      `\n[dry-run] ${entry.items.length} user-facing item(s) for ${version} ` +
+      `\n[dry-run] ${total} user-facing item(s) for ${version} ` +
         `(feat+fix since previous release). Use --write to update CHANGELOG.json.`
     );
     return;
@@ -157,9 +159,7 @@ function main() {
     CHANGELOG_PATH,
     JSON.stringify(upsertEntry(existing, entry), null, 2) + "\n"
   );
-  console.error(
-    `Wrote ${entry.items.length} item(s) for ${version} to ${CHANGELOG_PATH}`
-  );
+  console.error(`Wrote ${total} item(s) for ${version} to ${CHANGELOG_PATH}`);
 }
 
 // Run only when invoked as the CLI, not when imported by tests.

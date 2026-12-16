@@ -393,6 +393,20 @@ describe("renderer-targeted calls against a virtualized repository", () => {
     );
   });
 
+  it("refuses authLoginInteractive on a plain folder as not a repository", async () => {
+    isRepositoryMock.mockResolvedValue(false);
+
+    await expect(
+      policed(
+        {
+          loreLibCall: "authLoginInteractive" as InvokeArguments["loreLibCall"],
+          repositoryPath: plain,
+        },
+        ""
+      )
+    ).rejects.toThrow("authLoginInteractive: not a repository");
+  });
+
   // The fast path never pays for a round trip: a marked repository is trusted
   // on the on-disk check alone.
   it("does not ask the SDK when the on-disk marker is already present", async () => {

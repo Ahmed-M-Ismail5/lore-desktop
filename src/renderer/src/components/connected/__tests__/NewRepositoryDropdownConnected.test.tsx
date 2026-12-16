@@ -139,6 +139,30 @@ describe("NewRepositoryDropdownConnected — import", () => {
     expect(screen.queryByText("repositories.importError.retry")).toBeNull();
   });
 
+  it("shows the plain refusal, with no retry, for a folder that is not a repository", async () => {
+    openDirectory.mockResolvedValue({ canceled: false, path: "/plain" });
+    dispatchMock.mockReturnValue({
+      unwrap: () =>
+        Promise.reject(
+          new Error("authLoginInteractive: not a repository: /plain")
+        ),
+    });
+
+    render(
+      <NewRepositoryDropdownConnected onCreateNew={vi.fn()} onClone={vi.fn()} />
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("import-repository"));
+    });
+
+    screen.getByText("repositories.importError.message");
+    expect(
+      screen.queryByText("repositories.importError.checkFailedMessage")
+    ).toBeNull();
+    expect(screen.queryByText("repositories.importError.retry")).toBeNull();
+  });
+
   it("offers a retry, not just OK, when the repository check was inconclusive", async () => {
     openDirectory.mockResolvedValue({ canceled: false, path: "/repo" });
     dispatchMock.mockReturnValueOnce({

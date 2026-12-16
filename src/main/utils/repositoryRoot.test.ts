@@ -7,7 +7,12 @@ import path from "path";
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { evictVerifiedRoot, isRepositoryRoot } from "./repositoryRoot";
+import { REPOSITORY_CHECK_TIMEOUT_MS } from "./isRepositoryWithTimeout";
+import {
+  checkRepositoryRoot,
+  evictVerifiedRoot,
+  isRepositoryRoot,
+} from "./repositoryRoot";
 
 const root = mkdtempSync(path.join(tmpdir(), "repository-root-"));
 const marked = path.join(root, "marked");
@@ -58,5 +63,37 @@ describe("isRepositoryRoot", () => {
     await isRepositoryRoot(plain, isRepository);
 
     expect(isRepository).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a plain folder as not-repository, not inconclusive", async () => {
+    expect(await checkRepositoryRoot(plain, isRepository)).toBe(
+      "not-repository"
+    );
+  });
+
+  it("reports a valid markerless repository as repository", async () => {
+    isRepository.mockResolvedValue(true);
+    expect(await checkRepositoryRoot(plain, isRepository)).toBe("repository");
+  });
+
+  it("reports a marked repository as repository", async () => {
+    expect(await checkRepositoryRoot(marked, isRepository)).toBe("repository");
+  });
+
+  it("reports an SDK rejection as inconclusive", async () => {
+    isRepository.mockRejectedValue(new Error("share unreachable"));
+    expect(await checkRepositoryRoot(plain, isRepository)).toBe("inconclusive");
+  });
+
+  it("reports a hung SDK check as inconclusive after the timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      isRepository.mockReturnValue(new Promise(() => {}));
+      const pending = checkRepositoryRoot(plain, isRepository);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_CHECK_TIMEOUT_MS);
+      expect(await pending).toBe("inconclusive");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { statSync } from "fs";
+import { stat } from "fs/promises";
 import path from "path";
 
 import { REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
@@ -23,4 +24,28 @@ export function hasRepositoryMarker(directory: string): boolean {
   return REPOSITORY_METADATA_FOLDER_NAMES.some((name) =>
     isDirectory(path.join(directory, name))
   );
+}
+
+async function isDirectoryAsync(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isDirectory();
+  } catch (error) {
+    // Only confirmed absence counts; EACCES/EIO etc. leave the check inconclusive.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
+// Async twin for callers under a timeout: a stalled share must not block the
+// main thread, or the timer could never fire.
+export async function hasRepositoryMarkerAsync(
+  directory: string
+): Promise<boolean> {
+  const found = await Promise.all(
+    REPOSITORY_METADATA_FOLDER_NAMES.map((name) =>
+      isDirectoryAsync(path.join(directory, name))
+    )
+  );
+  return found.some(Boolean);
 }

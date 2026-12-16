@@ -137,7 +137,10 @@ const PATH_ARG_SCHEMA = {
   repositoryFlush: NO_PATHS,
   repositoryGc: NO_PATHS,
   repositoryInfo: NO_PATHS,
+  repositoryInstanceDelete: NO_PATHS,
   repositoryInstanceList: NO_PATHS,
+  // targetPath is confined to no root; assertSafeRelocationTarget checks it.
+  repositoryInstanceMove: NO_PATHS,
   repositoryInstancePrune: NO_PATHS,
   repositoryList: NO_PATHS,
   repositoryMetadataClear: NO_PATHS,

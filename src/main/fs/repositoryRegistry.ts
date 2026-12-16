@@ -14,6 +14,7 @@ import {
   findKnownRepositoryPath,
   findKnownRepositoryRecord as findRecordByKey,
   removeKnownRepository,
+  removeKnownRepositoriesByPath,
   type FolderIdentity,
   type KnownRepositoryRecord,
 } from "../database/database";
@@ -160,6 +161,11 @@ export function isKnownRepositoryPath(rawPath: string): boolean {
 
 export function forgetKnownRepository(key: string): void {
   removeKnownRepository(key);
+}
+
+// Also drops legacy alias rows, which forgetKnownRepository needs named.
+export function forgetKnownRepositoriesByPath(repoPath: string): void {
+  removeKnownRepositoriesByPath(normalizeRepositoryPath(repoPath));
 }
 
 // A pick from main's folder dialog grants what the dialog was opened for, and

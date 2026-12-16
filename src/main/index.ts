@@ -13,7 +13,10 @@ import path from "path";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import config from "@shared/config";
 import { ipcEvent } from "@shared/ipcEvents";
-import { REPOSITORY_CHECK_INCONCLUSIVE_ERROR } from "@shared/loreErrors";
+import {
+  NOT_A_REPOSITORY_ERROR,
+  REPOSITORY_CHECK_INCONCLUSIVE_ERROR,
+} from "@shared/loreErrors";
 import {
   app,
   BrowserWindow,
@@ -58,6 +61,8 @@ import {
   unregisterOpenInstance,
 } from "./database/database";
 import { deletePartialCloneTarget, scopedCloneOwner } from "./fs/cloneTargets";
+import { confirmInstanceDelete } from "./fs/confirmInstanceDelete";
+import { confirmInstanceMove } from "./fs/confirmInstanceMove";
 import { confirmRepositoryAdmission } from "./fs/confirmRepositoryAdmission";
 import { confirmRepositoryDelete } from "./fs/confirmRepositoryDelete";
 import { countUncommittedChanges } from "./fs/countUncommittedChanges";
@@ -66,9 +71,11 @@ import { deleteRepository } from "./fs/deleteRepository";
 import { initFsIPC, shutdownFsIPC } from "./fs/fs";
 import { isLoreRepository } from "./fs/isLoreRepository";
 import { loadRepository } from "./fs/loadRepository";
+import { migrateMovedRepository } from "./fs/migrateMovedRepository";
 import { openDirectoryForPurpose } from "./fs/openDirectoryDialog";
 import { openRepositoryFolder } from "./fs/openRepositoryFolder";
 import { handleOpenViewFile } from "./fs/openViewFileDialog";
+import { removeRepositoryRecords } from "./fs/removeRepositoryRecords";
 import {
   createScratchCloneDirectory,
   deleteScratchClone,
@@ -477,6 +484,15 @@ async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
   return isValidRepositoryPath;
 }
 
+function unloadRepository(): void {
+  shutdownFsIPC();
+  void branchPushes.close();
+  if (repositoryPath) observabilityHooks?.onRepositoryUnloaded(repositoryPath);
+  repositoryPath = "";
+  isValidRepositoryPath = false;
+  setReduxStateScope("");
+}
+
 // Enable GPU acceleration for smoother scrolling and compositing
 app.commandLine.appendSwitch("enable-gpu-rasterization");
 app.commandLine.appendSwitch("enable-zero-copy");
@@ -655,13 +671,7 @@ app
     });
 
     ipcMain.handle(ipcEvent.UNLOAD_REPOSITORY, () => {
-      shutdownFsIPC();
-      void branchPushes.close();
-      if (repositoryPath) {
-        observability.onRepositoryUnloaded(repositoryPath);
-      }
-      repositoryPath = "";
-      setReduxStateScope("");
+      unloadRepository();
     });
 
     ipcMain.handle(ipcEvent.LOAD_REPOSITORY, (_event, repoPath: unknown) =>
@@ -728,7 +738,53 @@ app
         });
         return response === 0;
       },
-      observability.loreObservability
+      observability.loreObservability,
+      async (repositoryPath) =>
+        confirmInstanceDelete(
+          mainWindow,
+          repositoryPath,
+          await countUncommittedChanges(repositoryPath)
+        ),
+      (repositoryPath, targetPath) =>
+        confirmInstanceMove(mainWindow, repositoryPath, targetPath),
+      async (sourcePath, targetPath, sourceStillLoaded) => {
+        // Resolved now the target exists, so a symlinked parent gives the same
+        // spelling findInstancePidForRepo and the registry look up by.
+        const canonicalTarget = normalizeRepositoryPath(targetPath);
+        // The files moved either way, so the records follow them; only the
+        // loaded repository is left alone if it is no longer the source.
+        if (!sourceStillLoaded) {
+          migrateMovedRepository(sourcePath, canonicalTarget);
+          rebuildMenuWithRecentProjects();
+          return;
+        }
+        try {
+          isValidRepositoryPath =
+            await setRepositoryPathAndInitFS(canonicalTarget);
+          if (!isValidRepositoryPath) {
+            throw new Error(`${NOT_A_REPOSITORY_ERROR}: ${canonicalTarget}`);
+          }
+        } catch (error) {
+          // The files already moved: unload rather than stay on the missing
+          // source, and drop its records, but do not admit an unverified target.
+          unloadRepository();
+          unregisterOpenInstance(process.pid);
+          removeRepositoryRecords(sourcePath);
+          rebuildMenuWithRecentProjects();
+          throw error;
+        }
+        registerOpenInstance(process.pid, canonicalTarget);
+        migrateMovedRepository(sourcePath, canonicalTarget);
+        rebuildMenuWithRecentProjects();
+      },
+      (deletedPath, sourceStillLoaded) => {
+        if (sourceStillLoaded) {
+          unloadRepository();
+          unregisterOpenInstance(process.pid);
+        }
+        removeRepositoryRecords(deletedPath);
+        rebuildMenuWithRecentProjects();
+      }
     );
 
     // Initialize custom protocol handler for serving images

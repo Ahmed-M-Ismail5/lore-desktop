@@ -144,8 +144,6 @@ async function confirmAndTrash(
   }
   // The folder is gone, so the delete succeeded: reporting otherwise would
   // leave the renderer listing it. Stale bookkeeping is only logged.
-  // Closes the window a recreated folder at this path could otherwise ride
-  // on the deleted folder's cached verification (loreInvokePolicy.ts).
   evictVerifiedRoot(repoPath);
   // A confirmed legacy entry is filed under two keys (repositoryRegistry.ts).
   bestEffort("drop the registry row", () => forgetKnownRepository(key));

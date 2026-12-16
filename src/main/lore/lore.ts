@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { randomUUID } from "crypto";
+import { existsSync } from "fs";
 
 import { lore } from "@lore-vcs/sdk";
 import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
@@ -64,6 +65,7 @@ import {
 } from "../lore-allowlist";
 import { getClonePerformanceOverrides } from "../performanceSettingsIPC";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
+import { evictVerifiedRoot } from "../utils/repositoryRoot";
 
 import type { Lane } from "../observability/types";
 import type { CommandObservability } from "../observability/wiring";
@@ -144,6 +146,23 @@ function isUsableCommandId(commandId: unknown): commandId is string {
   );
 }
 
+// Delete/move run in-process with no cancel route, and an unresponsive Lore
+// service has been seen to hang them forever. Bounded on inactivity, not total
+// time, so a slow call on a large repository is not mistaken for a hang. On a
+// timeout the call keeps running in the background.
+export const INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS = 60_000;
+
+function hasInstanceCommandTimeout(call: LoreCommandName): boolean {
+  return (
+    call === "repositoryInstanceDelete" || call === "repositoryInstanceMove"
+  );
+}
+
+// Keyed by main's pinned repository path. Cleared only when the stream truly
+// ends, not on timeout: a timed-out call still mutates the repository, and a
+// second attempt would run against the same source concurrently.
+const busyInstanceCommandRepos: Record<string, true> = Object.create(null);
+
 export function initLoreIPC(
   ipcMain: Electron.IpcMain,
   getBroadcastingViews: () => WebContents[],
@@ -157,7 +176,29 @@ export function initLoreIPC(
   // Asks the user, in main's own dialog, to approve a clone or create target
   // that no main-issued capability covers. Omitted means such targets are refused.
   confirmUnpickedTarget?: (target: string) => Promise<boolean>,
-  observability?: CommandObservability
+  observability?: CommandObservability,
+  // Asked on every delete: it is permanent, so no capability skips it.
+  // Omitted means delete is always refused.
+  confirmInstanceDelete?: (repositoryPath: string) => Promise<boolean>,
+  // Asked only for a target no capability covers. Omitted means such a
+  // target is always refused.
+  confirmInstanceMove?: (
+    repositoryPath: string,
+    targetPath: string
+  ) => Promise<boolean>,
+  // Runs after a successful move so main stops pointing at the vanished
+  // source. sourceStillLoaded is false when another repository was opened
+  // before a timed-out move finished; that one must be left alone.
+  onInstanceMoved?: (
+    sourcePath: string,
+    targetPath: string,
+    sourceStillLoaded: boolean
+  ) => void | Promise<void>,
+  // Runs after a successful delete, with the same sourceStillLoaded rule.
+  onInstanceDeleted?: (
+    repositoryPath: string,
+    sourceStillLoaded: boolean
+  ) => void | Promise<void>
 ) {
   lore.logConfigure({
     file: true,
@@ -407,14 +448,28 @@ export function initLoreIPC(
     };
 
     const isClone = args.loreLibCall === "repositoryClone";
+    const isMove = args.loreLibCall === "repositoryInstanceMove";
+    const isDelete = args.loreLibCall === "repositoryInstanceDelete";
+    const moveTargetPath = isMove
+      ? ((args.loreLibArgs as { targetPath?: unknown } | undefined)
+          ?.targetPath as string)
+      : "";
     const cloneOwner = isClone ? cloneOwnerOf(args, senderId) : "";
     // Decided before dispatch: lorelib writes wherever it is pointed, so a
     // target must sit in a folder main handed out or the user picked in its
     // dialog, or the user must approve it in main's own dialog. Preview
-    // scratch clones are main's own paths.
+    // scratch clones are main's own paths; move has no such exception, since
+    // every destination is a location the user is actively relocating into.
     let heldParentCapability = false;
     let targetRefusal: string | undefined;
-    if (isClone || args.loreLibCall === "repositoryCreate") {
+    // Only this call's own reservation may be released: a refused-as-busy
+    // call must not clear the in-flight call's marker.
+    let claimedBusy = false;
+    if ((isMove || isDelete) && busyInstanceCommandRepos[args.repositoryPath]) {
+      // "In progress" rather than "running": the earlier call may still be
+      // sitting at its own confirmation dialog, not dispatched to Lore yet.
+      targetRefusal = `Not ${isMove ? "moved" : "deleted"}: a previous instance delete or move on ${args.repositoryPath} is still in progress`;
+    } else if (isClone || args.loreLibCall === "repositoryCreate") {
       heldParentCapability = claimParentCapability(args.repositoryPath);
       if (!heldParentCapability && !isScratchClonePath(args.repositoryPath)) {
         let confirmed = false;
@@ -435,6 +490,53 @@ export function initLoreIPC(
           targetRefusal = `Not cloned or created: ${args.repositoryPath} is not in a folder chosen for it`;
         }
       }
+    } else if (isMove) {
+      // Reserved before the confirmation await, or two concurrent calls both
+      // pass the busy check and both show a dialog.
+      busyInstanceCommandRepos[args.repositoryPath] = true;
+      claimedBusy = true;
+      heldParentCapability = claimParentCapability(moveTargetPath);
+      if (!heldParentCapability) {
+        const declined =
+          (await confirmInstanceMove?.(
+            args.repositoryPath,
+            moveTargetPath
+          ).catch((error: unknown) => {
+            log.error("Move target confirmation failed:", error);
+            return false;
+          })) !== true;
+        // claimConfirmedTarget passes an existing empty folder (for
+        // clone/create); the absence recheck below covers move.
+        heldParentCapability =
+          !declined && claimConfirmedTarget(moveTargetPath);
+        if (!heldParentCapability) {
+          targetRefusal = declined
+            ? `Not moved: ${moveTargetPath} was not confirmed`
+            : `Not moved: ${moveTargetPath} is not in a folder chosen for it`;
+          delete busyInstanceCommandRepos[args.repositoryPath];
+        }
+      }
+      // Re-checked regardless of path: claimParentCapability also accepts
+      // an existing plain directory, so neither path re-asserts absence.
+      if (heldParentCapability && existsSync(moveTargetPath)) {
+        targetRefusal = `Not moved: ${moveTargetPath} now exists`;
+        delete busyInstanceCommandRepos[args.repositoryPath];
+      }
+    } else if (isDelete) {
+      // See the isMove branch above: reserved before the confirmation await.
+      busyInstanceCommandRepos[args.repositoryPath] = true;
+      claimedBusy = true;
+      const confirmed =
+        (await confirmInstanceDelete?.(args.repositoryPath).catch(
+          (error: unknown) => {
+            log.error("Delete confirmation failed:", error);
+            return false;
+          }
+        )) === true;
+      if (!confirmed) {
+        targetRefusal = `Not deleted: ${args.repositoryPath} was not confirmed`;
+        delete busyInstanceCommandRepos[args.repositoryPath];
+      }
     }
     // Registration authorizes CLEANUP_PARTIAL_CLONE, so it comes only once the
     // target is authorized, and still before anything writes.
@@ -447,6 +549,8 @@ export function initLoreIPC(
 
     // Track so finally cleans up exactly what was written.
     let viewFilePath: string | undefined;
+    // Set once the stream's own .finally() owns releasing the reservation.
+    let busyMarkerHandedToStream = false;
 
     // Paired with the finally below so a throw can't leave the repo marked busy.
     const endOwnLoreActivity = beginOwnLoreActivity(
@@ -494,25 +598,152 @@ export function initLoreIPC(
           }
         ).asyncIter();
 
-        for await (const loreEvent of iterable) {
-          deliver(loreEvent);
-          // Capture terminal status & error from the relevant events.
-          if (loreEvent.tag === LoreEventTag.COMPLETE) {
-            status = loreEvent.data.status;
-          } else if (
-            loreEvent.tag === LoreEventTag.LOG &&
-            loreEvent.data.level === LoreLogLevel.ERROR
-          ) {
-            errorLogMessage = stripLocationSuffix(
-              stripVariantSuffix(loreEvent.data.message)
+        // Move and delete, already reserved above.
+        const useInactivityTimeout = hasInstanceCommandTimeout(loreLibCall);
+        let inactivityTimer: NodeJS.Timeout | undefined;
+        let timedOutFlag = false;
+        let onInactivityTimeout: (() => void) | undefined;
+        const timedOut = new Promise<void>((resolveTimeout) => {
+          onInactivityTimeout = () => {
+            timedOutFlag = true;
+            resolveTimeout();
+          };
+        });
+        const armInactivityTimer = () => {
+          if (!useInactivityTimeout) return;
+          clearTimeout(inactivityTimer);
+          inactivityTimer = setTimeout(
+            () => onInactivityTimeout?.(),
+            INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS
+          );
+        };
+        armInactivityTimer();
+
+        // Set even after a timeout, when `status` is no longer updated: the
+        // stream's .finally() still needs the real outcome.
+        let backgroundCompleteStatus: number | undefined;
+        // Set by runLifecycleTransition's catch below on a throw.
+        let lifecycleUpdateFailed = false;
+        // Runs inline on COMPLETE, or from .finally() after a timeout; never both.
+        let lifecycleHandled = false;
+        async function runLifecycleTransition(): Promise<void> {
+          if (lifecycleHandled) return;
+          lifecycleHandled = true;
+          evictVerifiedRoot(args.repositoryPath);
+          // Read now, not at dispatch: UNLOAD_REPOSITORY/LOAD_REPOSITORY are
+          // not serialized with busyInstanceCommandRepos, so after a timeout
+          // the user can open another repository before this completes.
+          const sourceStillLoaded =
+            getLoadedRepositoryRoot() === args.repositoryPath;
+          try {
+            if (isMove) {
+              await onInstanceMoved?.(
+                args.repositoryPath,
+                moveTargetPath,
+                sourceStillLoaded
+              );
+            } else if (isDelete) {
+              await onInstanceDeleted?.(args.repositoryPath, sourceStillLoaded);
+            }
+          } catch (error) {
+            // The files already moved or went; only main's follow-up failed.
+            // Report it, since main may still point at the old source.
+            log.error(
+              `${loreLibCall} succeeded but Desktop failed to complete its lifecycle update for ${args.repositoryPath}:`,
+              error
+            );
+            lifecycleUpdateFailed = true;
+          }
+        }
+
+        const consume = async () => {
+          for await (const loreEvent of iterable) {
+            if (loreEvent.tag === LoreEventTag.COMPLETE) {
+              backgroundCompleteStatus = loreEvent.data.status;
+            }
+            // After a timeout this commandId's lifecycle has already ended, so
+            // a late event must not be delivered or change the result.
+            if (timedOutFlag) continue;
+            armInactivityTimer();
+
+            if (
+              (isMove || isDelete) &&
+              loreEvent.tag === LoreEventTag.COMPLETE &&
+              loreEvent.data.status === 0
+            ) {
+              // Held back until the transition settles: the delete thunk
+              // resolves on this event (resolveOnComplete), not the reply.
+              clearTimeout(inactivityTimer);
+              await runLifecycleTransition();
+              status = lifecycleUpdateFailed ? 1 : loreEvent.data.status;
+              errorLogMessage = lifecycleUpdateFailed
+                ? `${loreLibCall} finished, but Desktop failed to complete its own lifecycle update — ${isDelete ? "remove the deleted repository from Desktop's list" : "open the repository at its new location"}`
+                : errorLogMessage;
+              deliver(
+                lifecycleUpdateFailed
+                  ? { ...loreEvent, data: { ...loreEvent.data, status: 1 } }
+                  : loreEvent
+              );
+              continue;
+            }
+
+            deliver(loreEvent);
+            // Capture terminal status & error from the relevant events.
+            if (loreEvent.tag === LoreEventTag.COMPLETE) {
+              status = loreEvent.data.status;
+            } else if (
+              loreEvent.tag === LoreEventTag.LOG &&
+              loreEvent.data.level === LoreLogLevel.ERROR
+            ) {
+              errorLogMessage = stripLocationSuffix(
+                stripVariantSuffix(loreEvent.data.message)
+              );
+            }
+          }
+        };
+
+        if (useInactivityTimeout) {
+          // Caught here, not below: this may settle after the timeout has
+          // answered the caller, and only then may the reservation clear.
+          busyMarkerHandedToStream = true;
+          const running = consume()
+            .catch((error) => {
+              log.error(formatLoreThrow(errorContext(), error));
+            })
+            .finally(async () => {
+              // Covers a timed-out call that later succeeds in the background.
+              if (backgroundCompleteStatus === 0) {
+                await runLifecycleTransition();
+              }
+              // Released only after the transition, or a second call could
+              // dispatch against the source mid-transition.
+              delete busyInstanceCommandRepos[args.repositoryPath];
+            });
+          await Promise.race([running, timedOut]);
+          clearTimeout(inactivityTimer);
+          if (timedOutFlag) {
+            status = 1;
+            // Not "may be unresponsive": the SDK sends one event per phase,
+            // so a single long phase (e.g. deleting many files) can go quiet
+            // for over a minute while genuinely still working.
+            errorLogMessage = `No response from Lore for ${INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS / 1000}s; it may still be finishing in the background`;
+            log.warn(
+              `${loreLibCall} had no activity for ${INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS / 1000}s; abandoned in the background, it may still be running (${args.commandId})`
             );
           }
+        } else {
+          await consume();
         }
       }
     } catch (error) {
       // Stream ended abnormally; log for diagnosis.
       log.error(formatLoreThrow(errorContext(), error));
     } finally {
+      // A throw before the stream took over (writeViewFile, the dispatch
+      // itself) would otherwise leave the repository busy until restart.
+      if (claimedBusy && !busyMarkerHandedToStream) {
+        delete busyInstanceCommandRepos[args.repositoryPath];
+      }
       // Flush before LORE_INVOKE_END so renderer can drop per-command buffers,
       // and before the end so the showingResults summary precedes the empty one.
       batcher.flush();
@@ -611,5 +842,12 @@ export function shutdownLoreIPC({
     lore.shutdown();
   } catch (e) {
     log.error("Error during Lore shutdown:", e);
+  }
+}
+
+// A hanging-stream test never settles, so its busy mark would leak into the next.
+export function __resetBusyInstanceCommandReposForTests(): void {
+  for (const key of Object.keys(busyInstanceCommandRepos)) {
+    delete busyInstanceCommandRepos[key];
   }
 }

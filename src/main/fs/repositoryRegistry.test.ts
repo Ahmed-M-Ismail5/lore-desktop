@@ -24,6 +24,7 @@ import {
   findKnownRepository,
   findKnownRepositoryRecord,
   forgetKnownRepository,
+  forgetKnownRepositoriesByPath,
   grantStandingParentCapability,
   isKnownRepositoryPath,
   isPlainDirectory,
@@ -78,6 +79,11 @@ vi.mock("../database/database", () => ({
   findKnownRepositoryPath: (key: string) => rows[key]?.path ?? null,
   removeKnownRepository: (key: string) => {
     delete rows[key];
+  },
+  removeKnownRepositoriesByPath: (repoPath: string) => {
+    for (const key of Object.keys(rows)) {
+      if (rows[key].path === repoPath) delete rows[key];
+    }
   },
 }));
 vi.mock("electron-log", () => ({
@@ -196,6 +202,13 @@ describe("findKnownRepository", () => {
     const key = admitRepository(repo, "cli") as string;
     forgetKnownRepository(key);
     expect(findKnownRepository(key)).toBeNull();
+  });
+
+  it("forgets every key filed for a path, canonical and alias alike", () => {
+    const key = admitRepository(repo, "cli", "legacy-alias-key") as string;
+    forgetKnownRepositoriesByPath(repo);
+    expect(findKnownRepository(key)).toBeNull();
+    expect(findKnownRepository("legacy-alias-key")).toBeNull();
   });
 });
 

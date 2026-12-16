@@ -560,6 +560,13 @@ export const removeKnownRepository = (key: string) => {
   db.prepare("DELETE FROM known_repositories WHERE key = ?").run(key);
 };
 
+// By path rather than key: a confirmed admission can file the same path
+// under a second, older alias key (repositoryRegistry.ts), so a single
+// key-based delete can leave one row behind.
+export const removeKnownRepositoriesByPath = (path: string) => {
+  db.prepare("DELETE FROM known_repositories WHERE path = ?").run(path);
+};
+
 export const registerOpenInstance = (pid: number, repoPath: string) => {
   db.prepare(
     `

@@ -171,7 +171,7 @@ describe("deleteRepository", () => {
   });
 
   // So a folder recreated at this path doesn't ride on the deleted folder's
-  // cached SDK "yes" in loreInvokePolicy.ts's verified-root cache.
+  // cached SDK "yes" in repositoryRoot.ts's verified-root cache.
   it("evicts the verified-root cache entry on a successful delete", async () => {
     known["key-1"] = repo;
 

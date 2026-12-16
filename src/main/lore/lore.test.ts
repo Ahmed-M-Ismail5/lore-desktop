@@ -11,7 +11,12 @@ import { ipcEvent } from "@shared/ipcEvents";
 import { isCancellable } from "@shared/loreWorker";
 import log from "electron-log";
 
-import { initLoreIPC, shutdownLoreIPC } from "./lore";
+import {
+  __resetBusyInstanceCommandReposForTests,
+  INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS,
+  initLoreIPC,
+  shutdownLoreIPC,
+} from "./lore";
 import {
   __resetOwnLoreActivityForTests,
   isOwnLoreActivity,
@@ -97,6 +102,15 @@ vi.mock("../fs/repositoryRegistry", () => ({
   claimParentCapability: claimParentCapabilityMock,
 }));
 
+const { evictVerifiedRootMock } = vi.hoisted(() => ({
+  evictVerifiedRootMock: vi.fn(),
+}));
+
+vi.mock("../utils/repositoryRoot", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  evictVerifiedRoot: evictVerifiedRootMock,
+}));
+
 // A real directory carrying a repository marker: main's loaded repository for
 // every handler mounted below. It has to exist on disk because the invoke gate
 // refuses a renderer-targeted call (auth*, repositoryStatus) whose root is not
@@ -107,6 +121,10 @@ const getLoadedRoot = () => loadedRoot;
 
 afterAll(() => {
   rmSync(loadedRoot, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  __resetBusyInstanceCommandReposForTests();
 });
 
 const { writeViewFileMock, cleanupViewFileMock } = vi.hoisted(() => ({
@@ -160,6 +178,78 @@ function throwingAsyncIter(error: Error) {
     },
     next() {
       return Promise.reject(error);
+    },
+  };
+}
+
+// Simulates an unresponsive Lore service.
+function hangingAsyncIter() {
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next() {
+      return new Promise<never>(() => {});
+    },
+  };
+}
+
+// A slow-but-alive stream: each gap is inactivity the timer sees.
+function delayedAsyncIterFromEvents(
+  events: Array<{ tag: string; data: Record<string, unknown> }>,
+  delayMs: number
+) {
+  let i = 0;
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next(): Promise<IteratorResult<{ tag: string; data: unknown }>> {
+      if (i >= events.length) {
+        return Promise.resolve({ done: true, value: undefined });
+      }
+      const value = events[i++];
+      return new Promise((resolve) => {
+        setTimeout(() => resolve({ done: false, value }), delayMs);
+      });
+    },
+  };
+}
+
+// An async iterable the test drives by hand: push() delivers an event to
+// whichever next() is already waiting (or queues it), end() completes the
+// stream. Lets a test resume a stream after the command has already timed out.
+function controllableAsyncIter() {
+  type Result = IteratorResult<{ tag: string; data: unknown }>;
+  const waiting: Array<(result: Result) => void> = [];
+  const queued: Result["value"][] = [];
+  let done = false;
+  return {
+    iter: {
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      next(): Promise<Result> {
+        if (queued.length > 0) {
+          return Promise.resolve({ done: false, value: queued.shift() });
+        }
+        if (done) return Promise.resolve({ done: true, value: undefined });
+        return new Promise((resolve) => waiting.push(resolve));
+      },
+    },
+    push(value: Result["value"]) {
+      const next = waiting.shift();
+      if (next) {
+        next({ done: false, value });
+      } else {
+        queued.push(value);
+      }
+    },
+    end() {
+      done = true;
+      for (const resolve of waiting.splice(0)) {
+        resolve({ done: true, value: undefined });
+      }
     },
   };
 }
@@ -1401,6 +1491,237 @@ describe("initLoreIPC — worker routing", () => {
   });
 });
 
+describe("initLoreIPC — instance command timeout", () => {
+  let ipcMain: {
+    handle: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+  };
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(broadCastEventToViews).mockReturnValue(vi.fn());
+    ipcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => Promise.resolve(true)
+    );
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Move is a relocation target (see assertSafeRelocationTarget in
+  // loreInvokePolicy.ts) and needs a valid targetPath to get past policy.
+  const targetPath = path.join(loadedRoot, "..", "instance-target");
+
+  it.each([
+    ["repositoryInstanceDelete", {}],
+    ["repositoryInstanceMove", { targetPath }],
+  ] as const)(
+    "fails %s instead of hanging once it times out",
+    async (loreLibCall, loreLibArgs) => {
+      vi.useFakeTimers();
+      vi.mocked(lore)[loreLibCall] = vi.fn().mockReturnValue({
+        asyncIter: () => hangingAsyncIter(),
+      });
+
+      const result = handler(
+        makeIpcEvent(),
+        makeArgs({ loreLibCall: loreLibCall as never, loreLibArgs })
+      );
+      await vi.advanceTimersByTimeAsync(INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS);
+
+      await expect(result).resolves.toMatchObject({
+        status: 1,
+        errorMessage: expect.stringContaining("No response"),
+      });
+    }
+  );
+
+  it("keeps waiting past the window as long as progress events keep arriving", async () => {
+    vi.useFakeTimers();
+    const tick = INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS - 1000;
+    const progressEvents = Array.from({ length: 5 }, () => ({
+      tag: LoreEventTag.REPOSITORY_INSTANCE_DELETE_PROGRESS,
+      data: { phase: "DELETING_FILES" },
+    }));
+    vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        delayedAsyncIterFromEvents(
+          [
+            ...progressEvents,
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ],
+          tick
+        ),
+    });
+
+    const result = handler(
+      makeIpcEvent(),
+      makeArgs({ loreLibCall: "repositoryInstanceDelete" as never })
+    );
+    await vi.advanceTimersByTimeAsync(tick * (progressEvents.length + 1));
+
+    await expect(result).resolves.toEqual({
+      status: 0,
+      errorMessage: undefined,
+    });
+  });
+
+  it("still times out if the stream goes quiet after some activity", async () => {
+    vi.useFakeTimers();
+    let sawBegin = false;
+    vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+      asyncIter: () => ({
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+        next() {
+          if (!sawBegin) {
+            sawBegin = true;
+            return Promise.resolve({
+              done: false,
+              value: {
+                tag: LoreEventTag.REPOSITORY_INSTANCE_DELETE_BEGIN,
+                data: { isSwfs: false },
+              },
+            });
+          }
+          return new Promise<never>(() => {});
+        },
+      }),
+    });
+
+    const result = handler(
+      makeIpcEvent(),
+      makeArgs({ loreLibCall: "repositoryInstanceDelete" as never })
+    );
+    await vi.advanceTimersByTimeAsync(INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS);
+
+    await expect(result).resolves.toMatchObject({
+      status: 1,
+      errorMessage: expect.stringContaining("No response"),
+    });
+  });
+
+  it("resolves normally when the command finishes before the timeout", async () => {
+    vi.useFakeTimers();
+    vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    const result = await handler(
+      makeIpcEvent(),
+      makeArgs({ loreLibCall: "repositoryInstanceDelete" as never })
+    );
+
+    expect(result).toEqual({ status: 0, errorMessage: undefined });
+  });
+
+  // A distinct commandId, so this never-settling call does not hold "cmd-1".
+  it("does not time out an unrelated non-cancellable call", async () => {
+    vi.useFakeTimers();
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => hangingAsyncIter(),
+    });
+
+    let settled = false;
+    void handler(
+      makeIpcEvent(),
+      makeArgs({ commandId: "cmd-never-settles" })
+    ).then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(
+      INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS * 2
+    );
+
+    expect(settled).toBe(false);
+  });
+
+  it("refuses a repeat attempt against the same repository while the timed-out stream is still running", async () => {
+    vi.useFakeTimers();
+    const stream = controllableAsyncIter();
+    vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+      asyncIter: () => stream.iter,
+    });
+
+    const first = handler(
+      makeIpcEvent(),
+      makeArgs({ loreLibCall: "repositoryInstanceDelete" as never })
+    );
+    await vi.advanceTimersByTimeAsync(INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS);
+    await expect(first).resolves.toMatchObject({ status: 1 });
+
+    const second = await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreLibCall: "repositoryInstanceDelete" as never,
+        commandId: "cmd-2",
+      })
+    );
+    expect(second.status).toBe(1);
+    expect(second.errorMessage).toContain("is still in progress");
+
+    // Once the abandoned stream actually finishes, the repository is free again.
+    stream.push({ tag: LoreEventTag.COMPLETE, data: { status: 0 } });
+    stream.end();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(evictVerifiedRootMock).toHaveBeenCalledWith(loadedRoot);
+
+    const third = await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreLibCall: "repositoryInstanceDelete" as never,
+        commandId: "cmd-3",
+      })
+    );
+    expect(third.errorMessage).not.toContain("is still in progress");
+  });
+
+  it("does not deliver a late event once the command has already timed out", async () => {
+    vi.useFakeTimers();
+    const stream = controllableAsyncIter();
+    vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+      asyncIter: () => stream.iter,
+    });
+    const sender = makeSender();
+
+    const result = handler(
+      makeIpcEvent(sender),
+      makeArgs({ loreLibCall: "repositoryInstanceDelete" as never })
+    );
+    await vi.advanceTimersByTimeAsync(INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS);
+    await result;
+
+    sender.send.mockClear();
+    stream.push({
+      tag: LoreEventTag.REPOSITORY_INSTANCE_DELETE_PROGRESS,
+      data: { phase: 1 },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(sender.send).not.toHaveBeenCalled();
+  });
+});
+
 // The ticket's hard constraint: stage, unstage, commit, merge, push and resolve
 // must always run to completion. It holds because cancel() resolves a commandId
 // through the worker manager's ownership map and only isCancellable calls ever
@@ -1821,6 +2142,701 @@ describe("initLoreIPC — repository registry", () => {
 
       expect(confirm).not.toHaveBeenCalled();
       expect(runInWorkerMock).toHaveBeenCalled();
+    });
+  });
+
+  describe("repositoryInstanceMove target authorization", () => {
+    const moveArgs = (targetPath = "/move/target") =>
+      makeArgs({
+        loreLibCall: "repositoryInstanceMove" as InvokeArguments["loreLibCall"],
+        loreLibArgs: { targetPath },
+      });
+
+    function moveCompletesWith(status: number) {
+      vi.mocked(lore).repositoryInstanceMove = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status } },
+          ]),
+      });
+    }
+
+    it("claims the parent capability, keyed on the target, before the move runs", async () => {
+      let claimsWhenRun: unknown[][] = [];
+      vi.mocked(lore).repositoryInstanceMove = vi
+        .fn()
+        .mockImplementation(() => {
+          claimsWhenRun = [...claimParentCapabilityMock.mock.calls];
+          return { asyncIter: () => asyncIterFromEvents([]) };
+        });
+      await handler(makeIpcEvent(), moveArgs());
+      expect(claimsWhenRun).toEqual([["/move/target"]]);
+    });
+
+    it("runs once the held parent capability covers the target", async () => {
+      moveCompletesWith(0);
+      const result = await handler(makeIpcEvent(), moveArgs());
+      expect(result.status).toBe(0);
+    });
+
+    // The target appears while the capability is granted, the earliest point
+    // a race with another process could land.
+    it("refuses a capability-covered move once the target exists", async () => {
+      const targetDir = mkdtempSync(path.join(tmpdir(), "move-target-"));
+      rmSync(targetDir, { recursive: true, force: true });
+      claimParentCapabilityMock.mockImplementationOnce(() => {
+        mkdirSync(targetDir);
+        return true;
+      });
+      const dispatched = vi.fn();
+      vi.mocked(lore).repositoryInstanceMove = vi
+        .fn()
+        .mockImplementation(dispatched);
+
+      try {
+        const result = await handler(makeIpcEvent(), moveArgs(targetDir));
+
+        expect(result.status).toBe(1);
+        expect(result.errorMessage).toContain("now exists");
+        expect(dispatched).not.toHaveBeenCalled();
+      } finally {
+        rmSync(targetDir, { recursive: true, force: true });
+      }
+    });
+
+    it("calls onInstanceMoved with the source and target once the move succeeds", async () => {
+      moveCompletesWith(0);
+      const onInstanceMoved = vi.fn();
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onInstanceMoved
+      );
+      const moveHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await moveHandler(makeIpcEvent(), moveArgs());
+
+      expect(result.status).toBe(0);
+      expect(onInstanceMoved).toHaveBeenCalledExactlyOnceWith(
+        loadedRoot,
+        "/move/target",
+        true
+      );
+    });
+
+    it("tells onInstanceMoved the source is no longer loaded when another repository was opened first", async () => {
+      moveCompletesWith(0);
+      const onInstanceMoved = vi.fn();
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      const loadedRootChanges = vi
+        .fn()
+        .mockReturnValueOnce(loadedRoot)
+        .mockReturnValue("/another/repository");
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        loadedRootChanges,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onInstanceMoved
+      );
+      const moveHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await moveHandler(makeIpcEvent(), moveArgs());
+
+      expect(result.status).toBe(0);
+      expect(onInstanceMoved).toHaveBeenCalledExactlyOnceWith(
+        loadedRoot,
+        "/move/target",
+        false
+      );
+    });
+
+    it("does not call onInstanceMoved when the move fails", async () => {
+      moveCompletesWith(1);
+      const onInstanceMoved = vi.fn();
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onInstanceMoved
+      );
+      const moveHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      await moveHandler(makeIpcEvent(), moveArgs());
+
+      expect(onInstanceMoved).not.toHaveBeenCalled();
+    });
+
+    it("reports failure when onInstanceMoved throws after a successful move", async () => {
+      moveCompletesWith(0);
+      const onInstanceMoved = vi.fn().mockRejectedValue(new Error("boom"));
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onInstanceMoved
+      );
+      const moveHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await moveHandler(makeIpcEvent(), moveArgs());
+
+      expect(result.status).toBe(1);
+      expect(result.errorMessage).toContain("lifecycle update");
+    });
+
+    it("is refused before dispatch when no capability covers it and there is no way to confirm it", async () => {
+      claimParentCapabilityMock.mockReturnValueOnce(false);
+      const sdkCall = vi.fn();
+      vi.mocked(lore).repositoryInstanceMove = sdkCall;
+
+      const result = await handler(makeIpcEvent(), moveArgs());
+
+      expect(sdkCall).not.toHaveBeenCalled();
+      expect(result.status).toBe(1);
+      expect(result.errorMessage).toContain("was not confirmed");
+    });
+
+    it.each([
+      ["declines", false],
+      ["dialog fails", new Error("window gone")],
+    ])("is refused when the user %s", async (_label, answer) => {
+      claimParentCapabilityMock.mockReturnValueOnce(false);
+      const confirm = vi.fn(() =>
+        answer instanceof Error
+          ? Promise.reject(answer)
+          : Promise.resolve(answer)
+      );
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await confirmHandler(makeIpcEvent(), moveArgs());
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        loadedRoot,
+        "/move/target"
+      );
+      expect(claimConfirmedTargetMock).not.toHaveBeenCalled();
+      expect(result.status).toBe(1);
+    });
+
+    it("runs once the user approves an unclaimed target", async () => {
+      claimParentCapabilityMock.mockReturnValueOnce(false);
+      moveCompletesWith(0);
+      const confirm = vi.fn().mockResolvedValue(true);
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await confirmHandler(makeIpcEvent(), moveArgs());
+
+      expect(claimConfirmedTargetMock).toHaveBeenCalledWith("/move/target");
+      expect(result.status).toBe(0);
+    });
+
+    it("is refused when the approved target is no longer a plain folder", async () => {
+      claimParentCapabilityMock.mockReturnValueOnce(false);
+      claimConfirmedTargetMock.mockReturnValueOnce(false);
+      const sdkCall = vi.fn();
+      vi.mocked(lore).repositoryInstanceMove = sdkCall;
+      const confirm = vi.fn().mockResolvedValue(true);
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await confirmHandler(makeIpcEvent(), moveArgs());
+
+      expect(sdkCall).not.toHaveBeenCalled();
+      expect(result.status).toBe(1);
+    });
+
+    // The policy gate's absence check ran before the dialog opened.
+    it("refuses an approved target that now exists on disk", async () => {
+      const raceTargetDir = mkdtempSync(path.join(tmpdir(), "lore-move-race-"));
+      const raceTarget = path.join(raceTargetDir, "new-target");
+      claimParentCapabilityMock.mockReturnValueOnce(false);
+      const sdkCall = vi.fn();
+      vi.mocked(lore).repositoryInstanceMove = sdkCall;
+      let resolveConfirm: ((answer: boolean) => void) | undefined;
+      const confirm = vi.fn(
+        () => new Promise<boolean>((resolve) => (resolveConfirm = resolve))
+      );
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      try {
+        const result = confirmHandler(makeIpcEvent(), moveArgs(raceTarget));
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+        mkdirSync(raceTarget); // appears while the dialog is open
+        resolveConfirm?.(true);
+
+        const resolved = await result;
+        expect(sdkCall).not.toHaveBeenCalled();
+        expect(resolved.status).toBe(1);
+        expect(resolved.errorMessage).toContain("now exists");
+      } finally {
+        rmSync(raceTargetDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("repositoryInstanceDelete confirmation", () => {
+    const deleteArgs = () =>
+      makeArgs({
+        loreLibCall:
+          "repositoryInstanceDelete" as InvokeArguments["loreLibCall"],
+        loreLibArgs: {},
+      });
+
+    function mountWithDeleteConfirm(answer: boolean | Error) {
+      const confirm = vi.fn(() =>
+        answer instanceof Error
+          ? Promise.reject(answer)
+          : Promise.resolve(answer)
+      );
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      return {
+        confirm,
+        handler: ipcMain.handle.mock.calls[0][1] as typeof handler,
+      };
+    }
+
+    it("is refused before dispatch when there is no way to confirm it", async () => {
+      const sdkCall = vi.fn();
+      vi.mocked(lore).repositoryInstanceDelete = sdkCall;
+
+      const result = await handler(makeIpcEvent(), deleteArgs());
+
+      expect(sdkCall).not.toHaveBeenCalled();
+      expect(result.status).toBe(1);
+      expect(result.errorMessage).toContain("was not confirmed");
+    });
+
+    it.each([
+      ["declines", false],
+      ["dialog fails", new Error("window gone")],
+    ])("is refused when the user %s", async (_label, answer) => {
+      const { confirm, handler: confirmHandler } =
+        mountWithDeleteConfirm(answer);
+
+      const result = await confirmHandler(makeIpcEvent(), deleteArgs());
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(loadedRoot);
+      expect(result.status).toBe(1);
+    });
+
+    it("runs once the user confirms the delete", async () => {
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ]),
+      });
+      const { handler: confirmHandler } = mountWithDeleteConfirm(true);
+
+      const result = await confirmHandler(makeIpcEvent(), deleteArgs());
+
+      expect(result.status).toBe(0);
+    });
+
+    it("calls onInstanceDeleted once the delete succeeds", async () => {
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ]),
+      });
+      const onInstanceDeleted = vi.fn();
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn().mockResolvedValue(true),
+        undefined,
+        undefined,
+        onInstanceDeleted
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await confirmHandler(makeIpcEvent(), deleteArgs());
+
+      expect(result.status).toBe(0);
+      expect(onInstanceDeleted).toHaveBeenCalledExactlyOnceWith(
+        loadedRoot,
+        true
+      );
+    });
+
+    it("tells onInstanceDeleted the source is no longer loaded when another repository was opened first", async () => {
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ]),
+      });
+      const onInstanceDeleted = vi.fn();
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      const loadedRootChanges = vi
+        .fn()
+        .mockReturnValueOnce(loadedRoot)
+        .mockReturnValue("/another/repository");
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        loadedRootChanges,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn().mockResolvedValue(true),
+        undefined,
+        undefined,
+        onInstanceDeleted
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const result = await confirmHandler(makeIpcEvent(), deleteArgs());
+
+      expect(result.status).toBe(0);
+      expect(onInstanceDeleted).toHaveBeenCalledExactlyOnceWith(
+        loadedRoot,
+        false
+      );
+    });
+
+    it("does not call onInstanceDeleted when the delete fails", async () => {
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
+          ]),
+      });
+      const onInstanceDeleted = vi.fn();
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn().mockResolvedValue(true),
+        undefined,
+        undefined,
+        onInstanceDeleted
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      await confirmHandler(makeIpcEvent(), deleteArgs());
+
+      expect(onInstanceDeleted).not.toHaveBeenCalled();
+    });
+
+    // Delete's renderer thunk uses resolveOnComplete (awaitLoreInvoke.ts), so
+    // it resolves off this streamed event rather than the reply.
+    it("patches the streamed COMPLETE event's status when onInstanceDeleted throws", async () => {
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ]),
+      });
+      const onInstanceDeleted = vi.fn().mockRejectedValue(new Error("boom"));
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn().mockResolvedValue(true),
+        undefined,
+        undefined,
+        onInstanceDeleted
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+      const sender = makeSender();
+
+      const result = await confirmHandler(makeIpcEvent(sender), deleteArgs());
+
+      expect(result.status).toBe(1);
+      expect(sender.send).toHaveBeenCalledWith(
+        ipcEvent.LORE_EVENT,
+        expect.objectContaining({
+          events: [{ tag: LoreEventTag.COMPLETE, data: { status: 1 } }],
+        })
+      );
+    });
+
+    it("keeps the reservation busy until onInstanceDeleted settles", async () => {
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ]),
+      });
+      let resolveLifecycle: (() => void) | undefined;
+      const onInstanceDeleted = vi.fn(
+        () => new Promise<void>((resolve) => (resolveLifecycle = resolve))
+      );
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn().mockResolvedValue(true),
+        undefined,
+        undefined,
+        onInstanceDeleted
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const first = confirmHandler(makeIpcEvent(), deleteArgs());
+      await vi.waitFor(() => expect(onInstanceDeleted).toHaveBeenCalled());
+
+      try {
+        const second = await confirmHandler(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall:
+              "repositoryInstanceDelete" as InvokeArguments["loreLibCall"],
+            loreLibArgs: {},
+            commandId: "cmd-2",
+          })
+        );
+        expect(second.status).toBe(1);
+        expect(second.errorMessage).toContain("is still in progress");
+      } finally {
+        resolveLifecycle?.();
+        await first;
+      }
+    });
+
+    it("refuses a second concurrent delete instead of showing its own dialog", async () => {
+      let resolveConfirm: ((answer: boolean) => void) | undefined;
+      const confirm = vi.fn(
+        () => new Promise<boolean>((resolve) => (resolveConfirm = resolve))
+      );
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const first = confirmHandler(makeIpcEvent(), deleteArgs());
+      await Promise.resolve(); // let the first call reach the confirm await
+
+      try {
+        const second = await confirmHandler(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall:
+              "repositoryInstanceDelete" as InvokeArguments["loreLibCall"],
+            loreLibArgs: {},
+            commandId: "cmd-2",
+          })
+        );
+
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(second.status).toBe(1);
+        expect(second.errorMessage).toContain("is still in progress");
+      } finally {
+        // Unblocks `first` even if an assertion threw, or "cmd-1" stays claimed.
+        resolveConfirm?.(false);
+        await first;
+      }
+    });
+
+    it("releases the reservation when the confirmed delete throws before dispatch completes", async () => {
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn(() => {
+        throw new Error("boom");
+      });
+      const { handler: confirmHandler } = mountWithDeleteConfirm(true);
+
+      const first = await confirmHandler(makeIpcEvent(), deleteArgs());
+      expect(first.status).toBe(1);
+
+      vi.mocked(lore).repositoryInstanceDelete = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ]),
+      });
+      const second = await confirmHandler(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall:
+            "repositoryInstanceDelete" as InvokeArguments["loreLibCall"],
+          loreLibArgs: {},
+          commandId: "cmd-2",
+        })
+      );
+
+      expect(second.errorMessage ?? "").not.toContain("is still in progress");
+      expect(second.status).toBe(0);
+    });
+
+    it("does not let a refused-as-busy call release the first call's reservation", async () => {
+      let resolveConfirm: ((answer: boolean) => void) | undefined;
+      const confirm = vi.fn(
+        () => new Promise<boolean>((resolve) => (resolveConfirm = resolve))
+      );
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      const confirmHandler = ipcMain.handle.mock.calls[0][1] as typeof handler;
+
+      const first = confirmHandler(makeIpcEvent(), deleteArgs());
+      await Promise.resolve(); // let the first call reach the confirm await
+
+      try {
+        const second = await confirmHandler(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall:
+              "repositoryInstanceDelete" as InvokeArguments["loreLibCall"],
+            loreLibArgs: {},
+            commandId: "cmd-2",
+          })
+        );
+        expect(second.errorMessage).toContain("is still in progress");
+
+        const third = await confirmHandler(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall:
+              "repositoryInstanceDelete" as InvokeArguments["loreLibCall"],
+            loreLibArgs: {},
+            commandId: "cmd-3",
+          })
+        );
+        expect(third.errorMessage).toContain("is still in progress");
+        expect(confirm).toHaveBeenCalledTimes(1);
+      } finally {
+        resolveConfirm?.(false);
+        await first;
+      }
     });
   });
 

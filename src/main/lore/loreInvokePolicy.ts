@@ -20,6 +20,7 @@
 // The policy also strips untrusted global args, credential-returning flags,
 // trustRemote equivalents (skipVerify), and renderer-controlled `view`/`prefetch`.
 
+import { existsSync } from "fs";
 import path from "path";
 
 import { UNTRUSTED_GLOBAL_ARGS, type InvokeArguments } from "@shared/invoke";
@@ -36,6 +37,7 @@ import log from "electron-log";
 import { describeLoreCall, isLoreCommandName } from "../lore-allowlist";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
 import { checkRepositoryRoot } from "../utils/repositoryRoot";
+import { isPathInside } from "../utils/resolveInsideDirectory";
 import { isSafeRepositoryPathShape } from "../utils/untrustedRepositoryPath";
 
 export type LoreRootClass =
@@ -121,6 +123,26 @@ function withoutUntrustedGlobals(
     delete stripped[key];
   }
   return stripped;
+}
+
+// A dry run still completes with status 0, and main treats that as the files
+// having moved or gone: it unloads the repository and rewrites its records.
+function withoutInstanceDryRun(
+  loreLibCall: string,
+  globalArgs: InvokeArguments["loreGlobalArgs"]
+): InvokeArguments["loreGlobalArgs"] {
+  if (
+    (loreLibCall !== "repositoryInstanceDelete" &&
+      loreLibCall !== "repositoryInstanceMove") ||
+    !globalArgs ||
+    typeof globalArgs !== "object" ||
+    !("dryRun" in globalArgs)
+  ) {
+    return globalArgs;
+  }
+  log.warn(`lore:invoke: ${loreLibCall} supplied dryRun; dropped`);
+  const { dryRun: _dropped, ...rest } = globalArgs as Record<string, unknown>;
+  return rest as InvokeArguments["loreGlobalArgs"];
 }
 
 // For renderer-targeted calls: "" passes through; anything else must be
@@ -250,6 +272,50 @@ function assertSafeCreationTarget(loreLibCall: string, raw: unknown): void {
   }
 }
 
+// An early, friendlier refusal of a target inside the repository. Lexical on
+// purpose: the leaf need not exist yet, and Lore 0.15.0+ refuses such a target
+// itself, symlinks and case included, without touching the disk.
+function assertRelocationTargetOutsideLoaded(
+  loreLibCall: string,
+  targetPath: unknown,
+  loadedRepositoryRoot: string
+): void {
+  if (typeof targetPath !== "string" || !loadedRepositoryRoot) return;
+  if (
+    isPathInside(path.resolve(loadedRepositoryRoot), path.resolve(targetPath))
+  ) {
+    throw new Error(`${loreLibCall}: invalid target path`);
+  }
+}
+
+// Unverified what Lore does with an existing target, so it is refused.
+function assertRelocationTargetAbsent(
+  loreLibCall: string,
+  targetPath: unknown
+): void {
+  if (typeof targetPath !== "string") return;
+  if (existsSync(targetPath)) {
+    throw new Error(`${loreLibCall}: target already exists`);
+  }
+}
+
+// Repository-pinned, not target-creating, so the clone/create check does not cover it.
+function assertSafeRelocationTarget(
+  loreLibCall: string,
+  loreLibArgs: unknown,
+  loadedRepositoryRoot: string
+): void {
+  if (loreLibCall !== "repositoryInstanceMove") return;
+  const targetPath = libArgsRecord(loreLibArgs).targetPath;
+  assertSafeCreationTarget(loreLibCall, targetPath);
+  assertRelocationTargetOutsideLoaded(
+    loreLibCall,
+    targetPath,
+    loadedRepositoryRoot
+  );
+  assertRelocationTargetAbsent(loreLibCall, targetPath);
+}
+
 function isEmptyRoot(raw: unknown): boolean {
   return raw === "" || raw === undefined || raw === null;
 }
@@ -333,14 +399,15 @@ export async function enforceLoreInvokePolicy(
     );
   }
 
-  const loreGlobalArgs = withoutUntrustedGlobals(
+  const loreGlobalArgs = withoutInstanceDryRun(
     loreLibCall,
-    args.loreGlobalArgs
+    withoutUntrustedGlobals(loreLibCall, args.loreGlobalArgs)
   );
   const loreLibArgs = withoutSkipVerify(
     loreLibCall,
     withoutTokenFlags(loreLibCall, args.loreLibArgs)
   );
+  assertSafeRelocationTarget(loreLibCall, loreLibArgs, loadedRepositoryRoot);
 
   switch (loreRootClass(loreLibCall)) {
     case "target-creating":

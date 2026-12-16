@@ -29,6 +29,8 @@ const WRITE_CALLS: Record<string, true> = Object.assign(Object.create(null), {
   fileStageMerge: true,
   fileStageMove: true,
   fileUnstage: true,
+  repositoryInstanceDelete: true,
+  repositoryInstanceMove: true,
   revisionAmend: true,
   revisionCommit: true,
   revisionRestore: true,

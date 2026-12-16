@@ -85,6 +85,8 @@ describe("loreRootClass", () => {
     "lockFileAcquire",
     "lockFileRelease",
     "lockFileQuery",
+    "repositoryInstanceDelete",
+    "repositoryInstanceMove",
   ])("pins %s to the loaded repository", (call) => {
     expect(loreRootClass(call)).toBe("repository-pinned");
   });
@@ -501,6 +503,85 @@ describe("target-creating calls", () => {
   });
 });
 
+// repositoryInstanceMove is repository-pinned, not target-creating, so its
+// targetPath gets its own safety check (assertSafeRelocationTarget) instead.
+describe("repositoryInstanceMove's relocation target", () => {
+  const move = (targetPath: unknown): Promise<InvokeArguments> =>
+    policed({
+      loreLibCall: "repositoryInstanceMove" as InvokeArguments["loreLibCall"],
+      loreLibArgs: { targetPath },
+    });
+
+  it("leaves a safe absolute target untouched", async () => {
+    const target = path.join(work, "brand-new");
+
+    expect((await move(target)).loreLibArgs).toEqual({ targetPath: target });
+  });
+
+  it("refuses a call naming another repository, even with a safe target", async () => {
+    await expect(
+      policed({
+        loreLibCall: "repositoryInstanceMove" as InvokeArguments["loreLibCall"],
+        repositoryPath: other,
+        loreLibArgs: { targetPath: path.join(work, "brand-new") },
+      })
+    ).rejects.toThrow(
+      "repositoryInstanceMove: repository is not the one loaded"
+    );
+  });
+
+  it.each([
+    ["a traversal segment", "../../.target"],
+    ["a trailing separator", "repo/"],
+    ["a trailing backslash", "repo\\"],
+    ["a backslash in the leaf", "..\\..\\outside"],
+    ["a dot leaf", "."],
+    ["a control character", "re\u0007po"],
+  ])("refuses a target with %s", async (_label, leaf) => {
+    await expect(move(`${work}/${leaf}`)).rejects.toThrow(
+      "repositoryInstanceMove: invalid target path"
+    );
+  });
+
+  it.each([
+    ["a relative target", "brand-new"],
+    ["an empty target", ""],
+    ["a missing target", undefined],
+    ["a non-string", 42],
+  ])("refuses %s", async (_label, target) => {
+    await expect(move(target)).rejects.toThrow(
+      "repositoryInstanceMove: invalid target path"
+    );
+  });
+
+  // A safe absolute leaf is not enough on its own: a target inside the
+  // repository being moved would have Lore move the folder into itself.
+  it("refuses a target inside the repository being moved", async () => {
+    await expect(move(path.join(loaded, "sub", "new"))).rejects.toThrow(
+      "repositoryInstanceMove: invalid target path"
+    );
+  });
+
+  it("refuses the loaded repository root itself as a target", async () => {
+    await expect(move(loaded)).rejects.toThrow(
+      "repositoryInstanceMove: invalid target path"
+    );
+  });
+
+  it("refuses a target that already exists", async () => {
+    await expect(move(other)).rejects.toThrow(
+      "repositoryInstanceMove: target already exists"
+    );
+  });
+
+  it("does not touch targetPath on any other command", async () => {
+    expect(
+      (await policed({ loreLibArgs: { targetPath: "not even checked" } }))
+        .loreLibArgs
+    ).toEqual({ targetPath: "not even checked" });
+  });
+});
+
 // workingDirectory is where lorelib resolves a call's relative paths, and with
 // no repositoryPath it is also where it goes looking for a repository — so a
 // forwarded one is repositoryPath under another name.
@@ -777,6 +858,24 @@ describe("untrusted global args", () => {
         storeKeepAlive: true,
       });
     });
+
+    it.each(["repositoryInstanceDelete", "repositoryInstanceMove"])(
+      "drops dryRun from %s, keeping the other globals",
+      async (loreLibCall) => {
+        expect(
+          await globals(
+            { dryRun: true, offline: true },
+            {
+              loreLibCall: loreLibCall as InvokeArguments["loreLibCall"],
+              loreLibArgs:
+                loreLibCall === "repositoryInstanceMove"
+                  ? { targetPath: path.join(work, "brand-new") }
+                  : {},
+            }
+          )
+        ).toEqual({ offline: true });
+      }
+    );
   });
 
   // A clone takes the caller's target verbatim, so its globals are the one

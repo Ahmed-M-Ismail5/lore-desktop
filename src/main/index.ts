@@ -769,7 +769,7 @@ app
           // source, and drop its records, but do not admit an unverified target.
           unloadRepository();
           unregisterOpenInstance(process.pid);
-          removeRepositoryRecords(sourcePath);
+          removeRepositoryRecords(sourcePath, { removeBackups: false });
           rebuildMenuWithRecentProjects();
           throw error;
         }
@@ -782,7 +782,7 @@ app
           unloadRepository();
           unregisterOpenInstance(process.pid);
         }
-        removeRepositoryRecords(deletedPath);
+        removeRepositoryRecords(deletedPath, { removeBackups: true });
         rebuildMenuWithRecentProjects();
       }
     );

@@ -5,8 +5,16 @@
 // the marker copy back after merge middleware has overwritten the working copy,
 // and a merge can be resumed after a restart, when the temp root is gone.
 
-import { createHash } from "crypto";
-import { chmodSync, lstatSync, mkdirSync, realpathSync } from "fs";
+import { createHash, randomUUID } from "crypto";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "fs";
 import path from "path";
 
 export const CONFLICT_BACKUPS_DIR = "conflict-backups";
@@ -25,6 +33,107 @@ export function createConflictBackupDir(
   ensurePrivateDirectory(dir);
   conflictBackupDir = dir;
   return dir;
+}
+
+export function removeConflictBackups(
+  userDataPath: string,
+  repositoryPath: string
+): void {
+  const root = path.join(userDataPath, CONFLICT_BACKUPS_DIR);
+  if (!isPlainDirectory(root)) return;
+  const dir = path.join(root, conflictBackupId(repositoryPath));
+  if (!existsOrLink(dir)) return;
+  assertPlainDirectory(dir);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// The target's folder may already exist (created on load, or left by a repository
+// that used the path before). The source is the moved repository's own data, so it
+// wins a file collision; target-only files stay. Merged per directory.
+export function migrateConflictBackups(
+  userDataPath: string,
+  sourcePath: string,
+  targetPath: string
+): void {
+  const root = path.join(userDataPath, CONFLICT_BACKUPS_DIR);
+  const sourceDir = path.join(root, conflictBackupId(sourcePath));
+  const targetDir = path.join(root, conflictBackupId(targetPath));
+  if (sourceDir === targetDir || !existsOrLink(sourceDir)) return;
+  assertPlainDirectory(root);
+  assertPlainDirectory(sourceDir);
+  if (!existsOrLink(targetDir)) {
+    renameSync(sourceDir, targetDir);
+    return;
+  }
+  assertPlainDirectory(targetDir);
+  mergeDirectory(
+    sourceDir,
+    targetDir,
+    path.join(root, `${conflictBackupId(targetPath)}.displaced`)
+  );
+  rmSync(sourceDir, { recursive: true, force: true });
+}
+
+function mergeDirectory(
+  sourceDir: string,
+  targetDir: string,
+  displacedDir: string
+): void {
+  for (const entry of readdirSync(sourceDir)) {
+    const from = path.join(sourceDir, entry);
+    const to = path.join(targetDir, entry);
+    if (!existsOrLink(to)) {
+      renameSync(from, to);
+      continue;
+    }
+    const fromStats = lstatSync(from);
+    const toStats = lstatSync(to);
+    if (
+      fromStats.isDirectory() &&
+      !fromStats.isSymbolicLink() &&
+      toStats.isDirectory() &&
+      !toStats.isSymbolicLink()
+    ) {
+      mergeDirectory(from, to, displacedDir);
+      continue;
+    }
+    const fromIsDir = fromStats.isDirectory() && !fromStats.isSymbolicLink();
+    const toIsDir = toStats.isDirectory() && !toStats.isSymbolicLink();
+    if (toIsDir || fromIsDir) {
+      // A rename cannot replace across file/directory kinds; keep the target
+      // rather than deleting backups whose paths do not collide.
+      ensurePrivateDirectory(displacedDir);
+      renameSync(to, path.join(displacedDir, `${Date.now()}-${randomUUID()}`));
+    }
+    // File over file: rename replaces atomically, so a failure leaves the
+    // target copy intact.
+    renameSync(from, to);
+  }
+}
+
+function existsOrLink(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+}
+
+function isPlainDirectory(p: string): boolean {
+  if (!existsOrLink(p)) return false;
+  assertPlainDirectory(p);
+  return true;
+}
+
+function assertPlainDirectory(dir: string): void {
+  const stats = lstatSync(dir);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(
+      `conflict backup path ${dir} is not a plain directory; refusing to use it`
+    );
+  }
 }
 
 // "" while no repository is loaded or the directory was refused; callers treat as refusal.
@@ -46,7 +155,17 @@ function conflictBackupId(repositoryPath: string): string {
   try {
     canonicalPath = realpathSync.native(repositoryPath);
   } catch {
-    canonicalPath = path.resolve(repositoryPath);
+    // A moved or deleted repository no longer exists; canonicalise its parent
+    // so the id matches the one hashed while it still did.
+    const resolved = path.resolve(repositoryPath);
+    try {
+      canonicalPath = path.join(
+        realpathSync.native(path.dirname(resolved)),
+        path.basename(resolved)
+      );
+    } catch {
+      canonicalPath = resolved;
+    }
   }
   return createHash("sha256").update(canonicalPath).digest("hex");
 }
@@ -61,12 +180,8 @@ function ensurePrivateDirectory(dir: string): void {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
   }
+  assertPlainDirectory(dir);
   const stats = lstatSync(dir);
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw new Error(
-      `conflict backup path ${dir} is not a plain directory; refusing to use it`
-    );
-  }
   if (process.platform !== "win32" && (stats.mode & 0o777) !== 0o700) {
     chmodSync(dir, 0o700);
   }

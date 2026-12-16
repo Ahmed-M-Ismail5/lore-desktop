@@ -1,20 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createConflictBackupDir } from "./conflictBackupDir";
 import { removeRepositoryRecords } from "./removeRepositoryRecords";
 
-const { forgetKnownRepositoriesByPath, removeRecentProject, logError } =
-  vi.hoisted(() => ({
-    forgetKnownRepositoriesByPath: vi.fn(),
-    removeRecentProject: vi.fn(),
-    logError: vi.fn(),
-  }));
+const {
+  forgetKnownRepositoriesByPath,
+  removeRecentProject,
+  logError,
+  userData,
+} = vi.hoisted(() => ({
+  forgetKnownRepositoriesByPath: vi.fn(),
+  removeRecentProject: vi.fn(),
+  logError: vi.fn(),
+  userData: { dir: "" },
+}));
+
+vi.mock("electron", () => ({ app: { getPath: () => userData.dir } }));
 
 vi.mock("electron-log", () => ({
   default: { warn: vi.fn(), error: logError, info: vi.fn() },
@@ -28,6 +36,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  userData.dir = mkdtempSync(path.join(root, "userdata-"));
   forgetKnownRepositoriesByPath.mockReset();
   removeRecentProject.mockReset();
   logError.mockClear();
@@ -37,7 +46,7 @@ describe("removeRepositoryRecords", () => {
   it("drops the registry rows and the recent-projects entry", () => {
     const repoPath = path.join(root, "deleted");
 
-    removeRepositoryRecords(repoPath);
+    removeRepositoryRecords(repoPath, { removeBackups: true });
 
     expect(forgetKnownRepositoriesByPath).toHaveBeenCalledExactlyOnceWith(
       repoPath
@@ -51,9 +60,44 @@ describe("removeRepositoryRecords", () => {
     });
     const repoPath = path.join(root, "deleted-2");
 
-    expect(() => removeRepositoryRecords(repoPath)).not.toThrow();
+    expect(() =>
+      removeRepositoryRecords(repoPath, { removeBackups: true })
+    ).not.toThrow();
 
     expect(removeRecentProject).toHaveBeenCalledOnce();
     expect(logError).toHaveBeenCalledOnce();
+  });
+
+  it("removes the repository's conflict backups folder", () => {
+    const repoPath = path.join(root, "deleted-3");
+    mkdirSync(repoPath);
+    const backupDir = createConflictBackupDir(userData.dir, repoPath);
+    rmSync(repoPath, { recursive: true });
+
+    removeRepositoryRecords(repoPath, { removeBackups: true });
+
+    expect(existsSync(backupDir)).toBe(false);
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it("keeps the conflict backups when removeBackups is false", () => {
+    const repoPath = path.join(root, "moved");
+    mkdirSync(repoPath);
+    const backupDir = createConflictBackupDir(userData.dir, repoPath);
+    rmSync(repoPath, { recursive: true });
+
+    removeRepositoryRecords(repoPath, { removeBackups: false });
+
+    expect(existsSync(backupDir)).toBe(true);
+    expect(forgetKnownRepositoriesByPath).toHaveBeenCalledOnce();
+    expect(removeRecentProject).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a repository that has no conflict backups folder", () => {
+    removeRepositoryRecords(path.join(root, "never-backed-up"), {
+      removeBackups: true,
+    });
+
+    expect(logError).not.toHaveBeenCalled();
   });
 });

@@ -3,13 +3,19 @@
 
 import path from "path";
 
+import { app } from "electron";
 import log from "electron-log";
 
+import { migrateConflictBackups } from "./conflictBackupDir";
 import {
   admitRepository,
   forgetKnownRepositoriesByPath,
 } from "./repositoryRegistry";
-import { addRecentProject, removeRecentProject } from "../database/database";
+import {
+  addRecentProject,
+  migrateReduxStateScope,
+  removeRecentProject,
+} from "../database/database";
 
 function bestEffort(what: string, step: () => void): void {
   try {
@@ -35,4 +41,10 @@ export function migrateMovedRepository(
     removeRecentProject(sourcePath);
     addRecentProject(targetPath, path.basename(targetPath));
   });
+  bestEffort("migrate the saved per-repository state", () =>
+    migrateReduxStateScope(sourcePath, targetPath)
+  );
+  bestEffort("migrate the conflict backups", () =>
+    migrateConflictBackups(app.getPath("userData"), sourcePath, targetPath)
+  );
 }

@@ -5,6 +5,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
+import { hashRepositoryPath } from "@shared/hashRepositoryPath";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -12,6 +13,7 @@ import {
   deferReduxStateScope,
   getDatabase,
   loadReduxState,
+  migrateReduxStateScope,
   saveReduxStateSlices,
   setReduxStateScope,
   setupDatabase,
@@ -191,5 +193,99 @@ describe("opening a repository in a running instance", () => {
 
     saveReduxStateSlices(stateFor("/repos/a", "ha"));
     expect(scopedRows("/repos/a")).toHaveLength(3);
+  });
+});
+
+describe("migrateReduxStateScope", () => {
+  const seed = (repo: string, slice: string, state: unknown) =>
+    getDatabase()
+      .prepare(
+        "INSERT INTO redux_state_scoped_slices (scope, slice, state) VALUES (?, ?, json(?))"
+      )
+      .run(repo, slice, JSON.stringify(state));
+
+  it("moves the source's scoped rows to the target scope", () => {
+    setupDatabase();
+    seed("/repos/old", "repositoryView", { tab: "old" });
+    seed("/repos/old", "pendingViewApply", { pending: 1 });
+
+    migrateReduxStateScope("/repos/old", "/repos/new");
+
+    expect(scopedRows("/repos/old")).toEqual([]);
+    expect(scopedRows("/repos/new")).toEqual([
+      { slice: "pendingViewApply", state: '{"pending":1}' },
+      { slice: "repositoryView", state: '{"tab":"old"}' },
+    ]);
+  });
+
+  it("re-keys payload identifiers so the state restores at the target", () => {
+    setupDatabase();
+    const view = { kind: "named", name: "art", rules: ["+a/**"] };
+    const oldHash = hashRepositoryPath("/repos/old");
+    const newHash = hashRepositoryPath("/repos/new");
+    seed("/repos/old", "repositoryView", {
+      byRepositoryPath: { [oldHash]: view, other: view },
+    });
+    seed("/repos/old", "pendingViewApply", {
+      pending: { repositoryPath: "/repos/old", repositoryId: "r", view },
+    });
+    seed("/repos/old", "repositories", { lastLoadedRepositoryHash: oldHash });
+
+    migrateReduxStateScope("/repos/old", "/repos/new");
+
+    const rows = Object.fromEntries(
+      scopedRows("/repos/new").map((r) => [r.slice, JSON.parse(r.state)])
+    );
+    expect(rows.repositoryView.byRepositoryPath).toEqual({
+      [newHash]: view,
+      other: view,
+    });
+    expect(rows.pendingViewApply.pending.repositoryPath).toBe("/repos/new");
+    expect(rows.repositories.lastLoadedRepositoryHash).toBe(newHash);
+  });
+
+  it("keeps the moved view when a stale entry sits at the new path key", () => {
+    setupDatabase();
+    const oldHash = hashRepositoryPath("/repos/old");
+    const newHash = hashRepositoryPath("/repos/new");
+    seed("/repos/old", "repositoryView", {
+      byRepositoryPath: { [oldHash]: "mine", [newHash]: "stale" },
+    });
+
+    migrateReduxStateScope("/repos/old", "/repos/new");
+
+    const row = scopedRows("/repos/new").find(
+      (r) => r.slice === "repositoryView"
+    );
+    expect(JSON.parse(row!.state).byRepositoryPath).toEqual({
+      [newHash]: "mine",
+    });
+  });
+
+  it("replaces a stale target row with the source's", () => {
+    setupDatabase();
+    seed("/repos/old", "repositoryView", { tab: "old" });
+    seed("/repos/old", "pendingViewApply", { pending: 1 });
+    seed("/repos/new", "repositoryView", { tab: "new" });
+
+    migrateReduxStateScope("/repos/old", "/repos/new");
+
+    expect(scopedRows("/repos/old")).toEqual([]);
+    expect(scopedRows("/repos/new")).toEqual([
+      { slice: "pendingViewApply", state: '{"pending":1}' },
+      { slice: "repositoryView", state: '{"tab":"old"}' },
+    ]);
+  });
+
+  it("clears target rows the sparse source has no slice for", () => {
+    setupDatabase();
+    seed("/repos/old", "repositories", { lastLoadedRepositoryHash: "x" });
+    seed("/repos/new", "repositoryView", { tab: "previous occupant" });
+
+    migrateReduxStateScope("/repos/old", "/repos/new");
+
+    expect(scopedRows("/repos/new").map((r) => r.slice)).toEqual([
+      "repositories",
+    ]);
   });
 });

@@ -3,6 +3,7 @@
 
 import path from "path";
 
+import { hashRepositoryPath } from "@shared/hashRepositoryPath";
 import { ipcEvent } from "@shared/ipcEvents";
 import { OBSERVABILITY_CONSENT_SETTING_KEYS } from "@shared/observability";
 import { PERFORMANCE_SETTING_KEYS } from "@shared/performanceSettings";
@@ -463,6 +464,91 @@ export const loadRecentProjects = (): RecentProject[] => {
     name: row.name,
     openedAt: row.opened_at,
   }));
+};
+
+type RepositoryIdentity = { path: string; hash: string };
+
+// Payloads name their repository by path or path hash; a moved repository's
+// identifiers must follow it or its saved view is unreachable at the new path.
+const rekeyScopedSlice = (
+  slice: string,
+  value: unknown,
+  from: RepositoryIdentity,
+  to: RepositoryIdentity
+): unknown => {
+  if (!isRecord(value)) return value;
+  if (slice === "repositoryView" && isRecord(value.byRepositoryPath)) {
+    const byPath: Record<string, unknown> = Object.create(null);
+    const entries = Object.entries(value.byRepositoryPath);
+    const hasSource = entries.some(([key]) => key === from.hash);
+    for (const [key, view] of entries) {
+      if (key === to.hash && hasSource) continue;
+      byPath[key === from.hash ? to.hash : key] = view;
+    }
+    return { ...value, byRepositoryPath: byPath };
+  }
+  if (
+    slice === "pendingViewApply" &&
+    isRecord(value.pending) &&
+    value.pending.repositoryPath === from.path
+  ) {
+    return { ...value, pending: { ...value.pending, repositoryPath: to.path } };
+  }
+  if (
+    slice === "repositories" &&
+    value.lastLoadedRepositoryHash === from.hash
+  ) {
+    return { ...value, lastLoadedRepositoryHash: to.hash };
+  }
+  return value;
+};
+
+// The source's rows replace the target's: rows already there may be left by a previous
+// repository at that path. All-or-nothing, so a failure leaves the source rows intact.
+export const migrateReduxStateScope = (
+  sourcePath: string,
+  targetPath: string
+) => {
+  const source = reduxStateScopeForRepository(sourcePath);
+  const target = reduxStateScopeForRepository(targetPath);
+  if (!source || !target || source === target) return;
+  const sourceHash = hashRepositoryPath(sourcePath);
+  const targetHash = hashRepositoryPath(targetPath);
+  db.transaction(() => {
+    const rows = db
+      .prepare(
+        "SELECT slice, state FROM redux_state_scoped_slices WHERE scope = ?"
+      )
+      .all(source) as { slice: string; state: string }[];
+    // Rows at the target are leftovers of a previous occupant, including slices
+    // the source lacks, so none may survive.
+    db.prepare("DELETE FROM redux_state_scoped_slices WHERE scope = ?").run(
+      target
+    );
+    const upsert = db.prepare(
+      `INSERT OR REPLACE INTO redux_state_scoped_slices (scope, slice, state)
+       VALUES (?, ?, json(?))`
+    );
+    for (const row of rows) {
+      let state = row.state;
+      try {
+        state = JSON.stringify(
+          rekeyScopedSlice(
+            row.slice,
+            JSON.parse(row.state),
+            { path: sourcePath, hash: sourceHash },
+            { path: targetPath, hash: targetHash }
+          )
+        );
+      } catch {
+        log.warn(`Moving unparsed scoped Redux state slice ${row.slice}`);
+      }
+      upsert.run(target, row.slice, state);
+    }
+    db.prepare("DELETE FROM redux_state_scoped_slices WHERE scope = ?").run(
+      source
+    );
+  })();
 };
 
 export const removeRecentProject = (projectPath: string) => {

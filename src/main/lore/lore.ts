@@ -691,6 +691,8 @@ export function initLoreIPC(
             // Capture terminal status & error from the relevant events.
             if (loreEvent.tag === LoreEventTag.COMPLETE) {
               status = loreEvent.data.status;
+              // COMPLETE alone can carry the error (e.g. no remote configured).
+              errorLogMessage ??= loreEvent.data.error?.message || undefined;
             } else if (
               loreEvent.tag === LoreEventTag.LOG &&
               loreEvent.data.level === LoreLogLevel.ERROR

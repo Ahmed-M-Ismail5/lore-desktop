@@ -25,10 +25,21 @@ const COMPLETE_STATUS_NOT_AUTHORIZED = 17; // valid token, denied by the server
 // (LoreErrorCode covers none). Not a legacy-only path: an unreachable remote
 // lands here too with status 1, since lore reports a failed gRPC connect as
 // "no auth endpoint available".
+// Lore error 111: a repository created with --offline has no remote to log into.
+const NO_REMOTE_ERROR_MESSAGE = "no remote configured";
+
 const AUTHLESS_ERROR_MESSAGES = [
+  NO_REMOTE_ERROR_MESSAGE,
   "no auth endpoint available",
   "no authentication configured on server",
 ];
+
+export function isNoRemoteError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    err.message.toLowerCase().includes(NO_REMOTE_ERROR_MESSAGE)
+  );
+}
 
 export function isAuthlessErrorMessage(message: string | undefined): boolean {
   if (!message) return false;

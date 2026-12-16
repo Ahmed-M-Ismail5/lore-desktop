@@ -301,6 +301,44 @@ describe("loreWorker invoke", () => {
     expect(result.errorMessage).toBe("rich log message");
   });
 
+  it("falls back to COMPLETE's error message when no error log was emitted", async () => {
+    const stream = controllableStream();
+    loreCallMock.mockReturnValue(stream.iterable);
+    await importWorker();
+
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
+    await flush();
+
+    stream.push({
+      tag: LoreEventTag.COMPLETE,
+      data: { status: 111, error: { message: "No remote configured" } },
+    });
+    stream.end();
+    await flush();
+
+    const result = posted.at(-1) as Extract<WorkerOutbound, { type: "result" }>;
+    expect(result.errorMessage).toBe("No remote configured");
+  });
+
+  it("keeps COMPLETE's error message when the iterator throws afterwards", async () => {
+    loreCallMock.mockReturnValue({
+      asyncIter: async function* () {
+        yield {
+          tag: LoreEventTag.COMPLETE,
+          data: { status: 111, error: { message: "No remote configured" } },
+        };
+        throw new Error("cleanup failed");
+      },
+    });
+    await importWorker();
+
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
+    await flush();
+
+    const result = posted.at(-1) as Extract<WorkerOutbound, { type: "result" }>;
+    expect(result.errorMessage).toBe("No remote configured");
+  });
+
   it("still posts a result when the stream throws", async () => {
     loreCallMock.mockReturnValue({
       // eslint-disable-next-line require-yield

@@ -36,6 +36,7 @@ import {
   createNotAuthenticatedError,
   interpretAuthEvents,
   isAuthlessError,
+  isNoRemoteError,
   needsReauth,
 } from "./authResult";
 import { clearAuthIdentity } from "./clearAuthIdentity";
@@ -125,6 +126,7 @@ async function readRepositoryConfig(
   let value: string | undefined;
   await awaitLoreInvoke<LoreRepositoryConfigGetArgs>({
     operation,
+    resolveOnComplete: true,
     args: {
       commandId: ulid(),
       loreLibCall: "repositoryConfigGet",
@@ -140,25 +142,33 @@ async function readRepositoryConfig(
   return value;
 }
 
-// Local-only means no server at all: exclusively the bare localhost placeholder
-// the offline create flow writes, in either scheme (LOCAL_ONLY_REMOTE_URLS).
+// Local-only means no server at all: no remote_url (lore repository create
+// --offline), or the bare localhost placeholder the older offline create flow
+// writes, in either scheme (LOCAL_ONLY_REMOTE_URLS).
 // Anything else — a port on localhost, another host — has a server, so it takes
 // the auth path and is authless only if that server reports no auth endpoint
-// (see interpretAuthEvents). False on any failure, for the same reason.
-export async function detectLocalOnlyFromConfig(
+// (see interpretAuthEvents). False on any other failure, for the same reason.
+async function readLocalOnlyFromConfig(
   repositoryPath: string,
   operation?: OperationHandle
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   try {
     const remoteUrl = await readRepositoryConfig(
       repositoryPath,
       "remote_url",
       operation
     );
-    return !!remoteUrl && isLocalOnlyRemoteUrl(remoteUrl);
-  } catch {
-    return false;
+    return !remoteUrl?.trim() || isLocalOnlyRemoteUrl(remoteUrl);
+  } catch (err) {
+    return isNoRemoteError(err) ? true : undefined;
   }
+}
+
+export async function detectLocalOnlyFromConfig(
+  repositoryPath: string,
+  operation?: OperationHandle
+): Promise<boolean> {
+  return (await readLocalOnlyFromConfig(repositoryPath, operation)) ?? false;
 }
 
 // null only for a confirmed absent file (whole repository in view).
@@ -208,6 +218,11 @@ interface RepoClaim {
   operation?: OperationHandle;
 }
 const latestRepoClaim: Record<string, RepoClaim> = Object.create(null);
+
+// Repositories whose remote presence this session's detector confirmed, so a
+// persisted false (possibly saved by an older, wrong detector) is rechecked
+// once per session rather than on every refresh.
+const remoteConfirmedThisSession: Record<string, true> = Object.create(null);
 
 // Monotonic ordering token, assigned before any await so delayed
 // normalization can't reorder claims. A reauth re-dispatch passes its
@@ -572,18 +587,32 @@ export const loreLoadRepository = createAsyncThunk<
         initialState.repositories.list[hashRepositoryPath(repositoryPath)];
       let isAuthless = persistedEntry?.isAuthless === true;
 
-      // Resolve local-only once and reuse it. The field's presence on a persisted
-      // entry means we've already checked, so config is read only on first sight.
+      // A persisted true is reused; a persisted false is re-detected because
+      // older builds saved false for repositories with no remote.
       let isLocalOnly: boolean;
       if (localOnly !== undefined) {
         isLocalOnly = localOnly;
-      } else if (persistedEntry && "isLocalOnly" in persistedEntry) {
-        isLocalOnly = persistedEntry.isLocalOnly === true;
+      } else if (persistedEntry?.isLocalOnly) {
+        isLocalOnly = true;
+      } else if (
+        persistedEntry &&
+        remoteConfirmedThisSession[repositoryKey]
+      ) {
+        isLocalOnly = false;
       } else {
-        isLocalOnly = await detectLocalOnlyFromConfig(
+        const detected = await readLocalOnlyFromConfig(
           repositoryPath,
           operation
         );
+        isLocalOnly = detected ?? false;
+        // An inconclusive read (undefined) stays retryable.
+        if (detected === false) remoteConfirmedThisSession[repositoryKey] = true;
+        // Before any auth call: a browser sign-in can't be undone.
+        if (isSupersededLoad()) {
+          markSuperseded();
+          return thunkAPI.rejectWithValue("superseded");
+        }
+        if (thunkAPI.signal.aborted) throw createAbortError();
       }
 
       // Local-only repos have no auth endpoint; skip the auth call entirely.

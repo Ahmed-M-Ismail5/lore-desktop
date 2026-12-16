@@ -81,6 +81,41 @@ afterEach(() => {
 });
 
 describe("detectLocalOnlyFromConfig", () => {
+  it("treats the rejection for a no-remote failure as local-only", async () => {
+    // The real helper rejects a nonzero reply with the reply's errorMessage,
+    // which main fills from COMPLETE when no error log was emitted.
+    awaitLoreInvokeMock.mockRejectedValue(new Error("No remote configured"));
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
+  });
+
+  it("waits for the config stream to complete before reading remote_url", async () => {
+    const completeEvent = {
+      tag: LoreEventTag.COMPLETE,
+      data: { status: 0 },
+    } as unknown as LoreEvent;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        // Without resolveOnComplete the reply settles before any event lands.
+        if (!options.resolveOnComplete) return Promise.resolve({ status: 0 });
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            options.onEvent?.(completeEvent);
+            resolve({ status: 0 });
+          }, 0);
+        });
+      }
+    );
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+    expect(awaitLoreInvokeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ resolveOnComplete: true })
+    );
+  });
+
   it("treats a real remote_url as an auth-backed remote", async () => {
     withConfig({ remote_url: "lores://lore.example.com" });
 
@@ -148,10 +183,22 @@ describe("detectLocalOnlyFromConfig", () => {
     expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
   });
 
-  it("keeps the auth path when remote_url is absent", async () => {
+  it("treats an absent remote_url as local-only", async () => {
     withConfig({});
 
-    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
+  });
+
+  it("treats a blank remote_url as local-only", async () => {
+    withConfig({ remote_url: "  " });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
+  });
+
+  it("treats a no-remote-configured config error as local-only", async () => {
+    awaitLoreInvokeMock.mockRejectedValue(new Error("No remote configured"));
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
   });
 
   it("returns false when the config read fails", async () => {
@@ -658,6 +705,19 @@ describe("forceCheckAuth on an authless server", () => {
     expect(result.payload).toMatchObject({ isAuthless: true });
   });
 
+  it("falls back to authless when interactive login reports no remote configured", async () => {
+    const result = await loadWith({
+      userInfoEvents: [],
+      loginError: new Error("No remote configured"),
+    });
+
+    expect(loginCalls().map(([o]) => o.args.loreLibCall)).toEqual([
+      "authLoginInteractive",
+    ]);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({ isAuthless: true });
+  });
+
   it("loads as authless when the reply arrives before any events", async () => {
     const result = await loadWith({
       userInfoEvents: [],
@@ -1138,6 +1198,11 @@ describe("early repository metadata read", () => {
     awaitLoreInvokeMock.mockImplementation(
       (options: AwaitLoreInvokeOptions<unknown>) => {
         switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            break;
           case "repositoryInfo":
             infoSignal = options.signal;
             return new Promise((_resolve, reject) => {
@@ -1185,6 +1250,11 @@ describe("early repository metadata read", () => {
     awaitLoreInvokeMock.mockImplementation(
       (options: AwaitLoreInvokeOptions<unknown>) => {
         switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            break;
           case "repositoryInfo":
             infoSignals.push(options.signal);
             if (infoSignals.length > 1) {
@@ -1785,6 +1855,11 @@ describe("defaultBranch / defaultBranchName", () => {
     awaitLoreInvokeMock.mockImplementation(
       (options: AwaitLoreInvokeOptions<unknown>) => {
         switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            break;
           case "repositoryInfo":
             options.onEvent?.(repositoryDataEvent("branch-id-trunk", "trunk"));
             break;
@@ -2453,5 +2528,96 @@ describe("repositoryLoadReadsDone", () => {
     expect(
       lastLoadedRepositoryHasActiveViewSelector({ repositories } as never)
     ).toBe(true);
+  });
+});
+
+describe("repository with no remote configured", () => {
+  // Own path: loads of REPO_PATH elsewhere populate the session remote cache.
+  const OFFLINE_REPO_PATH = "/offline-repo";
+  const load = async (configError?: Error, persisted?: object) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { hashRepositoryPath } =
+      await import("@renderer/utils/hashRepositoryPath");
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        const call = options.args.loreLibCall;
+        if (call === "repositoryConfigGet" && configError) {
+          return Promise.reject(configError);
+        }
+        if (call === "authLocalUserInfo" || call === "authLoginInteractive") {
+          return Promise.reject(new Error("No remote configured"));
+        }
+        if (call === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const result = await loreLoadRepository({
+      path: OFFLINE_REPO_PATH,
+      forceCheckAuth: true,
+    })(
+      (() => undefined) as never,
+      () =>
+        ({
+          repositories: {
+            list: persisted
+              ? { [hashRepositoryPath(OFFLINE_REPO_PATH)]: persisted }
+              : {},
+          },
+        }) as never,
+      undefined
+    );
+    const calls = awaitLoreInvokeMock.mock.calls.map(
+      ([options]: [AwaitLoreInvokeOptions<unknown>]) => options.args.loreLibCall
+    );
+    return { result, calls };
+  };
+
+  it.each([
+    ["an empty remote_url", undefined],
+    ["a no-remote config error", new Error("No remote configured")],
+  ])("opens local-only without auth for %s", async (_name, configError) => {
+    const { result, calls } = await load(configError);
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({
+      isLocalOnly: true,
+      isAuthless: true,
+    });
+    expect(calls).not.toContain("authLocalUserInfo");
+    expect(calls).not.toContain("authLoginInteractive");
+    expect(calls).not.toContain("repositoryInfo");
+  });
+
+  it("retries the config read after an inconclusive failure", async () => {
+    const persisted = { path: OFFLINE_REPO_PATH, isLocalOnly: false };
+    const first = await load(new Error("transient"), persisted);
+    expect(first.calls).toContain("repositoryConfigGet");
+
+    const second = await load(new Error("No remote configured"), persisted);
+    expect(second.calls).toContain("repositoryConfigGet");
+    expect(second.result.payload).toMatchObject({ isLocalOnly: true });
+  });
+
+  it("re-detects a persisted isLocalOnly: false on reopen", async () => {
+    const { result, calls } = await load(new Error("No remote configured"), {
+      path: OFFLINE_REPO_PATH,
+      isLocalOnly: false,
+    });
+
+    expect(result.payload).toMatchObject({ isLocalOnly: true });
+    expect(calls).toContain("repositoryConfigGet");
+    expect(calls).not.toContain("authLocalUserInfo");
   });
 });

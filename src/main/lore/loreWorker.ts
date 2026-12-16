@@ -83,6 +83,8 @@ async function run(args: InvokeArguments, correlationId: string) {
 
   let status = 1;
   let errorLogMessage: string | undefined;
+  let completeErrorMessage: string | undefined;
+  let thrownMessage: string | undefined;
   const batcher = createWorkerEventBatcher((events) =>
     post({ type: "events", commandId, events })
   );
@@ -107,6 +109,7 @@ async function run(args: InvokeArguments, correlationId: string) {
 
       if (event.tag === LoreEventTag.COMPLETE) {
         status = event.data.status;
+        completeErrorMessage = event.data.error?.message || undefined;
       } else if (
         event.tag === LoreEventTag.LOG &&
         event.data.level === LoreLogLevel.ERROR
@@ -117,7 +120,7 @@ async function run(args: InvokeArguments, correlationId: string) {
       }
     }
   } catch (error) {
-    errorLogMessage = error instanceof Error ? error.message : String(error);
+    thrownMessage = error instanceof Error ? error.message : String(error);
   } finally {
     delete inFlight[commandId];
     batcher.flush();
@@ -131,7 +134,8 @@ async function run(args: InvokeArguments, correlationId: string) {
     type: "result",
     commandId,
     status,
-    errorMessage: errorLogMessage,
+    // COMPLETE alone can carry the error (e.g. no remote configured).
+    errorMessage: errorLogMessage ?? completeErrorMessage ?? thrownMessage,
     ...(cancelled ? { cancelled } : {}),
   });
 }

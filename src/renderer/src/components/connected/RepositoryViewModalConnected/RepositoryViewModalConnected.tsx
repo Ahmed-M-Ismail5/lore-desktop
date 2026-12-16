@@ -187,6 +187,9 @@ const helperTextStyle: CssProps = {
 // File names and Lore messages can be long unbroken strings.
 const errorTextStyle: CssProps = {
   overflowWrap: "anywhere",
+  whiteSpace: "normal",
+  minWidth: 0,
+  maxWidth: "100%",
 };
 
 const textLabelStyle: CssProps = {
@@ -964,7 +967,7 @@ export const RepositoryViewModalConnected = ({
     }
     if (checkError) {
       return (
-        <Text variant="paragraphSM" color="critical">
+        <Text variant="paragraphSM" color="critical" css={errorTextStyle}>
           {checkError}
         </Text>
       );
@@ -978,7 +981,9 @@ export const RepositoryViewModalConnected = ({
           <ul css={localChangesListStyle}>
             {(localChanges ?? []).map((change) => (
               <li key={change.path}>
-                <Text variant="paragraphSM">{change.path}</Text>
+                <Text variant="paragraphSM" css={errorTextStyle}>
+                  {change.path}
+                </Text>
               </li>
             ))}
           </ul>
@@ -1189,7 +1194,11 @@ export const RepositoryViewModalConnected = ({
                   }}
                 />
                 {unsafeRuleLine && (
-                  <Text variant="paragraphSM" color="critical">
+                  <Text
+                    variant="paragraphSM"
+                    color="critical"
+                    css={errorTextStyle}
+                  >
                     {t("repositoryView.right.unsafePattern", {
                       line: unsafeRuleLine,
                     })}
@@ -1203,7 +1212,7 @@ export const RepositoryViewModalConnected = ({
           <div css={[footerContentStyle, footerStatusStyle]}>
             {footerContent}
             {applyError && (
-              <Text variant="paragraphSM" color="critical">
+              <Text variant="paragraphSM" color="critical" css={errorTextStyle}>
                 {applyError.message}
               </Text>
             )}

@@ -16,6 +16,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ReactNode } from "react";
 
+vi.mock("react/jsx-runtime", () => import("@emotion/react/jsx-runtime"));
+vi.mock(
+  "react/jsx-dev-runtime",
+  () => import("@emotion/react/jsx-dev-runtime")
+);
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
@@ -227,6 +233,7 @@ vi.mock("@renderer/state/selectors/pendingViewApplySelector", () => ({
 }));
 
 const listFilesUnwrap = vi.fn();
+
 const checkLocalChangesUnwrap = vi.fn();
 const dryRunUnwrap = vi.fn();
 const applyUnwrap = vi.fn();
@@ -299,6 +306,21 @@ const { RepositoryViewModalConnected } =
   await import("../RepositoryViewModalConnected");
 
 const onClose = vi.fn();
+
+function expectWrappingStyles(element: HTMLElement) {
+  const classNames = element.className.split(" ");
+  const rules = Array.from(document.styleSheets)
+    .flatMap((sheet) => Array.from(sheet.cssRules))
+    .filter((rule) =>
+      classNames.some((name) => rule.cssText.includes(`.${name}`))
+    )
+    .map((rule) => rule.cssText.replace(/\s/g, ""))
+    .join("");
+  expect(rules).toMatch(/overflow-wrap:anywhere/);
+  const style = window.getComputedStyle(element);
+  expect(style.whiteSpace).toBe("normal");
+  expect(style.minWidth).toBe("0");
+}
 
 function renderModal(
   props: {
@@ -672,7 +694,7 @@ describe("RepositoryViewModalConnected", () => {
         screen.getByText("repositoryView.footer.localChangesTitle")
       ).toBeTruthy();
     });
-    expect(screen.getByText("Engine/new-untracked.txt")).toBeTruthy();
+    expectWrappingStyles(screen.getByText("Engine/new-untracked.txt"));
 
     const applyButton = screen.getByText(
       "repositoryView.footer.apply"
@@ -986,6 +1008,23 @@ describe("RepositoryViewModalConnected", () => {
           'repositoryView.right.unsafePattern:{"line":"/Tools/*"}'
         )
       ).toBeTruthy();
+    });
+
+    it("applies wrapping styles to the warning for a long path", async () => {
+      await act(async () => {
+        renderModal();
+      });
+      const longPath = `/${"VeryLongFolderName".repeat(12)}/Tools/*`;
+
+      const textarea = screen.getByLabelText("repositoryView.right.textLabel");
+      fireEvent.change(textarea, { target: { value: longPath } });
+      await act(async () => {
+        fireEvent.blur(textarea);
+      });
+
+      const warning = screen.getByText(/repositoryView\.right\.unsafePattern/);
+      expect(warning.textContent).toContain(longPath);
+      expectWrappingStyles(warning);
     });
 
     it("clears the error once the unsafe line is edited away", async () => {
@@ -1341,11 +1380,11 @@ describe("RepositoryViewModalConnected", () => {
         fireEvent.click(applyButton);
       });
 
-      expect(
+      expectWrappingStyles(
         screen.getByText(
           'repositoryView.footer.applyConnectionLost:{"message":"Not connected to remote"}'
         )
-      ).toBeTruthy();
+      );
       // The button becomes the Retry affordance, not re-labeled "Apply" —
       // and stays enabled, since nothing about the candidate view changed.
       const retryButton = screen.getByText(
@@ -1554,7 +1593,7 @@ describe("RepositoryViewModalConnected", () => {
       expect(
         screen.getByText("repositoryView.footer.localChangesTitle")
       ).toBeTruthy();
-      expect(screen.getByText("Engine/late-edit.txt")).toBeTruthy();
+      expectWrappingStyles(screen.getByText("Engine/late-edit.txt"));
       expect(
         (screen.getByText("repositoryView.footer.apply") as HTMLButtonElement)
           .disabled
@@ -1577,9 +1616,9 @@ describe("RepositoryViewModalConnected", () => {
       // own refusal first, through the same path a debounced check failure
       // already takes (checkError), not a separate apply-failure message.
       expect(applyUnwrap).not.toHaveBeenCalled();
-      expect(
+      expectWrappingStyles(
         screen.getByText("Local modifications prevent synchronization")
-      ).toBeTruthy();
+      );
       expect(
         (screen.getByText("repositoryView.footer.apply") as HTMLButtonElement)
           .disabled

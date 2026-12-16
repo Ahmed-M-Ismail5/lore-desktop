@@ -27,6 +27,7 @@ import { setWindowKind } from "../windowKinds";
 import { createObservabilityRuntime } from "../wiring";
 
 import type * as ConsentStoreModule from "../../database/consentStore";
+import type * as ProcessGoneModule from "../processGone";
 import type * as StuckCommandsModule from "../stuckCommands";
 import type { ObservabilityConsentState } from "@shared/observability";
 
@@ -93,6 +94,34 @@ vi.mock("../stuckCommands", async (importActual) => {
         resume: vi.fn(watchdog.resume),
       };
       watchdogs.push(spied);
+      return spied;
+    },
+  };
+});
+
+// The real tracker, with each instance kept so a test can see which worker key
+// reached it.
+const goneTrackers = vi.hoisted(
+  () =>
+    [] as Array<{
+      noteRequestedWorkerExit: (role: string, worker: number) => void;
+      noteRequestedWorkerExited: (role: string, worker: number) => void;
+    }>
+);
+vi.mock("../processGone", async (importActual) => {
+  const actual = await importActual<typeof ProcessGoneModule>();
+  return {
+    ...actual,
+    createProcessGone: (
+      ...args: Parameters<typeof actual.createProcessGone>
+    ) => {
+      const tracker = actual.createProcessGone(...args);
+      const spied = {
+        ...tracker,
+        noteRequestedWorkerExit: vi.fn(tracker.noteRequestedWorkerExit),
+        noteRequestedWorkerExited: vi.fn(tracker.noteRequestedWorkerExited),
+      };
+      goneTrackers.push(spied);
       return spied;
     },
   };
@@ -1300,18 +1329,22 @@ describe("worker lifecycle and process samples", () => {
     lifecycleObserver()?.({
       type: "exit",
       role: "lore-worker-dedicated",
+      workerKey: 1,
       pid: 41,
       exitCode: 0,
       reason: "completed",
       lifetimeMs: 900,
+      commandsLost: 0,
     });
     lifecycleObserver()?.({
       type: "exit",
       role: "lore-worker-shared",
+      workerKey: 2,
       pid: undefined,
       exitCode: 7,
       reason: "crash",
       lifetimeMs: 3,
+      commandsLost: 2,
     });
     const cmd = runCommand(runtime, "cmd");
     await runtime.shutdown(0);
@@ -1339,6 +1372,7 @@ describe("worker lifecycle and process samples", () => {
         exitCode: 0,
         reason: "completed",
         lifetimeMs: 900,
+        commandsLost: 0,
       },
       {
         kind: "workerLifecycle",
@@ -1349,6 +1383,7 @@ describe("worker lifecycle and process samples", () => {
         exitCode: 7,
         reason: "crash",
         lifetimeMs: 3,
+        commandsLost: 2,
       },
     ]);
     const unspawned = journalRecords().filter(
@@ -1583,6 +1618,230 @@ describe("freeze detection", () => {
       ["main", "unresponsive"],
       ["main", "closedWhileUnresponsive"],
     ]);
+  });
+});
+
+describe("process gone", () => {
+  const appListener = (name: string) => {
+    const call = vi.mocked(app.on).mock.calls.findLast(([e]) => e === name);
+    if (!call) throw new Error(`${name} is not watched`);
+    return call[1] as (event: unknown, arg: unknown) => void;
+  };
+  const lifecycleObserver = () =>
+    vi.mocked(setWorkerLifecycleObserver).mock.calls.at(-1)?.[0];
+  const gone = () => journalRecords().filter((r) => r.kind === "processGone");
+  const workerExit = (reason: "cancel-kill" | "crash", workerKey: number) => ({
+    type: "exit" as const,
+    role: "lore-worker-dedicated" as const,
+    workerKey,
+    pid: 41,
+    exitCode: 1,
+    reason,
+    lifetimeMs: 5,
+    commandsLost: reason === "crash" ? 1 : 0,
+  });
+
+  it("gone: journals child and renderer exits with role and window kind, never sending them, even with consent", async () => {
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+    const win = Object.assign(new EventEmitter(), {
+      webContents: new EventEmitter(),
+    });
+    appListener("browser-window-created")({}, win);
+    setWindowKind(win, "about");
+
+    appListener("child-process-gone")(
+      {},
+      { type: "GPU", reason: "crashed", exitCode: 139, name: "GPU" }
+    );
+    win.webContents.emit(
+      "render-process-gone",
+      {},
+      { reason: "clean-exit", exitCode: 0 }
+    );
+    await runtime.shutdown(0);
+
+    expect(gone()).toEqual([
+      expect.objectContaining({
+        processRole: "gpu",
+        reason: "crashed",
+        exitCode: 139,
+        clean: false,
+      }),
+      expect.objectContaining({
+        processRole: "renderer",
+        windowKind: "about",
+        reason: "clean-exit",
+        exitCode: 0,
+        clean: true,
+      }),
+    ]);
+    expect(gone()[0]).not.toHaveProperty("windowKind");
+    const sentKinds = vi
+      .mocked(fake.provider.record)
+      .mock.calls.map(([r]) => (r as { kind?: string }).kind);
+    expect(sentKinds).not.toContain("processGone");
+  });
+
+  it("gone: journals a manager-requested worker kill as expected whichever of child-process-gone and its exit comes first, and an unrequested exit as unexpected", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const childGone = appListener("child-process-gone");
+    const killed = {
+      type: "Utility",
+      serviceName: "lore-worker-dedicated",
+      reason: "killed",
+      exitCode: 1,
+    };
+
+    const requested = (workerKey: number) => ({
+      type: "exitRequested" as const,
+      role: "lore-worker-dedicated" as const,
+      workerKey,
+      reason: "cancel-kill" as const,
+    });
+    lifecycleObserver()?.(requested(1));
+    childGone({}, killed);
+    lifecycleObserver()?.(workerExit("cancel-kill", 1));
+    lifecycleObserver()?.(requested(2));
+    lifecycleObserver()?.(workerExit("cancel-kill", 2));
+    childGone({}, killed);
+    lifecycleObserver()?.(workerExit("crash", 3));
+    childGone({}, { ...killed, reason: "crashed" });
+    await runtime.shutdown(0);
+
+    expect(gone()).toEqual([
+      expect.objectContaining({
+        processRole: "lore-worker-dedicated",
+        reason: "killed",
+        expectedExit: true,
+      }),
+      expect.objectContaining({
+        processRole: "lore-worker-dedicated",
+        reason: "killed",
+        expectedExit: true,
+      }),
+      expect.objectContaining({
+        processRole: "lore-worker-dedicated",
+        reason: "crashed",
+        expectedExit: false,
+      }),
+    ]);
+    expect(
+      journalRecords()
+        .filter((r) => r.kind === "workerLifecycle")
+        .map((r) => [r.reason, r.commandsLost])
+    ).toEqual([
+      ["cancel-kill", 0],
+      ["cancel-kill", 0],
+      ["crash", 1],
+    ]);
+  });
+
+  it("gone: passes each worker's key to the tracker and flags two overlapping requested exits whose first gone precedes its exit", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const tracker = goneTrackers.at(-1);
+    const childGone = appListener("child-process-gone");
+    const killed = {
+      type: "Utility",
+      serviceName: "lore-worker-dedicated",
+      reason: "killed",
+      exitCode: 1,
+    };
+    const requested = (workerKey: number) => ({
+      type: "exitRequested" as const,
+      role: "lore-worker-dedicated" as const,
+      workerKey,
+      reason: "cancel-kill" as const,
+    });
+
+    lifecycleObserver()?.(requested(1));
+    lifecycleObserver()?.(requested(2));
+    childGone({}, killed);
+    lifecycleObserver()?.(workerExit("cancel-kill", 2));
+    lifecycleObserver()?.(workerExit("cancel-kill", 1));
+    childGone({}, killed);
+    lifecycleObserver()?.(workerExit("crash", 3));
+    await runtime.shutdown(0);
+
+    expect(tracker?.noteRequestedWorkerExit).toHaveBeenNthCalledWith(
+      1,
+      "lore-worker-dedicated",
+      1
+    );
+    expect(tracker?.noteRequestedWorkerExit).toHaveBeenNthCalledWith(
+      2,
+      "lore-worker-dedicated",
+      2
+    );
+    expect(vi.mocked(tracker!.noteRequestedWorkerExited).mock.calls).toEqual([
+      ["lore-worker-dedicated", 2],
+      ["lore-worker-dedicated", 1],
+    ]);
+    expect(gone().map((r) => r.expectedExit)).toEqual([true, true]);
+    expect(
+      journalRecords().filter((r) => r.kind === "workerLifecycle")
+    ).not.toContainEqual(
+      expect.objectContaining({ workerKey: expect.anything() })
+    );
+  });
+
+  it("gone: journals a crash of a watched embedded view as its kind, and stops at shutdown", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const view = new EventEmitter();
+    runtime.watchRendererView(
+      view as unknown as Electron.WebContents,
+      "console"
+    );
+
+    view.emit("render-process-gone", {}, { reason: "crashed", exitCode: 3 });
+    await runtime.shutdown(0);
+    view.emit("render-process-gone", {}, { reason: "crashed", exitCode: 4 });
+
+    expect(gone()).toEqual([
+      expect.objectContaining({
+        processRole: "renderer",
+        windowKind: "console",
+        exitCode: 3,
+      }),
+    ]);
+    expect(view.listenerCount("render-process-gone")).toBe(0);
+  });
+
+  it("gone: removes the app listener on shutdown and a window's listener on close", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const onGone = appListener("child-process-gone");
+    const closed = Object.assign(new EventEmitter(), {
+      webContents: new EventEmitter(),
+    });
+    const open = Object.assign(new EventEmitter(), {
+      webContents: new EventEmitter(),
+    });
+    appListener("browser-window-created")({}, closed);
+    appListener("browser-window-created")({}, open);
+
+    closed.emit("closed");
+    expect(closed.webContents.listenerCount("render-process-gone")).toBe(0);
+    expect(open.webContents.listenerCount("render-process-gone")).toBe(1);
+
+    await runtime.shutdown(0);
+    expect(app.removeListener).toHaveBeenCalledWith(
+      "child-process-gone",
+      onGone
+    );
+    expect(open.webContents.listenerCount("render-process-gone")).toBe(0);
+
+    onGone({}, { type: "GPU", reason: "crashed", exitCode: 1 });
+    open.webContents.emit(
+      "render-process-gone",
+      {},
+      { reason: "crashed", exitCode: 1 }
+    );
+    expect(gone()).toEqual([]);
   });
 });
 

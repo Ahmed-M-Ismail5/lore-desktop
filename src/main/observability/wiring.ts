@@ -14,6 +14,7 @@ import { createJournal, journalFileNameFor, pruneJournals } from "./journal";
 import { createMetaChangeCounts } from "./metaChangeCounts";
 import { createObservability } from "./observability";
 import { createOperationRegistry } from "./operations";
+import { createProcessGone } from "./processGone";
 import { createProcessSampler } from "./processSample";
 import {
   createSenderRateLimiter,
@@ -38,7 +39,12 @@ import { readActiveViewRules } from "../fs/readActiveViewRules";
 import { setWorkerLifecycleObserver } from "../lore/loreWorkerManager";
 
 import type { HandleRegistry } from "./handleRegistry";
-import type { FreezeContext, ViewScope, WorkerLifecycleRecord } from "./types";
+import type {
+  FreezeContext,
+  ViewScope,
+  WindowKind,
+  WorkerLifecycleRecord,
+} from "./types";
 import type { WorkerLifecycleEvent } from "../lore/loreWorkerManager";
 import type {
   ObservabilityConsentChoice,
@@ -89,7 +95,7 @@ function openRequestOf(raw: unknown) {
 }
 
 function workerLifecycleRecord(
-  event: WorkerLifecycleEvent,
+  event: Exclude<WorkerLifecycleEvent, { type: "exitRequested" }>,
   timestamp: string
 ): WorkerLifecycleRecord {
   const base = {
@@ -102,7 +108,7 @@ function workerLifecycleRecord(
     const { pid, cause, spawnCount } = event;
     return { ...base, event: "spawn", pid, cause, spawnCount };
   }
-  const { pid, exitCode, reason, lifetimeMs } = event;
+  const { pid, exitCode, reason, lifetimeMs, commandsLost } = event;
   return {
     ...base,
     event: "exit",
@@ -110,6 +116,7 @@ function workerLifecycleRecord(
     exitCode,
     reason,
     lifetimeMs,
+    commandsLost,
   };
 }
 
@@ -241,18 +248,36 @@ export function createObservabilityRuntime(opts: {
     context: freezeContext,
     kindOf: windowKindOf,
   });
-  const onWindowCreated = (_event: unknown, window: Electron.BrowserWindow) =>
+  const processGone = createProcessGone({
+    emit: (record) => observability.record(record),
+    nowIso,
+    schedule,
+    kindOf: windowKindOf,
+  });
+  const onWindowCreated = (_event: unknown, window: Electron.BrowserWindow) => {
     windows.watch(window);
+    processGone.watch(window);
+  };
+  const onChildProcessGone = (_event: unknown, details: Electron.Details) =>
+    processGone.childGone(details);
 
   setStateSaveObserver((timing) => stateSaves.addWrite(timing));
-  setWorkerLifecycleObserver((event) =>
-    observability.record(workerLifecycleRecord(event, nowIso()))
-  );
+  setWorkerLifecycleObserver((event) => {
+    if (event.type === "exitRequested") {
+      processGone.noteRequestedWorkerExit(event.role, event.workerKey);
+      return;
+    }
+    if (event.type === "exit" && event.reason !== "crash") {
+      processGone.noteRequestedWorkerExited(event.role, event.workerKey);
+    }
+    observability.record(workerLifecycleRecord(event, nowIso()));
+  });
   processSampler.start();
   stallDetector.start();
   stuckCommands.start();
   try {
     app.on("browser-window-created", onWindowCreated);
+    app.on("child-process-gone", onChildProcessGone);
   } catch (err) {
     log.warn("[observability] could not watch windows", err);
   }
@@ -409,6 +434,8 @@ export function createObservabilityRuntime(opts: {
     markProcessStart: (at: number) => startup.markProcessStart(at),
     markAppReady: () => startup.markAppReady(),
     markWindowShown: () => startup.markWindowShown(),
+    watchRendererView: (webContents: Electron.WebContents, kind: WindowKind) =>
+      processGone.watchView(webContents, kind),
 
     onRepositoryLoaded(root: string): void {
       try {
@@ -521,9 +548,11 @@ export function createObservabilityRuntime(opts: {
       stuckCommands.stop();
       try {
         app.removeListener("browser-window-created", onWindowCreated);
+        app.removeListener("child-process-gone", onChildProcessGone);
       } catch (err) {
         log.warn("[observability] could not unwatch windows", err);
       }
+      processGone.stop();
       try {
         powerMonitor.removeListener("suspend", onSuspendForWatchdog);
         powerMonitor.removeListener("resume", onResumeForWatchdog);

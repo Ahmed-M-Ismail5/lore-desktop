@@ -3,6 +3,7 @@
 
 import { createObservabilityRuntime } from "./wiring";
 
+import type { WindowKind } from "./types";
 import type { CommandObservability } from "./wiring";
 
 type Log = { warn(...a: unknown[]): void };
@@ -13,6 +14,7 @@ export interface ObservabilityHooks {
   afterDatabaseReady(ipcMain: Electron.IpcMain): void;
   markAppReady(): void;
   markWindowShown(): void;
+  watchRendererView(webContents: Electron.WebContents, kind: WindowKind): void;
   onRepositoryLoaded(root: string): void;
   onRepositoryUnloaded(root: string): void;
   beforeDatabaseClose(): void;
@@ -75,6 +77,12 @@ export function startObservability(deps: {
 
     markWindowShown() {
       guarded("window shown mark", () => runtime?.markWindowShown());
+    },
+
+    watchRendererView(webContents, kind) {
+      guarded("renderer view watch", () =>
+        runtime?.watchRendererView(webContents, kind)
+      );
     },
 
     afterDatabaseReady(ipcMain) {

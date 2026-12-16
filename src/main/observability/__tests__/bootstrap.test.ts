@@ -21,6 +21,7 @@ function fakeRuntime() {
     markProcessStart: vi.fn(),
     markAppReady: vi.fn(),
     markWindowShown: vi.fn(),
+    watchRendererView: vi.fn(),
     initIPC: vi.fn(),
     onRepositoryLoaded: vi.fn(),
     onRepositoryUnloaded: vi.fn(),
@@ -76,6 +77,15 @@ describe("startObservability", () => {
     expect(runtime.markWindowShown).toHaveBeenCalledTimes(1);
   });
 
+  it("forwards an embedded view to watch with its kind", () => {
+    const webContents = {} as Electron.WebContents;
+    start().watchRendererView(webContents, "console");
+    expect(runtime.watchRendererView).toHaveBeenCalledWith(
+      webContents,
+      "console"
+    );
+  });
+
   it("forwards confirmGrant and the logs directory to the runtime", () => {
     const confirmGrant = vi.fn(async () => true);
     start(confirmGrant);
@@ -123,6 +133,7 @@ describe("startObservability", () => {
       runtime.markProcessStart,
       runtime.markAppReady,
       runtime.markWindowShown,
+      runtime.watchRendererView,
     ]) {
       fn.mockImplementation(() => {
         throw new Error("boom");
@@ -136,6 +147,9 @@ describe("startObservability", () => {
     expect(() => hooks.onRepositoryUnloaded("/repo")).not.toThrow();
     expect(() => hooks.markAppReady()).not.toThrow();
     expect(() => hooks.markWindowShown()).not.toThrow();
+    expect(() =>
+      hooks.watchRendererView({} as Electron.WebContents, "console")
+    ).not.toThrow();
   });
 
   it("shuts the runtime down with the deadline after the workers stop", async () => {
@@ -162,6 +176,9 @@ describe("startObservability", () => {
     expect(() => hooks.beforeDatabaseClose()).not.toThrow();
     expect(() => hooks.markAppReady()).not.toThrow();
     expect(() => hooks.markWindowShown()).not.toThrow();
+    expect(() =>
+      hooks.watchRendererView({} as Electron.WebContents, "console")
+    ).not.toThrow();
     await expect(hooks.afterWorkersStopped()).resolves.toBeUndefined();
     expect(log.warn).toHaveBeenCalled();
   });

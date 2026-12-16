@@ -74,10 +74,19 @@ export type WorkerLifecycleEvent =
   | {
       type: "exit";
       role: LoreWorkerRole;
+      // Pairs this exit with its exitRequested; unique per worker, not a pid.
+      workerKey: number;
       pid: number | undefined;
       exitCode: number;
       reason: WorkerExitReason;
       lifetimeMs: number;
+      commandsLost: number;
+    }
+  | {
+      type: "exitRequested";
+      role: LoreWorkerRole;
+      workerKey: number;
+      reason: WorkerExitReason;
     };
 
 let lifecycleObserver: ((event: WorkerLifecycleEvent) => void) | undefined;
@@ -102,11 +111,15 @@ const spawnCounts: Record<LoreWorkerRole, number> = {
   "lore-worker-dedicated": 0,
   "lore-worker-history": 0,
 };
+type WorkerInfo = {
+  role: LoreWorkerRole;
+  key: number;
+  forkedAt: number;
+  pid?: number;
+};
+let nextWorkerKey = 0;
 // child.pid is unset once the process has exited, so it is kept from spawn.
-const workerInfo = new Map<
-  Electron.UtilityProcess,
-  { role: LoreWorkerRole; forkedAt: number; pid?: number }
->();
+const workerInfo = new Map<Electron.UtilityProcess, WorkerInfo>();
 // Why the manager killed a worker; the first reason wins, so a re-kill at
 // shutdown does not hide an earlier cancel. An exit without one is a crash.
 const exitReasons = new Map<Electron.UtilityProcess, WorkerExitReason>();
@@ -115,7 +128,17 @@ function markExitReason(
   child: Electron.UtilityProcess,
   reason: WorkerExitReason
 ): void {
-  if (!exitReasons.has(child)) exitReasons.set(child, reason);
+  if (exitReasons.has(child)) return;
+  exitReasons.set(child, reason);
+  const info = workerInfo.get(child);
+  if (info) {
+    notifyLifecycle({
+      type: "exitRequested",
+      role: info.role,
+      workerKey: info.key,
+      reason,
+    });
+  }
 }
 
 function killWorker(
@@ -300,8 +323,9 @@ function createWorker(
   });
   const dedicated = role === "lore-worker-dedicated";
   if (dedicated) dedicatedWorkers.add(child);
-  const info: { role: LoreWorkerRole; forkedAt: number; pid?: number } = {
+  const info: WorkerInfo = {
     role,
+    key: ++nextWorkerKey,
     forkedAt: Date.now(),
   };
   workerInfo.set(child, info);
@@ -371,6 +395,9 @@ function createWorker(
     // Only the first exit counts; a repeated one has nothing left to report.
     if (workerInfo.get(child) === info) {
       workerInfo.delete(child);
+      const commandsLost = ownedCommands(child).filter(
+        (id) => pending[id] && !cancelRequested.has(id)
+      ).length;
       log.info("lore-worker exited", {
         role,
         pid: info.pid,
@@ -380,10 +407,12 @@ function createWorker(
       notifyLifecycle({
         type: "exit",
         role,
+        workerKey: info.key,
         pid: info.pid,
         exitCode,
         reason: exitReasons.get(child) ?? "crash",
         lifetimeMs: Date.now() - info.forkedAt,
+        commandsLost,
       });
     }
     exitReasons.delete(child);

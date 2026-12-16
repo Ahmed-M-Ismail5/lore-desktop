@@ -102,6 +102,17 @@ describe("index.ts observability wiring", () => {
     expect(scope.name?.text).toBe("setRepositoryPathAndInitFS");
   });
 
+  it("watches the console view's renderer as the console when the view is built", () => {
+    const watch = onlyCall(allCalls, "watchRendererView");
+    let scope: Node = watch;
+    while (!ts.isFunctionDeclaration(scope)) scope = scope.parent;
+    expect(scope.name?.text).toBe("buildConsoleView");
+    expect(watch.arguments.map((arg) => arg.getText())).toEqual([
+      "view.webContents",
+      '"console"',
+    ]);
+  });
+
   it("initialises observability IPC after the database IPC", () => {
     const initDb = onlyCall(allCalls, "initDbIPC");
     const ready = onlyCall(allCalls, "afterDatabaseReady");

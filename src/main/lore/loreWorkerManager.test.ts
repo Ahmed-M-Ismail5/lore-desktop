@@ -1625,10 +1625,12 @@ describe("worker roles and lifecycle", () => {
       {
         type: "exit",
         role: "lore-worker-shared",
+        workerKey: expect.any(Number),
         pid: child.pid,
         exitCode: 3,
         reason: "crash",
         lifetimeMs: 1234,
+        commandsLost: 1,
       },
     ]);
   });
@@ -1641,7 +1643,12 @@ describe("worker roles and lifecycle", () => {
     child.emit("exit", 0);
 
     expect(exits()).toMatchObject([
-      { role: "lore-worker-dedicated", exitCode: 0, reason: "completed" },
+      {
+        role: "lore-worker-dedicated",
+        exitCode: 0,
+        reason: "completed",
+        commandsLost: 0,
+      },
     ]);
   });
 
@@ -1653,7 +1660,12 @@ describe("worker roles and lifecycle", () => {
     child.emit("exit", 1);
 
     expect(exits()).toMatchObject([
-      { role: "lore-worker-dedicated", exitCode: 1, reason: "completed" },
+      {
+        role: "lore-worker-dedicated",
+        exitCode: 1,
+        reason: "completed",
+        commandsLost: 0,
+      },
     ]);
   });
 
@@ -1668,6 +1680,7 @@ describe("worker roles and lifecycle", () => {
       role: "lore-worker-shared",
       exitCode: 7,
       reason: "crash",
+      commandsLost: 1,
     });
     expect(exit.type === "exit" && exit.pid).toBeUndefined();
     expect(exit.type === "exit" && exit.lifetimeMs).toBeGreaterThanOrEqual(0);
@@ -1686,8 +1699,41 @@ describe("worker roles and lifecycle", () => {
         role: "lore-worker-history",
         reason: "idle",
         lifetimeMs: IDLE_EVICT_MS + 1,
+        commandsLost: 0,
       },
     ]);
+  });
+
+  it("gone: counts only the owned, uncancelled commands a dying worker loses", () => {
+    void runInWorker(listArgs({ commandId: "kept" }), vi.fn());
+    const child = spawned();
+    void runInWorker(listArgs({ commandId: "cancelled" }), vi.fn());
+    void runInWorker(listArgs({ commandId: "finished" }), vi.fn());
+    child.emit("message", { type: "result", commandId: "finished", status: 0 });
+    cancel("cancelled");
+    child.emit("exit", 9);
+
+    expect(exits()).toMatchObject([
+      { role: "lore-worker-shared", reason: "crash", commandsLost: 1 },
+    ]);
+  });
+
+  it("gone: reports no commands lost by a worker that exits idle", () => {
+    void runInWorker(revisionArgs(), vi.fn());
+    const child = spawned();
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    child.emit("exit", 4);
+
+    expect(exits()).toMatchObject([{ commandsLost: 0 }]);
+  });
+
+  it("gone: reports no commands lost when every owned command was cancelled", () => {
+    void runInWorker(scanArgs(), vi.fn());
+    const child = spawned();
+    cancel("cmd-1");
+    child.emit("exit", 1);
+
+    expect(exits()).toMatchObject([{ reason: "cancel-kill", commandsLost: 0 }]);
   });
 
   it("dod2: reports a cancelled dedicated worker as cancel-kill", () => {
@@ -1779,6 +1825,115 @@ describe("worker roles and lifecycle", () => {
     expect(exits()).toMatchObject([
       { role: "lore-worker-shared", reason: "recycle" },
     ]);
+  });
+
+  function exitRequests() {
+    return events.filter((e) => e.type === "exitRequested");
+  }
+
+  it.each([
+    [
+      "idle",
+      "lore-worker-history",
+      () => {
+        void runInWorker(revisionArgs(), vi.fn());
+        const child = spawned();
+        child.emit("message", {
+          type: "result",
+          commandId: "cmd-1",
+          status: 0,
+        });
+        vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
+        return child;
+      },
+    ],
+    [
+      "cancel-kill",
+      "lore-worker-dedicated",
+      () => {
+        void runInWorker(scanArgs(), vi.fn());
+        const child = spawned();
+        cancel("cmd-1");
+        return child;
+      },
+    ],
+    [
+      "recycle",
+      "lore-worker-shared",
+      () => {
+        void runInWorker(listArgs(), vi.fn());
+        const child = spawned();
+        child.emit("message", {
+          type: "result",
+          commandId: "cmd-1",
+          status: 0,
+        });
+        recycleWorkers();
+        return child;
+      },
+    ],
+    [
+      "completed",
+      "lore-worker-dedicated",
+      () => {
+        void runInWorker(cloneArgs(), vi.fn());
+        const child = spawned();
+        child.emit("message", {
+          type: "result",
+          commandId: "cmd-1",
+          status: 0,
+        });
+        return child;
+      },
+    ],
+    [
+      "shutdown",
+      "lore-worker-shared",
+      () => {
+        warmupLoreWorker();
+        const child = spawned();
+        void shutdownLoreWorker();
+        return child;
+      },
+    ],
+  ] as const)(
+    "gone: emits exitRequested for a %s kill before the worker exits",
+    (reason, role, kill) => {
+      const child = kill();
+      expect(exitRequests()).toEqual([
+        { type: "exitRequested", role, workerKey: expect.any(Number), reason },
+      ]);
+      expect(exits()).toEqual([]);
+      child.emit("exit", 0);
+      expect(exitRequests()).toHaveLength(1);
+      expect(exits()).toMatchObject([
+        { role, reason, workerKey: exitRequests()[0].workerKey },
+      ]);
+    }
+  );
+
+  it("gone: gives each worker its own key on exitRequested and exit", () => {
+    void runInWorker(cloneArgs({ commandId: "clone" }), vi.fn());
+    const first = spawned();
+    void runInWorker(scanArgs({ commandId: "scan" }), vi.fn());
+    const second = spawned();
+    expect(second).not.toBe(first);
+    cancel("clone");
+    cancel("scan");
+    second.emit("exit", 1);
+    first.emit("exit", 1);
+
+    const [firstKey, secondKey] = exitRequests().map((e) => e.workerKey);
+    expect(firstKey).not.toBe(secondKey);
+    expect(exits().map((e) => e.workerKey)).toEqual([secondKey, firstKey]);
+  });
+
+  it("gone: emits no exitRequested for a crash", () => {
+    void runInWorker(listArgs(), vi.fn());
+    spawned().emit("exit", 9);
+
+    expect(exitRequests()).toEqual([]);
+    expect(exits()).toMatchObject([{ reason: "crash" }]);
   });
 
   it("dod2: reports every worker stopped by shutdown as shutdown", async () => {

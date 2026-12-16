@@ -408,6 +408,7 @@ function buildConsoleView(): WebContentsView {
 
   openExternalLinks(view.webContents);
   reloadOnRendererCrash(view.webContents, "Console view");
+  observabilityHooks?.watchRendererView(view.webContents, "console");
   view.webContents.on(
     "did-start-navigation",
     (_event, _url, _isInPlace, isMainFrame) => {

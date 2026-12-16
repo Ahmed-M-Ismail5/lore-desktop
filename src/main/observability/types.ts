@@ -225,6 +225,8 @@ export type WorkerLifecycleRecord = {
       exitCode: number;
       reason: WorkerExitReason;
       lifetimeMs: number;
+      // Commands the worker still ran that nobody had cancelled.
+      commandsLost: number;
     }
 );
 
@@ -302,7 +304,8 @@ export interface MainStallRecord extends FreezeContext {
   suppressed: number;
 }
 
-export type WindowKind = "main" | "about" | "other";
+// "console" is the embedded console panel, recorded only by processGone.
+export type WindowKind = "main" | "about" | "console" | "other";
 
 // Local only, until remote reporting of freezes is designed.
 export type WindowUnresponsiveRecord = {
@@ -320,6 +323,21 @@ export type WindowUnresponsiveRecord = {
       durationMs: number;
     }
 );
+
+// Local only, until remote reporting of process loss is designed.
+export interface ProcessGoneRecord {
+  kind: "processGone";
+  schemaVersion: 1;
+  timestamp: string;
+  processRole: ProcessRole;
+  // Renderers only.
+  windowKind?: WindowKind;
+  reason: Electron.RenderProcessGoneDetails["reason"];
+  exitCode: number;
+  clean: boolean;
+  // The manager had asked a worker of this role to exit.
+  expectedExit: boolean;
+}
 
 export interface WatchedCommandDetails {
   lockHolderCandidates: LockHolderCandidate[];
@@ -395,7 +413,8 @@ export type ObservabilityRecord =
   | MainStallRecord
   | WindowUnresponsiveRecord
   | StuckCommandRecord
-  | UnfinishedCommandRecord;
+  | UnfinishedCommandRecord
+  | ProcessGoneRecord;
 
 export interface JournalSink {
   append(entry: object): void;

@@ -23,11 +23,12 @@ const KNOWN_KINDS: Record<string, true> = Object.assign(Object.create(null), {
   windowUnresponsive: true,
   stuckCommand: true,
   unfinishedCommand: true,
+  processGone: true,
 });
 
 // Never sent, whatever the provider or consent: the first two carry process
-// IDs, and freeze and stuck-command records stay local until their remote
-// reporting is designed.
+// IDs, and freeze, stuck-command and process-gone records stay local until
+// their remote reporting is designed.
 const LOCAL_ONLY_KINDS: Record<string, true> = Object.assign(
   Object.create(null),
   {
@@ -37,6 +38,7 @@ const LOCAL_ONLY_KINDS: Record<string, true> = Object.assign(
     windowUnresponsive: true,
     stuckCommand: true,
     unfinishedCommand: true,
+    processGone: true,
   }
 );
 

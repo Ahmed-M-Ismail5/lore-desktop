@@ -18,7 +18,12 @@ for (const role of LORE_WORKER_ROLES) WORKER_ROLES[role] = role;
 
 // Electron reports a utility process's fork serviceName as `name`; Chromium's
 // own services carry a mojo interface as `serviceName`.
-function utilityRole(metric: Electron.ProcessMetric): ProcessRole {
+type ProcessIdentity = Pick<
+  Electron.ProcessMetric,
+  "type" | "name" | "serviceName"
+>;
+
+function utilityRole(metric: ProcessIdentity): ProcessRole {
   for (const label of [metric.name, metric.serviceName]) {
     if (label !== undefined && label in WORKER_ROLES)
       return WORKER_ROLES[label];
@@ -32,7 +37,7 @@ function utilityRole(metric: Electron.ProcessMetric): ProcessRole {
   return "utility";
 }
 
-function roleOf(metric: Electron.ProcessMetric): ProcessRole {
+export function processRoleOf(metric: ProcessIdentity): ProcessRole {
   switch (metric.type) {
     case "Browser":
       return "main";
@@ -50,7 +55,7 @@ function roleOf(metric: Electron.ProcessMetric): ProcessRole {
 function entryOf(metric: Electron.ProcessMetric): ProcessSampleEntry {
   const { memory } = metric;
   return {
-    role: roleOf(metric),
+    role: processRoleOf(metric),
     pid: metric.pid,
     cpuPercent: metric.cpu.percentCPUUsage,
     workingSetKB: memory.workingSetSize,

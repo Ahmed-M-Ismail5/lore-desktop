@@ -319,6 +319,18 @@ describe("local-only kinds", () => {
     highestLevel: 1,
   };
 
+  const processGone: ObservabilityRecord = {
+    kind: "processGone",
+    schemaVersion: 1,
+    timestamp: new Date(0).toISOString(),
+    processRole: "renderer",
+    windowKind: "main",
+    reason: "crashed",
+    exitCode: 1,
+    clean: false,
+    expectedExit: false,
+  };
+
   it.each([
     ["dod2: worker lifecycle", lifecycle],
     ["dod3: process sample", sample],
@@ -327,6 +339,7 @@ describe("local-only kinds", () => {
     ["dod2: window responsive", responsive],
     ["stuck: stuck command", stuckCommand],
     ["stuck: unfinished command", unfinishedCommand],
+    ["gone: process gone", processGone],
   ])(
     "%s records reach the journal but never the provider, even with consent and a remote provider",
     (_name, r) => {

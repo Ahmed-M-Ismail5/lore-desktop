@@ -463,6 +463,73 @@ describe("watchRepo folder and first events", () => {
     handle.close();
   });
 
+  it("reports a folder moved out and back with its old birthtime as added", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue(dirStat(OLD));
+    emit("Moved");
+    await flushOnce();
+
+    lstat.mockRejectedValue(
+      Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+    );
+    emitRename("Moved");
+    await flushOnce();
+    lstat.mockResolvedValue(dirStat(OLD));
+    emitRename("Moved");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [], modified: [], deleted: [join("Moved")] },
+      { added: [join("Moved")], modified: [], deleted: [] },
+    ]);
+    handle.close();
+  });
+
+  it("reports a folder returned by a change event once, not again on a later rename", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockResolvedValue(dirStat(OLD));
+    emit("Moved");
+    await flushOnce();
+
+    lstat.mockRejectedValue(
+      Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+    );
+    emitRename("Moved");
+    await flushOnce();
+    lstat.mockResolvedValue(dirStat(OLD));
+    emit("Moved");
+    await flushOnce();
+    emitRename("Moved");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [], modified: [], deleted: [join("Moved")] },
+      { added: [join("Moved")], modified: [], deleted: [] },
+    ]);
+    handle.close();
+  });
+
+  it("reports a folder moved out before it was indexed and back as added", async () => {
+    const onChanges = vi.fn();
+    const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());
+    lstat.mockRejectedValue(
+      Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+    );
+    emitRename("Moved");
+    await flushOnce();
+    lstat.mockResolvedValue(dirStat(OLD));
+    emitRename("Moved");
+    await flushOnce();
+
+    expect(reportedChanges(onChanges)).toEqual([
+      { added: [], modified: [], deleted: [join("Moved")] },
+      { added: [join("Moved")], modified: [], deleted: [] },
+    ]);
+    handle.close();
+  });
+
   it("reports a symlinked folder that appears and is retargeted", async () => {
     const onChanges = vi.fn();
     const handle = watchRepo(REPO, [], onChanges, undefined, vi.fn());

@@ -67,49 +67,59 @@ afterAll(() => {
 const call = (...args: unknown[]) =>
   handlers[ipcEvent.LOAD_REPOSITORY_FILE]({}, ...args);
 
-describe("LOAD_REPOSITORY_FILE force option", () => {
-  it("gates a file over the preview limit by default", async () => {
-    const result = (await call(overLimitPath)) as {
-      isTooLargeToPreview?: boolean;
-      byteLength: number;
-    };
-    expect(result.isTooLargeToPreview).toBe(true);
-    expect(result.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
-  });
+// Each case scans and reads a file past the 32 MiB preview limit, which exceeds
+// the default 5s timeout on a loaded CI runner.
+const LARGE_FILE_TEST_TIMEOUT_MS = 30_000;
 
-  it("{ force: true } bypasses the limit and returns full content", async () => {
-    const result = (await call(overLimitPath, { force: true })) as {
-      isTooLargeToPreview?: boolean;
-      content: ArrayBuffer;
-      byteLength: number;
-    };
-    expect(result.isTooLargeToPreview).toBeUndefined();
-    expect(result.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
-    expect(result.content.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
-  });
-
-  it("{ force: true } refuses a file over the force-load cap with a structured reason", async () => {
-    const result = (await call(overCapPath, { force: true })) as {
-      isTooLargeToPreview?: boolean;
-      exceedsForceLoadLimit?: boolean;
-      content: ArrayBuffer;
-      byteLength: number;
-    };
-    expect(result.exceedsForceLoadLimit).toBe(true);
-    expect(result.isTooLargeToPreview).toBe(true);
-    expect(result.byteLength).toBe(MAX_FORCE_LOAD_BYTES + 1);
-    expect(result.content.byteLength).toBe(0);
-  });
-
-  it("propagates a read error for a forced load instead of degrading to empty content", async () => {
-    await expect(call("does-not-exist.txt", { force: true })).rejects.toThrow();
-  });
-
-  it("degrades a non-forced read of a missing file to empty content", async () => {
-    expect(await call("does-not-exist.txt")).toEqual({
-      content: "",
-      byteLength: 0,
-      isBinary: false,
+describe(
+  "LOAD_REPOSITORY_FILE force option",
+  { timeout: LARGE_FILE_TEST_TIMEOUT_MS },
+  () => {
+    it("gates a file over the preview limit by default", async () => {
+      const result = (await call(overLimitPath)) as {
+        isTooLargeToPreview?: boolean;
+        byteLength: number;
+      };
+      expect(result.isTooLargeToPreview).toBe(true);
+      expect(result.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
     });
-  });
-});
+
+    it("{ force: true } bypasses the limit and returns full content", async () => {
+      const result = (await call(overLimitPath, { force: true })) as {
+        isTooLargeToPreview?: boolean;
+        content: ArrayBuffer;
+        byteLength: number;
+      };
+      expect(result.isTooLargeToPreview).toBeUndefined();
+      expect(result.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
+      expect(result.content.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES + 1);
+    });
+
+    it("{ force: true } refuses a file over the force-load cap with a structured reason", async () => {
+      const result = (await call(overCapPath, { force: true })) as {
+        isTooLargeToPreview?: boolean;
+        exceedsForceLoadLimit?: boolean;
+        content: ArrayBuffer;
+        byteLength: number;
+      };
+      expect(result.exceedsForceLoadLimit).toBe(true);
+      expect(result.isTooLargeToPreview).toBe(true);
+      expect(result.byteLength).toBe(MAX_FORCE_LOAD_BYTES + 1);
+      expect(result.content.byteLength).toBe(0);
+    });
+
+    it("propagates a read error for a forced load instead of degrading to empty content", async () => {
+      await expect(
+        call("does-not-exist.txt", { force: true })
+      ).rejects.toThrow();
+    });
+
+    it("degrades a non-forced read of a missing file to empty content", async () => {
+      expect(await call("does-not-exist.txt")).toEqual({
+        content: "",
+        byteLength: 0,
+        isBinary: false,
+      });
+    });
+  }
+);

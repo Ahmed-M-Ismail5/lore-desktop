@@ -160,6 +160,9 @@ export function watchRepo(
 
   const index = new Map<string, EntryInfo>();
   const pending = new Map<string, boolean>();
+  // Paths seen vanishing. A folder moved back keeps its old birthtime and
+  // looks pre-existing, so this is what tells it from one that never left.
+  const vanished = new Set<string>();
   // Set once a burst passes MAX_PENDING_PATHS; pending stays empty until flush.
   let overflowFolder: string | null = null;
   // Every cause of the pending overflow was a nameless (dropped-events) one.
@@ -227,6 +230,7 @@ export function watchRepo(
     // Everything under the folder is unknown now; the rescan re-establishes it.
     index.delete(folder);
     pruneIndexUnder([folder]);
+    vanished.delete(folder);
     log.debug(`Watcher burst overflowed; rescan requested for ${folder}`);
     onOverflow(folder, unknownContents);
   };
@@ -277,17 +281,19 @@ export function watchRepo(
               st.mtimeMs < startTime - EXTRA_CREATED_TIME_WINDOW;
 
           index.set(p, info);
+          const returned = vanished.delete(p);
           if (isDir) {
             if (
-              renamed &&
-              !existedBefore &&
-              (!isBirthtimeReliable ||
-                !bornBeforeStart(st) ||
-                (await parentListingChangedSinceStart(p)))
+              returned ||
+              (renamed &&
+                !existedBefore &&
+                (!isBirthtimeReliable ||
+                  !bornBeforeStart(st) ||
+                  (await parentListingChangedSinceStart(p))))
             ) {
               added.push(p);
             }
-          } else if (!existedBefore) {
+          } else if (returned || !existedBefore) {
             added.push(p);
           } else if (changedSinceStart(st)) {
             modified.push(p);
@@ -305,6 +311,7 @@ export function watchRepo(
         }
       } catch {
         // stat failed: path vanished
+        vanished.add(p);
         if (prev) {
           index.delete(p);
           deleted.push(p);
@@ -320,6 +327,7 @@ export function watchRepo(
 
     pruneIndexUnder(deletedDirs);
     if (index.size > MAX_INDEX_ENTRIES) index.clear();
+    if (vanished.size > MAX_INDEX_ENTRIES) vanished.clear();
 
     // If a parent folder is reported, its children are removed from the same batch results
     const addedSquashed = squashByAncestry(added);

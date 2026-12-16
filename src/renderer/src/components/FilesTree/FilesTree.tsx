@@ -29,11 +29,30 @@ import { spacing } from "@renderer/theme/spacing";
 import { ellipsisStyle } from "@renderer/theme/styles";
 import { splitOutOfViewNodes } from "@renderer/utils/splitOutOfViewNodes";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
 
 import { flattenFilesTree, folderOpenStateKey } from "./flattenFilesTree";
+import {
+  closestNavigableIndex,
+  firstChildRowIndex,
+  firstNavigableIndex,
+  firstNewChildIndex,
+  isNavigableRow,
+  lastNavigableIndex,
+  nextNavigableIndex,
+  parentRowIndex,
+  previousNavigableIndex,
+} from "./treeNavigation";
 import { useOffsetInScrollElement } from "./useOffsetInScrollElement";
 import {
   contextMenuAttributeName,
@@ -45,7 +64,8 @@ import { OverridableSlot } from "../plugins/OverridableSlot";
 import type { FilesTreePagination, FilesTreeRow } from "./flattenFilesTree";
 import type { CssProps } from "@renderer/theme/styles";
 import type { FsNode, FsNodeType } from "@shared/fs";
-import type { CSSProperties } from "react";
+import type { CSSProperties, FocusEvent, KeyboardEvent } from "react";
+import type { VirtualizerHandle } from "virtua";
 
 const fileTreeWrapperStyle: CssProps = {
   display: "flex",
@@ -281,8 +301,33 @@ const placeholderIndentStyle = (level: number): CSSProperties => ({
 const isSymlinkToDirectory = (node: FsNode) =>
   node.type === "symlink" && node.symlinkTargetType === "directory";
 
+const rowKeyAttribute = "data-tree-row-key";
+
+// Plugin row actions may hold controls that use arrow keys themselves.
+const isEditableElement = (element: HTMLElement) =>
+  element.isContentEditable ||
+  element.matches(
+    'textarea, select, input:not([type="checkbox"]), [role="slider"], [role="textbox"]'
+  );
+
+const findRowElement = (root: HTMLElement | null, key: string) => {
+  if (!root) return undefined;
+  for (const element of root.querySelectorAll<HTMLElement>(
+    `[${rowKeyAttribute}]`
+  )) {
+    if (element.getAttribute(rowKeyAttribute) === key) return element;
+  }
+  return undefined;
+};
+
+// A virtualised row may not be mounted until the scroll it triggers renders.
+const maxFocusRetryFrames = 5;
+
 type FilesTreeNodeProps = {
   node: FsNode;
+  rowKey: string;
+  // The tree's single Tab stop (roving tabindex).
+  isFocusable: boolean;
   level: number;
   isExpandable: boolean;
   isOpen: boolean;
@@ -308,6 +353,8 @@ type FilesTreeNodeProps = {
 const FilesTreeNode = memo(
   ({
     node,
+    rowKey,
+    isFocusable,
     level,
     isExpandable,
     isOpen,
@@ -325,6 +372,7 @@ const FilesTreeNode = memo(
     isVirtualizedRepository = false,
   }: FilesTreeNodeProps) => {
     const { t } = useTranslation();
+    const nameId = useId();
     const isFetched = node.isFetched;
 
     const isSelected = selectedFilePath === `/${node.relativePath}`;
@@ -435,6 +483,13 @@ const FilesTreeNode = memo(
               !isMultiSelected &&
               fileTreeItemIgnoredStyle,
           ]}
+          role="treeitem"
+          aria-labelledby={nameId}
+          aria-level={level + 1}
+          aria-expanded={isExpandable ? isOpen : undefined}
+          aria-selected={isSelected || isMultiSelected}
+          tabIndex={isFocusable ? 0 : -1}
+          {...{ [rowKeyAttribute]: rowKey }}
           onClick={handleClick}
           onDoubleClick={handleDoubleClick}
         >
@@ -457,6 +512,7 @@ const FilesTreeNode = memo(
             {icon}
           </span>
           <Text
+            id={nameId}
             css={[
               fileTreeItemTextStyle,
               (isSelected || isMultiSelected) && fileTreeItemTextSelectedStyle,
@@ -595,6 +651,8 @@ const FilesTreeNode = memo(
     if (prev.onFileMultiSelect !== next.onFileMultiSelect) return false;
     if (prev.onFileDoubleClick !== next.onFileDoubleClick) return false;
     if (prev.onAddToView !== next.onAddToView) return false;
+    if (prev.rowKey !== next.rowKey) return false;
+    if (prev.isFocusable !== next.isFocusable) return false;
     if (prev.selectionDisabled !== next.selectionDisabled) return false;
     if (prev.selectable !== next.selectable) return false;
     if (prev.level !== next.level) return false;
@@ -674,12 +732,16 @@ const FilesTreePlaceholderRow = memo(
 
 const FilesTreeShowMoreRow = memo(
   ({
+    rowKey,
+    isFocusable,
     level,
     relativePath,
     remaining,
     isLoading,
     onShowMore,
   }: {
+    rowKey: string;
+    isFocusable: boolean;
     level: number;
     relativePath: string;
     remaining: number;
@@ -693,11 +755,20 @@ const FilesTreeShowMoreRow = memo(
     );
     return (
       <div css={fileTreeEmptyItemWrapperStyle} style={indentStyle(level)}>
-        <div css={fileTreeEmptyItemStyle}>
+        <div
+          css={fileTreeEmptyItemStyle}
+          role="treeitem"
+          aria-level={level + 1}
+          aria-disabled={isLoading || !onShowMore}
+          tabIndex={isFocusable ? 0 : -1}
+          {...{ [rowKeyAttribute]: rowKey }}
+        >
           <span css={fileTreeIconWrapperStyle} />
+          {/* Out of the Tab order: the row is the tree's keyboard target. */}
           <Button
             size="sm"
             variant="ghost"
+            tabIndex={-1}
             disabled={isLoading || !onShowMore}
             onClick={handleClick}
           >
@@ -818,6 +889,219 @@ export const FilesTree = ({
     [tree, showOutOfView, isOpen, pagination]
   );
 
+  const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
+  const virtualizerRef = useRef<VirtualizerHandle>(null);
+  // A "Show more" row activated from the keyboard; once the page loads, focus
+  // moves to the first row the page added.
+  const pendingShowMoreRef = useRef<{
+    key: string;
+    directory: string;
+    previousKeys: Record<string, true>;
+    index: number;
+    remaining: number;
+    sawLoading: boolean;
+  } | null>(null);
+  const treeHasFocusRef = useRef(false);
+  const lastFocusedIndexRef = useRef(0);
+
+  const tabStopIndex = useMemo(() => {
+    if (isLoading) return -1;
+    const focused =
+      focusedRowKey === null
+        ? -1
+        : rows.findIndex((row) => row.key === focusedRowKey);
+    if (focused >= 0) return focused;
+    const selected = rows.findIndex(
+      (row) =>
+        row.kind === "node" && `/${row.node.relativePath}` === selectedFilePath
+    );
+    return selected >= 0 ? selected : firstNavigableIndex(rows);
+  }, [isLoading, rows, focusedRowKey, selectedFilePath]);
+
+  // Bumped per request so a pending retry chain for an older target, or for an
+  // unmounted tree, gives up.
+  const focusRequestRef = useRef(0);
+  useEffect(
+    () => () => {
+      focusRequestRef.current += 1;
+    },
+    []
+  );
+
+  const focusRow = useCallback(
+    (index: number) => {
+      const row = rows[index];
+      if (!row) return;
+      const request = ++focusRequestRef.current;
+      const tryFocus = (framesLeft: number) => {
+        if (focusRequestRef.current !== request) return;
+        const element = findRowElement(rootRef.current, row.key);
+        if (element) {
+          element.focus();
+        } else if (framesLeft > 0) {
+          requestAnimationFrame(() => tryFocus(framesLeft - 1));
+        }
+      };
+      if (!findRowElement(rootRef.current, row.key)) {
+        virtualizerRef.current?.scrollToIndex(index, { align: "nearest" });
+      }
+      tryFocus(maxFocusRetryFrames);
+    },
+    [rows]
+  );
+
+  const keepMounted = useMemo(
+    () => (tabStopIndex >= 0 ? [tabStopIndex] : undefined),
+    [tabStopIndex]
+  );
+
+  // Cleared before every recovery; a row that takes focus sets it again, so a
+  // recovery that can't land never pulls focus back in later.
+  const recoverFocus = useCallback(
+    (index: number) => {
+      treeHasFocusRef.current = false;
+      focusRow(index);
+    },
+    [focusRow]
+  );
+
+  useEffect(() => {
+    const focused =
+      focusedRowKey === null
+        ? -1
+        : rows.findIndex((row) => row.key === focusedRowKey);
+    if (focused >= 0) lastFocusedIndexRef.current = focused;
+
+    const pending = pendingShowMoreRef.current;
+    if (pending) {
+      const more = rows.find((row) => row.key === pending.key);
+      if (more?.kind === "more") {
+        if (more.isLoading) pending.sawLoading = true;
+        const settled =
+          more.remaining !== pending.remaining ||
+          (pending.sawLoading && !more.isLoading);
+        if (!settled) return;
+      }
+      pendingShowMoreRef.current = null;
+      const firstNew = firstNewChildIndex(
+        rows,
+        pending.directory,
+        pending.previousKeys
+      );
+      const moreIndex = more ? rows.indexOf(more) : -1;
+      recoverFocus(
+        firstNew >= 0
+          ? firstNew
+          : moreIndex >= 0
+            ? moreIndex
+            : closestNavigableIndex(rows, pending.index)
+      );
+      return;
+    }
+
+    if (focusedRowKey === null || focused >= 0) return;
+    // The focused row left the list (collapsed from outside, deleted, hidden);
+    // keep focus in the tree instead of dropping it to <body>.
+    const active = document.activeElement;
+    if (treeHasFocusRef.current && (!active || active === document.body)) {
+      recoverFocus(closestNavigableIndex(rows, lastFocusedIndexRef.current));
+    }
+  }, [rows, focusedRowKey, recoverFocus]);
+
+  const handleTreeFocus = useCallback((event: FocusEvent<HTMLElement>) => {
+    const key = event.target
+      .closest(`[${rowKeyAttribute}]`)
+      ?.getAttribute(rowKeyAttribute);
+    if (key == null) return;
+    treeHasFocusRef.current = true;
+    if (pendingShowMoreRef.current?.key !== key) {
+      pendingShowMoreRef.current = null;
+    }
+    setFocusedRowKey(key);
+  }, []);
+
+  // A focused row that unmounts also blurs; only a blur from a row that is
+  // still mounted means the user moved focus out of the tree.
+  const handleTreeBlur = useCallback((event: FocusEvent<HTMLElement>) => {
+    const blurred = event.target;
+    queueMicrotask(() => {
+      if (
+        blurred.isConnected &&
+        !rootRef.current?.contains(document.activeElement)
+      ) {
+        treeHasFocusRef.current = false;
+        pendingShowMoreRef.current = null;
+      }
+    });
+  }, []);
+
+  const handleTreeKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (isLoading || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target as HTMLElement;
+    const item = target.closest<HTMLElement>(`[${rowKeyAttribute}]`);
+    if (!item || (target !== item && isEditableElement(target))) return;
+    const index = rows.findIndex(
+      (row) => row.key === item.getAttribute(rowKeyAttribute)
+    );
+    const row = rows[index];
+    if (!row) return;
+
+    let targetIndex = -1;
+    switch (event.key) {
+      case "ArrowDown":
+        targetIndex = nextNavigableIndex(rows, index);
+        break;
+      case "ArrowUp":
+        targetIndex = previousNavigableIndex(rows, index);
+        break;
+      case "Home":
+        targetIndex = firstNavigableIndex(rows);
+        break;
+      case "End":
+        targetIndex = lastNavigableIndex(rows);
+        break;
+      case "ArrowRight":
+        if (row.kind !== "node" || !row.isExpandable) break;
+        if (!row.isOpen) onToggleFolder(row.node, true);
+        else targetIndex = firstChildRowIndex(rows, index);
+        break;
+      case "ArrowLeft":
+        if (row.kind === "node" && row.isExpandable && row.isOpen) {
+          onToggleFolder(row.node, false);
+        } else {
+          targetIndex = parentRowIndex(rows, index);
+        }
+        break;
+      case "Enter":
+      case " ":
+        // A focused checkbox or button inside the row handles its own keys.
+        if (target !== item) return;
+        if (row.kind === "node") {
+          if (row.isExpandable) onToggleFolder(row.node, !row.isOpen);
+          else onFileClick(row.node);
+        } else if (row.kind === "more" && !row.isLoading && onShowMore) {
+          const previousKeys: Record<string, true> = Object.create(null);
+          for (const shown of rows) previousKeys[shown.key] = true;
+          pendingShowMoreRef.current = {
+            key: row.key,
+            directory: row.relativePath,
+            previousKeys,
+            index,
+            remaining: row.remaining,
+            sawLoading: false,
+          };
+          onShowMore(row.relativePath);
+        }
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    if (targetIndex >= 0 && isNavigableRow(rows[targetIndex])) {
+      focusRow(targetIndex);
+    }
+  };
+
   const rootHiddenCount = useMemo(
     () =>
       rows.length === 0 && tree.length > 0
@@ -826,11 +1110,13 @@ export const FilesTree = ({
     [rows.length, tree, showOutOfView]
   );
 
-  const renderRow = (row: FilesTreeRow) => {
+  const renderRow = (row: FilesTreeRow, index: number) => {
     if (row.kind === "node") {
       return (
         <FilesTreeNode
           key={row.key}
+          rowKey={row.key}
+          isFocusable={index === tabStopIndex}
           node={row.node}
           level={row.level}
           isExpandable={row.isExpandable}
@@ -854,6 +1140,8 @@ export const FilesTree = ({
       return (
         <FilesTreeShowMoreRow
           key={row.key}
+          rowKey={row.key}
+          isFocusable={index === tabStopIndex}
           level={row.level}
           relativePath={row.relativePath}
           remaining={row.remaining}
@@ -893,6 +1181,16 @@ export const FilesTree = ({
         ref={rootRef}
         css={fileTreeWrapperStyle}
         style={isLoading ? loadingStyle : noPaddingStyle}
+        role="tree"
+        aria-label={t("filesTree.files")}
+        aria-multiselectable={onFileMultiSelect ? true : undefined}
+        aria-busy={isLoading || undefined}
+        // Rows belong to the last loaded revision; keep keyboard and
+        // checkbox focus out, matching the pointerEvents: none above.
+        inert={isLoading}
+        onFocus={handleTreeFocus}
+        onBlur={handleTreeBlur}
+        onKeyDown={handleTreeKeyDown}
       >
         {rootHiddenCount > 0 ? (
           // Every root-level entry is out of view and the toggle is off — the
@@ -910,7 +1208,9 @@ export const FilesTree = ({
           // Virtualizer reads scrollRef once on mount, so mount it only after the
           // scroll element exists. data + render function builds only rows in view.
           <Virtualizer
+            ref={virtualizerRef}
             data={rows}
+            keepMounted={keepMounted}
             scrollRef={scrollRef}
             startMargin={startMargin}
           >

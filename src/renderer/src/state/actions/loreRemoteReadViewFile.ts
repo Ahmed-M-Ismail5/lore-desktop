@@ -9,7 +9,11 @@
 import { LoreErrorCode, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
-import { splitViewFileContent } from "@shared/viewFileRules";
+import {
+  MAX_VIEW_FILE_BYTES,
+  MAX_VIEW_RULES,
+  splitViewFileContent,
+} from "@shared/viewFileRules";
 import { ulid } from "ulid";
 
 import { withRemoteTreeSession } from "./loreRemoteTreeSession";
@@ -50,6 +54,7 @@ export const loreRemoteReadViewFile = createAsyncThunk<
 >("lore/remoteReadViewFile", async ({ nodeId, ...config }) =>
   withRemoteTreeSession(config, async ({ storeHandleId, treeHandleId }) => {
     let address: LoreRevisionTreeNodeInfoEventData["address"] | undefined;
+    let reportedSize = 0;
     await awaitLoreInvoke<LoreRevisionTreeNodeInfoArgs>({
       resolveOnComplete: true,
       args: {
@@ -60,7 +65,9 @@ export const loreRemoteReadViewFile = createAsyncThunk<
       },
       onEvent: (event) => {
         if (event.tag === LoreEventTag.REVISION_TREE_NODE_INFO) {
-          address = (event.data as LoreRevisionTreeNodeInfoEventData).address;
+          const info = event.data as LoreRevisionTreeNodeInfoEventData;
+          address = info.address;
+          reportedSize = info.size;
         }
       },
       errorFallback: "Failed to read the view file's metadata",
@@ -68,47 +75,76 @@ export const loreRemoteReadViewFile = createAsyncThunk<
     if (!address) {
       throw new Error("revisionTreeNodeInfo did not report a content address");
     }
+    if (reportedSize > MAX_VIEW_FILE_BYTES) {
+      throw new Error(
+        `The view file is over the ${MAX_VIEW_FILE_BYTES}-byte limit`
+      );
+    }
 
-    const parts: Array<{ offset: number; bytes: Uint8Array }> = [];
+    let parts: Array<{ offset: number; bytes: Uint8Array }> = [];
+    let receivedBytes = 0;
+    let isOversized = false;
+    // The reported size is only the store's claim, so the read itself is
+    // bounded (one byte past the cap, enough to detect an oversized file) and
+    // the cap is checked again on what arrives.
+    const abortOversized = new AbortController();
     let itemError: { errorCode: number; message: string } | undefined;
-    await awaitLoreInvoke<LoreStorageGetArgs>({
-      resolveOnComplete: true,
-      args: {
-        commandId: ulid(),
-        loreLibCall: "storageGet",
-        repositoryPath: "",
-        loreLibArgs: {
-          handle: { handleId: storeHandleId },
-          items: [
-            {
-              id: 0,
-              partition: config.repository,
-              address,
-              offset: 0,
-              length: 0,
-              // false: one reassembled GET_DATA rather than per-fragment
-              // streaming. Zero-initialized dataOut selects event-based
-              // GET_DATA delivery instead of a synchronous write-through.
-              streaming: false,
-              localCache: false,
-              dataOut: { ptr: new Uint8Array(0), len: 0 },
-            },
-          ],
+    try {
+      await awaitLoreInvoke<LoreStorageGetArgs>({
+        resolveOnComplete: true,
+        signal: abortOversized.signal,
+        args: {
+          commandId: ulid(),
+          loreLibCall: "storageGet",
+          repositoryPath: "",
+          loreLibArgs: {
+            handle: { handleId: storeHandleId },
+            items: [
+              {
+                id: 0,
+                partition: config.repository,
+                address,
+                offset: 0,
+                length: MAX_VIEW_FILE_BYTES + 1,
+                // false: one reassembled GET_DATA rather than per-fragment
+                // streaming; the bounded length caps that buffer. Zero-initialized dataOut selects event-based
+                // GET_DATA delivery instead of a synchronous write-through.
+                streaming: false,
+                localCache: false,
+                dataOut: { ptr: new Uint8Array(0), len: 0 },
+              },
+            ],
+          },
         },
-      },
-      onEvent: (event) => {
-        if (event.tag === LoreEventTag.STORAGE_GET_DATA) {
-          const data = event.data as LoreStorageGetDataEventData;
-          parts.push({ offset: data.offset, bytes: data.bytes });
-        } else if (event.tag === LoreEventTag.STORAGE_GET_ITEM_COMPLETE) {
-          const data = event.data as LoreStorageGetItemCompleteEventData;
-          if (data.error.errorCode !== LoreErrorCode.NONE) {
-            itemError = data.error;
+        onEvent: (event) => {
+          if (event.tag === LoreEventTag.STORAGE_GET_DATA) {
+            if (isOversized) return;
+            const data = event.data as LoreStorageGetDataEventData;
+            receivedBytes += data.bytes.length;
+            if (receivedBytes > MAX_VIEW_FILE_BYTES) {
+              isOversized = true;
+              parts = [];
+              abortOversized.abort();
+              return;
+            }
+            parts.push({ offset: data.offset, bytes: data.bytes });
+          } else if (event.tag === LoreEventTag.STORAGE_GET_ITEM_COMPLETE) {
+            const data = event.data as LoreStorageGetItemCompleteEventData;
+            if (data.error.errorCode !== LoreErrorCode.NONE) {
+              itemError = data.error;
+            }
           }
-        }
-      },
-      errorFallback: "Failed to read the view file's content",
-    });
+        },
+        errorFallback: "Failed to read the view file's content",
+      });
+    } catch (err) {
+      if (!isOversized) throw err;
+    }
+    if (isOversized) {
+      throw new Error(
+        `The view file is over the ${MAX_VIEW_FILE_BYTES}-byte limit`
+      );
+    }
     if (itemError) {
       throw new Error(
         itemError.message ||
@@ -117,6 +153,12 @@ export const loreRemoteReadViewFile = createAsyncThunk<
     }
 
     const content = new TextDecoder("utf-8").decode(assembleBytes(parts));
-    return splitViewFileContent(content);
+    const rules = splitViewFileContent(content);
+    if (rules.length > MAX_VIEW_RULES) {
+      throw new Error(
+        `The view file has ${rules.length} rules, over the ${MAX_VIEW_RULES} limit`
+      );
+    }
+    return rules;
   })
 );

@@ -63,12 +63,6 @@ const config: KnipConfig = {
     // Referenced only as a string in electron.vite.config.ts's babel plugins
     // list; knip's vite plugin doesn't follow string-named babel plugins.
     "@emotion/babel-plugin",
-    // Imported and applied by @hookform/resolvers/ajv (its ajv resolver does
-    // `import ajvErrors from "ajv-errors"` / `import ajvFormats from "ajv-formats"`).
-    // Not referenced by our source, so knip flags them, but the production build
-    // (rollup) fails without them. They are effectively peer deps of the resolver.
-    "ajv-errors",
-    "ajv-formats",
   ],
 
   // Per-issue-type severity. Unused exports/types/enum are expected noise in

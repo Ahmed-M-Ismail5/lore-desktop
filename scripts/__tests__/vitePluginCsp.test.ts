@@ -36,13 +36,10 @@ const PAGE =
 describe("renderer index.html Content-Security-Policy", () => {
   // Any new script-src source must be justified in the comment above the
   // policy and added here on purpose; 'unsafe-inline' must never return.
-  it("pins script-src to self, ajv's 'unsafe-eval' and urc-plugin:", () => {
+  it("pins script-src to self and urc-plugin:", () => {
     const directives = cspDirectives(readFileSync(RENDERER_HTML, "utf8"));
-    expect(directives["script-src"]).toEqual([
-      "'self'",
-      "'unsafe-eval'",
-      "urc-plugin:",
-    ]);
+    expect(directives["script-src"]).toEqual(["'self'", "urc-plugin:"]);
+    expect(directives["script-src"]).not.toContain("'unsafe-eval'");
   });
 
   // The Branch Explorer layout worker starts from a blob: URL, since its

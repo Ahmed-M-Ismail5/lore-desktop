@@ -18,7 +18,6 @@ import {
   themeVars,
   Toggle,
 } from "@epicgames/eds-react";
-import { ajvResolver } from "@hookform/resolvers/ajv";
 import { loreBranchCreate } from "@renderer/state/actions/loreBranchCreate";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { branchFilterSelector } from "@renderer/state/selectors/branchFilterSelector";
@@ -36,6 +35,10 @@ import { spacing } from "@renderer/theme/spacing";
 import { branchCreateErrorMessage } from "@renderer/utils/branchCreateErrorMessage";
 import { validateBranchName } from "@renderer/utils/branchNameValidation";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
+import {
+  newBranchResolver,
+  type NewBranchFormSchema,
+} from "@renderer/utils/formResolvers";
 import { buildBranchesUrl, safeDecode } from "@renderer/utils/urlHelpers";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Control, Controller, useForm, useWatch } from "react-hook-form";
@@ -44,7 +47,6 @@ import { useParams } from "react-router-dom";
 import { push } from "redux-first-history";
 
 import type { CssProps } from "@renderer/theme/styles";
-import type { JSONSchemaType } from "ajv";
 import type { CSSProperties, KeyboardEvent } from "react";
 
 const contentContainerStyle: CssProps = {
@@ -98,32 +100,6 @@ const renderBranchName = ({ label }: { label: string }) => (
 const branchIcon = <BranchIcon />;
 
 const branchNameInputProps = { maxLength: FIELD_LIMITS.BRANCH_NAME };
-
-type NewBranchFormSchema = {
-  branchBaseValue: Option<string>;
-  branchNewValue: string;
-};
-
-const schema: JSONSchemaType<NewBranchFormSchema> = {
-  type: "object",
-  properties: {
-    branchBaseValue: {
-      type: "object",
-      properties: {
-        value: { type: "string" },
-        label: { type: "string" },
-        disabled: { type: "boolean", nullable: true },
-      },
-      required: ["label", "value"],
-    },
-    branchNewValue: {
-      type: "string",
-      maxLength: FIELD_LIMITS.BRANCH_NAME,
-    },
-  },
-  required: ["branchNewValue"],
-  additionalProperties: false,
-};
 
 type NewBranchSubmitButtonProps = {
   control: Control<NewBranchFormSchema>;
@@ -201,7 +177,7 @@ export const NewBranchFormConnected = () => {
         label: branchBaseNameFromURL || currentBranchName || "",
       },
     },
-    resolver: ajvResolver(schema),
+    resolver: newBranchResolver,
   });
 
   const branchNames = useAppSelector(lastLoadedRepositoryBranchNamesSelector);

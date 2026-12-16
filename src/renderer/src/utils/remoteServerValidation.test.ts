@@ -67,7 +67,7 @@ describe("validateServerUrl", () => {
 
 describe("serverFormResolver", () => {
   const resolve = (name: string, url: string) =>
-    // context/options are unused by the ajv + custom checks.
+    // context/options are unused by the field + custom checks.
     serverFormResolver({ name, url }, {}, {
       shouldUseNativeValidation: false,
       fields: {},

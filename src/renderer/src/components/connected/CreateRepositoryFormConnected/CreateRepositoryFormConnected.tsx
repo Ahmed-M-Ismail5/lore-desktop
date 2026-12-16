@@ -13,7 +13,6 @@ import {
   ModalHeader,
   TextField,
 } from "@epicgames/eds-react";
-import { ajvResolver } from "@hookform/resolvers/ajv";
 import { loreRepositoryCreateAndLoad } from "@renderer/state/actions/loreRepositoryCreateAndLoad";
 import { loreRepositoryList } from "@renderer/state/actions/loreRepositoryList";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
@@ -23,6 +22,10 @@ import { setLastUsedRepositoryLocation } from "@renderer/state/slices/globalSlic
 import { cacheRepositories } from "@renderer/state/slices/serversSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
+import {
+  createRepositoryResolver,
+  type CreateRepositoryFormSchema,
+} from "@renderer/utils/formResolvers";
 import { runtimeSettings } from "@renderer/utils/runtimeSettings";
 import config from "@shared/config";
 import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -31,7 +34,6 @@ import { useTranslation } from "react-i18next";
 import { push } from "redux-first-history";
 
 import type { CssProps } from "@renderer/theme/styles";
-import type { JSONSchemaType } from "ajv";
 
 const contentStyle: CssProps = {
   display: "flex",
@@ -52,27 +54,6 @@ const locationInputStyle: CssProps = {
 // Repo name is a single segment: letters, digits, dot, dash, underscore. The org
 // comes from the dropdown, not the name, so slashes are not allowed here.
 const VALID_REPO_NAME_REGEX = /^[A-Za-z0-9._-]+$/;
-
-type CreateRepositoryFormSchema = {
-  repoName: string;
-  locationOnDisk: string;
-};
-
-const schema: JSONSchemaType<CreateRepositoryFormSchema> = {
-  type: "object",
-  properties: {
-    repoName: {
-      type: "string",
-      minLength: 1,
-      maxLength: FIELD_LIMITS.REPOSITORY_NAME,
-    },
-    locationOnDisk: {
-      type: "string",
-    },
-  },
-  required: ["repoName", "locationOnDisk"],
-  additionalProperties: false,
-};
 
 interface Props {
   onClose: () => void;
@@ -203,7 +184,7 @@ export const CreateRepositoryFormConnected = ({
   const { control, handleSubmit, reset, watch, setValue, getValues } =
     useForm<CreateRepositoryFormSchema>({
       defaultValues: { repoName: "", locationOnDisk: "" },
-      resolver: ajvResolver(schema),
+      resolver: createRepositoryResolver,
     });
 
   const watchRepoName = watch("repoName");

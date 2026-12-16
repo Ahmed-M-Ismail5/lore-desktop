@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { ajvResolver } from "@hookform/resolvers/ajv";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
+import {
+  addError,
+  checkString,
+  createResolver,
+  requiredError,
+  type FlatErrors,
+} from "@renderer/utils/fieldValidation";
 
-import type { JSONSchemaType } from "ajv";
 import type { Resolver } from "react-hook-form";
 
 // Shared by the Add/Modify forms so they can't drift.
@@ -19,22 +24,28 @@ const URL_SCHEME_PATTERN = "^[A-Za-z][A-Za-z0-9+.-]*://";
 // UDP-blocking firewalls. Legacy urc(s) is dropped. new URL() yields "lores:".
 const ALLOWED_URL_SCHEMES = ["lore:", "lores:", "grpc:", "grpcs:"];
 
-const schema: JSONSchemaType<RemoteServerFormSchema> = {
-  type: "object",
-  properties: {
-    name: {
-      type: "string",
+const URL_SCHEME_REGEX = new RegExp(URL_SCHEME_PATTERN);
+
+function validateServerFields(values: Record<string, unknown>): FlatErrors {
+  const errors: FlatErrors = Object.create(null);
+  if (values.name === undefined) {
+    requiredError(errors, "name");
+  } else if (
+    checkString(errors, "name", values.name, {
       minLength: 1,
       maxLength: FIELD_LIMITS.REMOTE_NAME,
-      not: { pattern: URL_SCHEME_PATTERN },
-      errorMessage: { not: "addRemoteServer.error.nameIsUrl" },
-    },
-    // Deep URL checks live in serverFormResolver; JSON Schema can't express them.
-    url: { type: "string", minLength: 1 },
-  },
-  required: ["name", "url"],
-  additionalProperties: false,
-};
+    }) &&
+    URL_SCHEME_REGEX.test(values.name)
+  ) {
+    addError(errors, "name", "not", "addRemoteServer.error.nameIsUrl");
+  }
+  if (values.url === undefined) {
+    requiredError(errors, "url");
+  } else {
+    checkString(errors, "url", values.url, { minLength: 1 });
+  }
+  return errors;
+}
 
 // No path/query/fragment: the repository is picked later. Returns an i18n key.
 export function validateServerUrl(value: string): string | null {
@@ -60,10 +71,11 @@ export function validateServerUrl(value: string): string | null {
   return null;
 }
 
-const baseResolver = ajvResolver(schema);
+const baseResolver =
+  createResolver<RemoteServerFormSchema>(validateServerFields);
 
 // Adds the URL parse and a blank-name guard (minLength passes "   ") on top of
-// ajv. Messages are i18n keys.
+// the field checks. Messages are i18n keys.
 export const serverFormResolver: Resolver<RemoteServerFormSchema> = async (
   values,
   context,
@@ -86,7 +98,7 @@ export const serverFormResolver: Resolver<RemoteServerFormSchema> = async (
     }
   }
 
-  // ajvResolver clears `values` on failure; mirror that for our added errors.
+  // Failed validation returns empty `values`, matching the base resolver.
   if (Object.keys(errors).length > 0) {
     return { values: {}, errors };
   }

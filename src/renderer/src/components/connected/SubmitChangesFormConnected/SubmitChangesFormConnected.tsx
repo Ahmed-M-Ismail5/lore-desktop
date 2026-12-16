@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { Button, Text, TextField, themeVars } from "@epicgames/eds-react";
-import { ajvResolver } from "@hookform/resolvers/ajv";
 import { openOperation } from "@renderer/observability/operation";
 import { toOperationRef } from "@renderer/observability/operationRefs";
 import {
@@ -34,6 +33,10 @@ import { spacing } from "@renderer/theme/spacing";
 import { criticalDialogTextStyle } from "@renderer/theme/styles";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
+import {
+  submitChangesResolver,
+  type SubmitChangesFormSchema,
+} from "@renderer/utils/formResolvers";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
 import {
   buildRevisionsUrl,
@@ -49,7 +52,6 @@ import { CancelFlowButtonConnected } from "../CancelFlowButtonConnected";
 import { SubmitFlowStatusConnected } from "../SubmitFlowStatusConnected";
 
 import type { CssProps } from "@renderer/theme/styles";
-import type { JSONSchemaType } from "ajv";
 import type { FieldValues } from "react-hook-form";
 
 const submitChangesFormStyle: CssProps = {
@@ -81,29 +83,6 @@ const buttonsColumnStyle: CssProps = {
 
 const scanHintStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
-};
-
-type SubmitChangesFormSchema = {
-  summary: string;
-  description: string;
-};
-
-const schema: JSONSchemaType<SubmitChangesFormSchema> = {
-  type: "object",
-  properties: {
-    summary: {
-      type: "string",
-      minLength: 1,
-      maxLength: FIELD_LIMITS.COMMIT_SUMMARY,
-      errorMessage: { minLength: "submit.errors.summary.required" },
-    },
-    description: {
-      type: "string",
-      maxLength: FIELD_LIMITS.COMMIT_DESCRIPTION,
-    },
-  },
-  required: ["summary", "description"],
-  additionalProperties: false,
 };
 
 export const SubmitChangesFormConnected = () => {
@@ -171,7 +150,7 @@ export const SubmitChangesFormConnected = () => {
       summary: initialDraft?.summary ?? "",
       description: initialDraft?.description ?? "",
     },
-    resolver: ajvResolver(schema),
+    resolver: submitChangesResolver,
   });
 
   // Clears the debounce timer and pending ref without dispatching, so the

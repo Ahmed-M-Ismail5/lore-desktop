@@ -18,10 +18,6 @@
       `frame-src 'none'`: nothing frames content, and the packaged page is a
       file:// URL, where 'self' would match every file on the computer.
 
-      `script-src 'unsafe-eval'` is required by ajv: @hookform/resolvers/ajv
-      compiles the form validation schemas with `new Function` on every
-      validation.
-
       `style-src 'unsafe-inline'` is required by runtime style objects
       (Emotion css-in-js) and Monaco editor inline styles.
 
@@ -37,14 +33,13 @@
       next to the page. blob: is for the Branch Explorer layout worker: a
       plugin page is loaded from urc-plugin:, and a worker script must be
       same-origin with the document, so the plugin fetches its worker bundle
-      and starts it from a blob: URL. It adds no capability that
-      'unsafe-eval' does not already grant, and workers get no preload or
+      and starts it from a blob: URL. Workers get no preload or
       Node access.
     -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self';
-      script-src 'self' 'unsafe-eval' urc-plugin:;
+      script-src 'self' urc-plugin:;
       style-src 'self' 'unsafe-inline' urc-plugin:;
       img-src 'self' lore-file: urc-plugin: data: blob:;
       font-src 'self' urc-plugin: data:;

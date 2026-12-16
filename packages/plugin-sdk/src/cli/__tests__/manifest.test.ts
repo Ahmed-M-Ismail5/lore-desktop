@@ -36,7 +36,7 @@ interface GeneratedManifest {
   name: string;
   version: string;
   engines: Record<string, unknown>;
-  dependencies: Record<string, string>;
+  dependencies?: Record<string, string>;
   scripts?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -169,9 +169,25 @@ describe("generatePackageJson", () => {
   it.each(["workspace:^", PUBLISHED_SDK_RANGE])(
     "passes the %s SDK range through verbatim",
     (sdkDependency) => {
-      expect(parsed(true, sdkDependency).dependencies[SDK_PACKAGE_NAME]).toBe(
-        sdkDependency
-      );
+      expect(
+        parsed(true, sdkDependency).devDependencies?.[SDK_PACKAGE_NAME]
+      ).toBe(sdkDependency);
+    }
+  );
+
+  // The host supplies the SDK at runtime and the zip ships no node_modules, so
+  // a runtime dependency would claim a copy that is never installed.
+  it.each([true, false])(
+    "lists the SDK as a devDependency only, in-workspace %s",
+    (inWorkspace) => {
+      for (const hasSlot of [true, false]) {
+        const manifest = parsed(hasSlot, PUBLISHED_SDK_RANGE, inWorkspace);
+
+        expect(manifest.devDependencies?.[SDK_PACKAGE_NAME]).toBe(
+          PUBLISHED_SDK_RANGE
+        );
+        expect("dependencies" in manifest).toBe(false);
+      }
     }
   );
 
@@ -196,11 +212,11 @@ describe("generatePackageJson", () => {
   // Nothing pins the out-of-tree manifest's bytes the way the in-workspace
   // literals below do, so the key order is asserted instead: scripts belong
   // with the dependency blocks, after what they run against.
-  it("emits scripts after dependencies and before devDependencies", () => {
+  it("emits scripts after engines and before devDependencies", () => {
     const keys = Object.keys(parsed(true, PUBLISHED_SDK_RANGE, false));
 
-    expect(keys.slice(keys.indexOf("dependencies"))).toEqual([
-      "dependencies",
+    expect(keys.slice(keys.indexOf("engines"))).toEqual([
+      "engines",
       "scripts",
       "peerDependencies",
       "devDependencies",
@@ -252,7 +268,7 @@ describe("generatePackageJson devDependencies", () => {
   it.each(SHAPES)("keeps react out of dependencies for %s", (shape) => {
     const { dependencies } = parsed(shape !== "backend only", undefined, false);
 
-    expect("react" in dependencies).toBe(false);
+    expect(dependencies?.react).toBeUndefined();
   });
 
   it.each(SHAPES)("emits the block in sorted key order for %s", (shape) => {
@@ -264,10 +280,12 @@ describe("generatePackageJson devDependencies", () => {
 
   // In-workspace the repo root's toolchain compiles the plugin; a local
   // typescript or react would be a second, drifting copy.
-  it.each(SHAPES)("declares none in-workspace for %s", (shape) => {
+  it.each(SHAPES)("declares only the SDK in-workspace for %s", (shape) => {
     const manifest = parsed(shape !== "backend only", undefined, true);
 
-    expect(manifest.devDependencies).toBeUndefined();
+    expect(manifest.devDependencies).toEqual({
+      [SDK_PACKAGE_NAME]: "workspace:^",
+    });
     expect(manifest.peerDependencies).toBeUndefined();
   });
 });
@@ -379,7 +397,7 @@ const IN_WORKSPACE_PACKAGE_JSON_WITH_SLOT = `{
   "engines": {
     "lore": ">=0.9.0-0 <1.0.0"
   },
-  "dependencies": {
+  "devDependencies": {
     "@lore-vcs/desktop-plugins-sdk": "workspace:^"
   },
   "plugin": {
@@ -398,7 +416,7 @@ const IN_WORKSPACE_PACKAGE_JSON_NO_SLOT = `{
   "engines": {
     "lore": ">=0.9.0-0 <1.0.0"
   },
-  "dependencies": {
+  "devDependencies": {
     "@lore-vcs/desktop-plugins-sdk": "workspace:^"
   },
   "plugin": {

@@ -9,7 +9,8 @@ The manifest is the `plugin` field inside your plugin's `package.json`. There is
   "name": "@acme/my-plugin",
   "version": "0.1.0",
   "engines": { "lore": ">=0.9.0-0 <1.0.0" },
-  "dependencies": {
+  "devDependencies": {
+    // Build-time only: the host supplies the SDK at runtime.
     // Resolved from the workspace while the SDK is not on npm.
     "@lore-vcs/desktop-plugins-sdk": "workspace:^"
   },

@@ -18,7 +18,7 @@ directly.
 
 Inside the repository, build the SDK once with `pnpm build:sdk`. Then `pnpm create:plugin` scaffolds into `packages/plugins/`, and `pnpm build:plugins` builds every in-tree plugin with the same builder as `lore-plugin build`. For a single plugin, run `pnpm exec lore-plugin build` (or `dev`, `pack`) from its folder, or `node packages/plugin-sdk/bin/lore-plugin.mjs <command> <dir>` from the repository root.
 
-Once the package is published to npm, `npx @lore-vcs/desktop-plugins-sdk create` will scaffold a plugin outside the repository. The scaffold then declares the SDK as a dependency and wires `build`, `dev` and `package` scripts (`package` runs `lore-plugin pack`; it is not named `pack`, because `pnpm pack` is pnpm's own command).
+Once the package is published to npm, `npx @lore-vcs/desktop-plugins-sdk create` will scaffold a plugin outside the repository. The scaffold then declares the SDK as a devDependency (see [Runtime Model and Dependencies](#runtime-model-and-dependencies)) and wires `build`, `dev` and `package` scripts (`package` runs `lore-plugin pack`; it is not named `pack`, because `pnpm pack` is pnpm's own command).
 
 ### create
 
@@ -150,6 +150,17 @@ The archive is written next to `package.json` as
 `<scope>-<name>-<version>.zip` and holds exactly `package.json`, `README.md`
 (when present) and `dist/**` minus `*.js.map` source maps. `src/` and
 `node_modules/` are never included. Re-running overwrites it.
+
+## Runtime Model and Dependencies
+
+An installed plugin carries no `node_modules`. Installing a plugin unzips it and runs no package manager, so a plugin's dependencies exist only at build time.
+
+- **Host-provided packages.** The host supplies the SDK, React, `react-dom` and `@epicgames/eds-react` to renderer code at runtime: renderer bundles leave them as bare imports that the host's import map resolves. Main-side code gets only the SDK root and `electron` from the host: the main bundle leaves the SDK root as a `require` that the host redirects to its own copy, and bundles every other import except Node built-ins such as `node:fs`, SDK subpaths included. Plugins must not bundle their own copies of host-provided packages. The SDK is a devDependency: it provides the `lore-plugin` binary and the types.
+- **Everything else is bundled.** `lore-plugin build` bundles every other import into `dist/` with esbuild. Nothing is installed when a user installs the plugin.
+- **Runtime files go in `dist/`.** The zip contains only `package.json`, `README.md` and `dist/`. Any file the plugin needs at runtime (data files, `.wasm`, scripts, binaries) must be inside `dist/`, for example by placing it in `resources/`, whose contents `build` copies flat into `dist/` (`resources/data.bin` becomes `dist/data.bin`), or in `vendor/`, copied to `dist/vendor/`. Main-side code finds it with `path.join(__dirname, …)`, because `__dirname` is `dist/` in the main bundle. esbuild cannot follow files a package reads at runtime or `require()` calls with a computed name, so such a package's files must be shipped the same way. Shipping a package in `dist/vendor/` does not make its bare name resolvable: there is no `node_modules`, so the code must load the shipped file by path.
+- **No native modules.** Native Node modules (`.node`) are not supported.
+- **External programs.** Main-side plugin code has full Node access, so it can spawn external programs. The program must either ship in `dist/` or already be on the user's machine; the host provides no Python or other interpreter. Executables shipped in `dist/` currently lose their executable bit on install.
+- **Compiled code.** Use WebAssembly: it is portable and runs in-process.
 
 ## Plugin Data Directory
 

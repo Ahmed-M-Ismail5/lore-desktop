@@ -120,7 +120,6 @@ function contentsOf(files: readonly PlannedFile[], relPath: string): string {
 }
 
 interface GeneratedManifest {
-  dependencies: Record<string, string>;
   devDependencies?: Record<string, string>;
   plugin: Record<string, unknown>;
 }
@@ -278,11 +277,11 @@ describe("planFiles manifest", () => {
   it.each(CASES)(
     "lands the $sdkDependency range verbatim in the manifest for $shape",
     ({ shape, slotTag, sdkDependency }) => {
-      const { dependencies } = manifestOf(
+      const { devDependencies } = manifestOf(
         planFor(shape, slotTag, { sdkDependency })
       );
 
-      expect(dependencies[SDK_PACKAGE_NAME]).toBe(sdkDependency);
+      expect(devDependencies?.[SDK_PACKAGE_NAME]).toBe(sdkDependency);
     }
   );
 
@@ -314,7 +313,7 @@ describe("planFiles manifest", () => {
     );
 
     expect(outOfTree.devDependencies?.typescript).toBe("^5.8.3");
-    expect(inWorkspace.devDependencies).toBeUndefined();
+    expect(inWorkspace.devDependencies?.typescript).toBeUndefined();
   });
 });
 

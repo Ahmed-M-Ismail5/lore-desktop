@@ -91,7 +91,7 @@ export function nextSteps(
     return lines;
   }
 
-  // The scaffold's scripts wrap the bin the SDK dependency installs — no
+  // The scaffold's scripts wrap the bin the SDK devDependency installs — no
   // global install, and the same SDK version the plugin builds against.
   lines.push(
     "  3. pnpm install",

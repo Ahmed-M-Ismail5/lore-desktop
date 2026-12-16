@@ -94,6 +94,17 @@ A CommonJS dependency that you bundle into a renderer tier and that calls `requi
 
 **EDS icons** are not a separate entry. The builder rewrites `@epicgames/eds-react/icons/<Name>` to a named import off the externalized `@epicgames/eds-react` barrel, so no icon needs an import-map entry and any icon in the host's EDS version works in a packaged build. Only `@epicgames/eds-react/icons/<Name>` with a single icon name is accepted. When `@epicgames/eds-react` is installed in the plugin's tree, as it is for a scaffolded plugin with a renderer, the icon name is checked and a wrong name fails the build. When it is not, as in a hand-written plugin that has not added the peer/dev dependency pair, `lore-plugin build` prints `warning: could not verify N EDS icon import(s) (@epicgames/eds-react not found): …`, and a wrong name fails when the host loads the renderer bundle. The plugin's row in the Plugins screen shows the error. See [Renderer: React](./renderer-react.md#eds-icons).
 
+## Runtime model and dependencies
+
+An installed plugin carries no `node_modules`. Installing a plugin unzips it and runs no package manager, so a plugin's dependencies exist only at build time.
+
+- **Host-provided packages.** The host supplies the SDK, React, `react-dom` and `@epicgames/eds-react` to renderer code at runtime: renderer bundles leave them as bare imports that the host's import map resolves. Main-side code gets only the SDK root and `electron` from the host: the main bundle leaves the SDK root as a `require` that the host redirects to its own copy, and bundles every other import except Node built-ins such as `node:fs`, SDK subpaths included. Plugins must not bundle their own copies of host-provided packages. The SDK is a devDependency: it provides the `lore-plugin` binary and the types.
+- **Everything else is bundled.** `lore-plugin build` bundles every other import into `dist/` with esbuild. Nothing is installed when a user installs the plugin.
+- **Runtime files go in `dist/`.** The zip contains only `package.json`, `README.md` and `dist/`. Any file the plugin needs at runtime (data files, `.wasm`, scripts, binaries) must be inside `dist/`, for example by placing it in `resources/`, whose contents `build` copies flat into `dist/` (`resources/data.bin` becomes `dist/data.bin`), or in `vendor/`, copied to `dist/vendor/`. Main-side code finds it with `path.join(__dirname, …)`, because `__dirname` is `dist/` in the main bundle. esbuild cannot follow files a package reads at runtime or `require()` calls with a computed name, so such a package's files must be shipped the same way. Shipping a package in `dist/vendor/` does not make its bare name resolvable: there is no `node_modules`, so the code must load the shipped file by path.
+- **No native modules.** Native Node modules (`.node`) are not supported.
+- **External programs.** Main-side plugin code has full Node access, so it can spawn external programs. The program must either ship in `dist/` or already be on the user's machine; the host provides no Python or other interpreter. Executables shipped in `dist/` currently lose their executable bit on install.
+- **Compiled code.** Use WebAssembly: it is portable and runs in-process.
+
 ## Plugin `tsconfig.json`
 
 esbuild emits every tier, so your `tsconfig.json` only has to resolve and type-check; nothing is emitted by `tsc`.

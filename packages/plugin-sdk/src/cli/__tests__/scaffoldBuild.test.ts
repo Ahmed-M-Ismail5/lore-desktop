@@ -36,8 +36,8 @@ const PLUGIN_ID = "@acme/scaffold-check";
 
 const SLOT_TAG: SlotTag = "toolbar.main";
 
-// Everything the generated manifest declares as a devDependency out of tree.
-// All four are linked for every shape: the backend-only shape declares neither
+// The toolchain the generated manifest declares as devDependencies out of tree;
+// the SDK devDependency is linked separately. All four are linked for every shape: the backend-only shape declares neither
 // react nor its typings, and linking a typing it does not import cannot make a
 // check pass that would otherwise fail, whereas a missing one would fail as an
 // unresolved module instead of the thing under test.

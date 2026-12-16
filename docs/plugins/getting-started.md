@@ -58,7 +58,7 @@ The interactive command asks for:
 - **Shape:** backend only, backend plus a slot contribution, or backend plus a slot and a page.
 - **Slot tag:** the app mount point to target, if you chose a slot.
 
-It writes a ready-to-build folder at `packages/plugins/@<scope>/<name>/`, with a `package.json` manifest, a `tsconfig.json`, source files and a worked example contract. The SDK dependency is `workspace:^` and the folder has no scripts. Run `pnpm install` once so the workspace links the new plugin.
+It writes a ready-to-build folder at `packages/plugins/@<scope>/<name>/`, with a `package.json` manifest, a `tsconfig.json`, source files and a worked example contract. The SDK is a devDependency at `workspace:^` and the folder has no scripts. Run `pnpm install` once so the workspace links the new plugin.
 
 Then build every in-repository plugin:
 

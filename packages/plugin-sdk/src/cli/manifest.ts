@@ -48,10 +48,12 @@ export function generatePackageJson({
     access: [],
   };
 
-  // react is supplied by the host and externalised from the bundle, so it is a
-  // devDependency for JSX types only.
+  // The SDK is a build tool here: the host supplies its own copy at runtime and
+  // the zip ships no node_modules. Likewise react is externalised from the
+  // bundle, so it is a devDependency for JSX types only.
   const devDependencies = {
     ...(hasSlot ? { "@epicgames/eds-react": PUBLISHED_EDS_RANGE } : {}),
+    "@lore-vcs/desktop-plugins-sdk": sdkDependency,
     "@types/node": "^22.0.0",
     ...(hasSlot ? { "@types/react": "^19.2.7", react: "^19.2.0" } : {}),
     typescript: "^5.8.3",
@@ -62,7 +64,7 @@ export function generatePackageJson({
   // implying it ships its own copy; the matching devDependency gives the types.
   const peerDependencies = { "@epicgames/eds-react": PUBLISHED_EDS_RANGE };
 
-  // `lore-plugin` is the bin the SDK dependency installs, so these run the same
+  // `lore-plugin` is the bin the SDK devDependency installs, so these run the same
   // SDK version the plugin builds against — no global install.
   const scripts = {
     build: "lore-plugin build",
@@ -81,11 +83,8 @@ export function generatePackageJson({
     engines: {
       lore: ">=0.9.0-0 <1.0.0",
     },
-    dependencies: {
-      "@lore-vcs/desktop-plugins-sdk": sdkDependency,
-    },
     ...(inWorkspace
-      ? {}
+      ? { devDependencies: { "@lore-vcs/desktop-plugins-sdk": sdkDependency } }
       : {
           scripts,
           ...(hasSlot ? { peerDependencies } : {}),
@@ -216,7 +215,7 @@ function developmentSection(
     "and fails on any type error; `pnpm build --no-typecheck` bundles anyway.",
     "Spelled out, the three scripts are `lore-plugin build`, `lore-plugin dev`",
     "and `lore-plugin build && lore-plugin pack`, run through the bin the SDK",
-    "dependency installs.",
+    "devDependency installs.",
     ""
   );
 

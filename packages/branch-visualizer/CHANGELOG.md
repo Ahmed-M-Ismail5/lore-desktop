@@ -4,6 +4,10 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Changed
+
+- The `@lore-vcs/sdk` peer dependency also accepts 0.16.x, so hosts can move to SDK 0.16.0.
+
 ### Fixed
 
 - Panning the graph on a repository with thousands of branches no longer stutters. The visible area is recalculated once per 200 pixels of movement instead of on every mouse move, each of which walked the whole graph.

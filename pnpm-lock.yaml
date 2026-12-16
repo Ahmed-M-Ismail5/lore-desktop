@@ -29,8 +29,8 @@ importers:
         specifier: workspace:*
         version: link:packages/plugin-sdk
       '@lore-vcs/sdk':
-        specifier: 0.15.0
-        version: 0.15.0
+        specifier: 0.16.0
+        version: 0.16.0
       better-sqlite3:
         specifier: ^13.0.3
         version: 13.0.3
@@ -319,8 +319,8 @@ importers:
         specifier: ^3.12.0
         version: 3.12.0(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(@vanilla-extract/css@1.17.4(babel-plugin-macros@3.1.0))(react-dom@19.2.1(react@19.2.1))(react-is@19.3.0)(react@19.2.1)
       '@lore-vcs/sdk':
-        specifier: 0.15.0
-        version: 0.15.0
+        specifier: 0.16.0
+        version: 0.16.0
       '@lore-vcs/ts-config':
         specifier: workspace:*
         version: link:../ts-config
@@ -416,8 +416,8 @@ importers:
         version: 3.3.1(patch_hash=1f4afe4640c3ebb8da35b3bfec569d13bd5d5a76f0df089c6c081b4fc63f3063)
     devDependencies:
       '@lore-vcs/sdk':
-        specifier: 0.15.0
-        version: 0.15.0
+        specifier: 0.16.0
+        version: 0.16.0
       '@testing-library/dom':
         specifier: ^10.4.1
         version: 10.4.1
@@ -458,8 +458,8 @@ importers:
         specifier: workspace:^
         version: link:../../../plugin-sdk
       '@lore-vcs/sdk':
-        specifier: 0.15.0
-        version: 0.15.0
+        specifier: 0.16.0
+        version: 0.16.0
       i18next:
         specifier: ^25.10.10
         version: 25.10.10(typescript@5.9.3)
@@ -1288,36 +1288,36 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@lore-vcs/sdk-amd64-unknown-linux@0.15.0':
-    resolution: {integrity: sha512-c38B0ormzhD5l8RJnvzB+AUpb7FWmudaoFjyc2IwAyRzjlbVN/cAOrJNP0Y9oxBS16Yt2MZuzcuxStU/zPQ+GA==}
+  '@lore-vcs/sdk-amd64-unknown-linux@0.16.0':
+    resolution: {integrity: sha512-GtCy0+TYbCO7ETZi9hGcAE/ZJut52GLq5fEFlMNRLttawpLhqv+BEY5m19YbmzEPzXjpL7CWtX2J465ldq+hwQ==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@lore-vcs/sdk-amd64-unknown-windows@0.15.0':
-    resolution: {integrity: sha512-cFaNDhlQh3TgkqYZoyUvDXLIXLiQVazkdRTtIPJG4E8uyuROYPLPn25cxGo4hLZRsCg+kL3xZpWIhnSe5fVL6A==}
+  '@lore-vcs/sdk-amd64-unknown-windows@0.16.0':
+    resolution: {integrity: sha512-UoHHjai4+s91J5F0dlNLq12By/nfRICOewumIcxcTZ+tILIe/ei1QWjx2TsD9EDa7FYgEVKuppHUS3ZG/6iHdA==}
     cpu: [x64]
     os: [win32]
 
-  '@lore-vcs/sdk-arm64-apple-darwin@0.15.0':
-    resolution: {integrity: sha512-ea2GEPFeuloHgtyn2IKtFmWwZKhKqcQQ6vpWpubE+ryC5Kxmzoa2qwnrZO50AuRt4XwewoUw5iUN991gWepm8A==}
+  '@lore-vcs/sdk-arm64-apple-darwin@0.16.0':
+    resolution: {integrity: sha512-8WhGw/KpodldPWf/wfHL8gBjeQ8ZLEUoDEsaCsNMIiVKvr6IldNoREUP5oiEDUVeifd+hqE9oFiv+RF0jRLaHg==}
     cpu: [arm64]
     os: [darwin]
 
-  '@lore-vcs/sdk-arm64-graviton-linux@0.15.0':
-    resolution: {integrity: sha512-s+LyJEXo+uzNGf8sp43vM39OrVLWOfT+py5uU3ZTJs7nwzgD1EApFVI+JEHjbcHoPzm0nJ+aaX6KMTUtos0qoQ==}
+  '@lore-vcs/sdk-arm64-graviton-linux@0.16.0':
+    resolution: {integrity: sha512-UCMssiJ+N6duQsKht1Sn9bo0wbNyXjZ7bmL3WtlSo27r8b3sqeW2caCK20bhuQVSToWziGkz7HRYfCIXyED8tw==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@lore-vcs/sdk-arm64-unknown-linux@0.15.0':
-    resolution: {integrity: sha512-ulNBv9ep9fNTLXr9zS0WaJCFexdFbsd88Bib1/mtJ2jL7Rmle925VcF9tsM+RTo69eUsUaTervaEWSPhwNtylw==}
+  '@lore-vcs/sdk-arm64-unknown-linux@0.16.0':
+    resolution: {integrity: sha512-xV8dqsNcfbxDt22mILClTU2epPVEv9zh5JXazO/0UnPxye0Vm4M6FzOEXhRvZW+EevZ62fIoxrSUi4AkuxADEA==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@lore-vcs/sdk@0.15.0':
-    resolution: {integrity: sha512-HYWPKm4FNcIRXoj6aY67Bu+sJMYkBbADlpd9NNGEIijccNPPv/wrsTJ4bJ1dLkV0Mc0jR/4Q75CXX3teBUqRBg==}
+  '@lore-vcs/sdk@0.16.0':
+    resolution: {integrity: sha512-sD9y60yLA6ZlGxt1UcQTeTcaaX2+4UVZpmHQgg0toj2W2IHCZMFpdniD5lvw9+jikAQ98oPNbaUJVc+ukED+YQ==}
 
   '@malept/cross-spawn-promise@2.0.0':
     resolution: {integrity: sha512-1DpKU0Z5ThltBwjNySMC14g0CkbyhCaz9FkhxqNsZI6uAPJXFS8cMXlBKo26FJ8ZuW6S9GCMcR9IO5k2X5/9Fg==}
@@ -7177,30 +7177,30 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@lore-vcs/sdk-amd64-unknown-linux@0.15.0':
+  '@lore-vcs/sdk-amd64-unknown-linux@0.16.0':
     optional: true
 
-  '@lore-vcs/sdk-amd64-unknown-windows@0.15.0':
+  '@lore-vcs/sdk-amd64-unknown-windows@0.16.0':
     optional: true
 
-  '@lore-vcs/sdk-arm64-apple-darwin@0.15.0':
+  '@lore-vcs/sdk-arm64-apple-darwin@0.16.0':
     optional: true
 
-  '@lore-vcs/sdk-arm64-graviton-linux@0.15.0':
+  '@lore-vcs/sdk-arm64-graviton-linux@0.16.0':
     optional: true
 
-  '@lore-vcs/sdk-arm64-unknown-linux@0.15.0':
+  '@lore-vcs/sdk-arm64-unknown-linux@0.16.0':
     optional: true
 
-  '@lore-vcs/sdk@0.15.0':
+  '@lore-vcs/sdk@0.16.0':
     dependencies:
       koffi: 2.16.2
     optionalDependencies:
-      '@lore-vcs/sdk-amd64-unknown-linux': 0.15.0
-      '@lore-vcs/sdk-amd64-unknown-windows': 0.15.0
-      '@lore-vcs/sdk-arm64-apple-darwin': 0.15.0
-      '@lore-vcs/sdk-arm64-graviton-linux': 0.15.0
-      '@lore-vcs/sdk-arm64-unknown-linux': 0.15.0
+      '@lore-vcs/sdk-amd64-unknown-linux': 0.16.0
+      '@lore-vcs/sdk-amd64-unknown-windows': 0.16.0
+      '@lore-vcs/sdk-arm64-apple-darwin': 0.16.0
+      '@lore-vcs/sdk-arm64-graviton-linux': 0.16.0
+      '@lore-vcs/sdk-arm64-unknown-linux': 0.16.0
 
   '@malept/cross-spawn-promise@2.0.0':
     dependencies:

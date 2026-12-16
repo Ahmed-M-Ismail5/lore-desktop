@@ -5,6 +5,8 @@ import { ipcEvent } from "@shared/ipcEvents";
 import log from "electron-log";
 import { autoUpdater } from "electron-updater";
 
+import { createUpdaterLogger } from "./updaterLogger";
+
 import type { UpdateStatus } from "@shared/autoUpdater";
 import type { BrowserWindow } from "electron";
 
@@ -16,7 +18,9 @@ export function initAutoUpdater(window: BrowserWindow): void {
 
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.autoDownload = false;
-  autoUpdater.logger = log;
+  // Windows ships the full NSIS installer, never the web installer.
+  autoUpdater.disableWebInstaller = true;
+  autoUpdater.logger = createUpdaterLogger(log);
 
   autoUpdater.on("checking-for-update", () => {
     log.info("Checking for update...");

@@ -24,6 +24,7 @@ import {
   isSameRepositoryPath,
   registerCancellableRead,
 } from "@renderer/utils/loreReadCancellation";
+import { markMarkdownImageRepositoryActivated } from "@renderer/utils/markdownImageGeneration";
 import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
 import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import {
@@ -1002,6 +1003,7 @@ export const loreLoadRepository = createAsyncThunk<
         ) {
           throw new Error(`Could not open ${repositoryPath} as a repository`);
         }
+        markMarkdownImageRepositoryActivated(repositoryPath);
         adoptRepositoryScopedState(thunkAPI.dispatch);
         // After the switch: main only reads the repository it has loaded.
         activeViewRules = await readActiveViewRules(repositoryPath, operation);

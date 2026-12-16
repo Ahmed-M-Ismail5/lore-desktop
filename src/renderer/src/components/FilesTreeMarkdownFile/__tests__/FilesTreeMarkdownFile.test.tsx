@@ -4,7 +4,7 @@
 // @vitest-environment jsdom
 
 import { lowlight } from "@renderer/utils/highlight/lowlight";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,7 @@ import {
   FilesTreeMarkdownFile,
   MAX_AUTO_HIGHLIGHT_CHARS,
   MAX_MARKDOWN_PREVIEW_CHARS,
+  MAX_MARKDOWN_PREVIEW_IMAGES,
 } from "../FilesTreeMarkdownFile";
 
 vi.mock("react-i18next", () => ({
@@ -113,5 +114,118 @@ describe("FilesTreeMarkdownFile images", () => {
 
     expect(html).toContain('src="https://example.com/logo.png"');
     expect(html).toContain('referrerPolicy="no-referrer"');
+  });
+
+  it.each(["./docs/a.png", "/docs/a.png", "docs/a.png"])(
+    "loads %j through the repository protocol when the file path is known",
+    (src) => {
+      const { container } = render(
+        <FilesTreeMarkdownFile content={`![d](${src})`} filePath="README.md" />
+      );
+
+      expect(container.querySelector("img")?.getAttribute("src")).toMatch(
+        /^lore-file:\/\/image\//
+      );
+    }
+  );
+
+  it.each([
+    "//attacker/share/a.png",
+    "../a.png",
+    "file:///C:/a.png",
+    "javascript:alert(1)",
+  ])("still renders %j as alt text when the file path is known", (src) => {
+    const { container } = render(
+      <FilesTreeMarkdownFile content={`![d](<${src}>)`} filePath="README.md" />
+    );
+
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  describe("image budget", () => {
+    const md = (names: string[]) =>
+      names.map((n) => `![d](docs/${n}.png)`).join(" ");
+    const distinct = (count: number) =>
+      Array.from({ length: count }, (_, i) => `i${i}`);
+    const renderImages = (content: string) =>
+      render(<FilesTreeMarkdownFile content={content} filePath="README.md" />);
+
+    it("loads exactly the budget of distinct images", () => {
+      const { container } = renderImages(
+        md(distinct(MAX_MARKDOWN_PREVIEW_IMAGES))
+      );
+
+      expect(container.querySelectorAll("img")).toHaveLength(
+        MAX_MARKDOWN_PREVIEW_IMAGES
+      );
+    });
+
+    it("drops the image past the budget", () => {
+      const { container } = renderImages(
+        md(distinct(MAX_MARKDOWN_PREVIEW_IMAGES + 1))
+      );
+
+      expect(container.querySelectorAll("img")).toHaveLength(
+        MAX_MARKDOWN_PREVIEW_IMAGES
+      );
+    });
+
+    it("does not spend extra slots on duplicate URLs", () => {
+      const names = [
+        ...distinct(MAX_MARKDOWN_PREVIEW_IMAGES),
+        ...distinct(MAX_MARKDOWN_PREVIEW_IMAGES),
+      ];
+      const { container } = renderImages(md(names));
+
+      expect(container.querySelectorAll("img")).toHaveLength(names.length);
+    });
+
+    it("resets the budget when the content changes", () => {
+      const { container, rerender } = renderImages(
+        md(distinct(MAX_MARKDOWN_PREVIEW_IMAGES + 1))
+      );
+      const next = md(distinct(MAX_MARKDOWN_PREVIEW_IMAGES).reverse());
+
+      rerender(<FilesTreeMarkdownFile content={next} filePath="README.md" />);
+
+      expect(container.querySelectorAll("img")).toHaveLength(
+        MAX_MARKDOWN_PREVIEW_IMAGES
+      );
+    });
+  });
+
+  it("changes the image URL when the file changes while the Markdown stays the same", () => {
+    let emitChange: ((event: unknown, set: unknown) => void) | undefined;
+    (window as unknown as { api: unknown }).api = {
+      onRepositoryFsChange: (cb: typeof emitChange) => {
+        emitChange = cb;
+        return () => {};
+      },
+      onRepositoryFsOverflow: () => () => {},
+    };
+    const { container } = render(
+      <FilesTreeMarkdownFile
+        content="![d](docs/a.png) ![o](docs/b.png)"
+        filePath="README.md"
+        repositoryPath="/repo"
+      />
+    );
+    const srcs = () =>
+      Array.from(container.querySelectorAll("img")).map((img) =>
+        img.getAttribute("src")
+      );
+    const before = srcs();
+
+    act(() => {
+      emitChange?.(
+        {},
+        { added: [], deleted: [], modified: ["/repo/docs/a.png"] }
+      );
+    });
+
+    const after = srcs();
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    delete (window as unknown as { api?: unknown }).api;
   });
 });

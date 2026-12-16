@@ -689,6 +689,8 @@ export const FilesTreeFileConnected = memo(
           <FilesTreeMarkdownFile
             content={previewOnlyContent}
             highlight={highlight}
+            filePath={filePath}
+            repositoryPath={repositoryPath ?? ""}
           />
         );
       } else if (
@@ -697,7 +699,13 @@ export const FilesTreeFileConnected = memo(
         viewMode === FileViewMode.RENDERED &&
         file?.content
       ) {
-        content = <FilesTreeMarkdownFile content={file.content} />;
+        content = (
+          <FilesTreeMarkdownFile
+            content={file.content}
+            filePath={filePath}
+            repositoryPath={repositoryPath ?? ""}
+          />
+        );
       } else if (file) {
         content = (
           <FilesTreeTextFile

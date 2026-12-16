@@ -2,21 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 import { constants as fsConstants } from "node:fs";
-import { open, stat } from "node:fs/promises";
+import { lstat, open, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { protocol } from "electron";
 import log from "electron-log";
 
 import { exceedsImageLimits } from "../utils/imageDimensions";
-import { resolveRepositoryContentPath } from "../utils/repositoryMetadataPath";
 import {
-  isRealPathInsideRoot,
+  hasMetadataSegment,
+  resolveRepositoryContentPath,
+} from "../utils/repositoryMetadataPath";
+import {
   realpathRootCached,
   realpathWithVfsFallback,
+  reconcileRealPaths,
+  resolveInsideDirectory,
 } from "../utils/resolveInsideDirectory";
 
-import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 
 const MIME_TYPES: Record<string, string> = {
@@ -42,6 +45,69 @@ export const IMAGE_PREVIEW_LIMITS = { maxSide: 16384, maxPixels: 8192 * 8192 };
 // openInsideRepository rejects anything else.
 const IMAGE_OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 
+// Caps files buffered at once so an image-heavy page cannot hold many large
+// buffers in main together.
+export const MAX_CONCURRENT_IMAGE_READS = 4;
+let activeReads = 0;
+const readWaiters: Array<() => void> = [];
+
+export async function withImageReadSlot<T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T | null> {
+  if (activeReads >= MAX_CONCURRENT_IMAGE_READS) {
+    await new Promise<void>((resolve) => readWaiters.push(resolve));
+  } else {
+    activeReads++;
+  }
+  try {
+    // Canceled requests give the slot back without opening or buffering.
+    if (signal?.aborted) return null;
+    return await task();
+  } finally {
+    const next = readWaiters.shift();
+    if (next) next();
+    else activeReads--;
+  }
+}
+
+// On Windows, resolving a link to an SMB location starts network
+// authentication before containment is checked, and a README previews
+// automatically. Refuse links (symlinks and junctions) on the way, never
+// following them.
+async function hasLinkComponent(
+  repositoryPath: string,
+  relativePath: string
+): Promise<boolean> {
+  if (process.platform !== "win32") return false;
+  // Same lexical resolution as the repository resolver, so a leading "/" is
+  // repo-relative here too. No lstat runs on a path outside the repository.
+  let relative: string;
+  try {
+    relative = path.relative(
+      repositoryPath,
+      await resolveInsideDirectory(repositoryPath, relativePath, {
+        lexicalOnly: true,
+      })
+    );
+  } catch {
+    return true;
+  }
+  let current = repositoryPath;
+  for (const segment of relative.split(/[\\/]+/)) {
+    if (!segment) continue;
+    current = path.join(current, segment);
+    try {
+      const info = await lstat(current);
+      // libuv reports junctions as symbolic links too.
+      if (info.isSymbolicLink()) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 const tooLarge = () =>
   new Response("Image too large to preview", { status: 413 });
 const notFound = () => new Response("Not Found", { status: 404 });
@@ -58,24 +124,31 @@ async function openInsideRepository(
     const opened = await handle.stat();
     const realTarget = await realpathWithVfsFallback(fullPath);
     const realRoot = await realpathRootCached(repositoryPath);
-    const current = await stat(realTarget);
-    // Some Windows filesystems report no file index (ino 0); containment is
-    // then the only check available.
-    const hasFileIdentity = !(opened.ino === 0 && current.ino === 0);
-    const isSameFile =
-      !hasFileIdentity ||
-      (current.dev === opened.dev && current.ino === opened.ino);
+    const reconciled = await reconcileRealPaths(
+      repositoryPath,
+      realRoot,
+      fullPath,
+      realTarget
+    );
+    // The target can change while the request waits for a read slot, after
+    // resolveRepositoryContentPath excluded metadata.
     if (
-      opened.isFile() &&
-      (await isRealPathInsideRoot(
-        repositoryPath,
-        realRoot,
-        fullPath,
-        realTarget
-      )) &&
-      isSameFile
+      reconciled &&
+      hasMetadataSegment(reconciled.realRoot, reconciled.realTarget)
     ) {
-      return handle;
+      throw new Error("Path is inside repository metadata");
+    }
+    if (reconciled && opened.isFile()) {
+      const current = await stat(reconciled.realTarget);
+      // Some Windows filesystems report no file index (ino 0); containment is
+      // then the only check available.
+      const hasFileIdentity = !(opened.ino === 0 && current.ino === 0);
+      if (
+        !hasFileIdentity ||
+        (current.dev === opened.dev && current.ino === opened.ino)
+      ) {
+        return handle;
+      }
     }
   } catch (error) {
     await handle.close();
@@ -138,11 +211,18 @@ export function initProtocolHandlers(getRepositoryPath: () => string) {
 
       // Decode base64url to get the relative file path
       const base64 = encodedPath.replace(/-/g, "+").replace(/_/g, "/");
-      const relativePath = atob(base64);
+      const relativePath = Buffer.from(base64, "base64").toString("utf8");
 
       const repositoryPath = getRepositoryPath();
       if (!repositoryPath) {
         return new Response("No repository loaded", { status: 503 });
+      }
+
+      // Markdown image URLs carry the repository they were built for; the
+      // response is cached, so a request for another repository must not match.
+      const scopedRepository = url.searchParams.get("repo");
+      if (scopedRepository !== null && scopedRepository !== repositoryPath) {
+        return notFound();
       }
 
       // Build full path with optional conflict variant suffix
@@ -151,6 +231,10 @@ export function initProtocolHandlers(getRepositoryPath: () => string) {
       const suffix =
         variant && validVariants.includes(variant) ? `~${variant}` : "";
       const targetRelativePath = relativePath + suffix;
+
+      if (await hasLinkComponent(repositoryPath, targetRelativePath)) {
+        return notFound();
+      }
 
       // CRITICAL: realpath check (default) so a committed in-repo symlink (e.g.
       // logo.png -> /etc/passwd) can't redirect the read below outside the repo.
@@ -161,19 +245,24 @@ export function initProtocolHandlers(getRepositoryPath: () => string) {
 
       // Size check and read go through one descriptor: a path-based read after
       // stat could buffer a file replaced or grown in between.
-      const handle = await openInsideRepository(repositoryPath, fullPath);
-      if (!handle) return notFound();
-      let stats: Stats;
-      let buffer: Buffer<ArrayBuffer>;
-      try {
-        stats = await handle.stat();
-        if (stats.size > MAX_IMAGE_PREVIEW_BYTES) return tooLarge();
-        buffer = await readUpTo(handle, stats.size);
-      } finally {
-        await handle.close();
-      }
-      if (buffer.byteLength > stats.size) return tooLarge();
-      if (exceedsImageLimits(buffer, IMAGE_PREVIEW_LIMITS)) return tooLarge();
+      const loaded = await withImageReadSlot(async () => {
+        const handle = await openInsideRepository(repositoryPath, fullPath);
+        if (!handle) return null;
+        try {
+          const stats = await handle.stat();
+          if (stats.size > MAX_IMAGE_PREVIEW_BYTES) return tooLarge();
+          const buffer = await readUpTo(handle, stats.size);
+          if (buffer.byteLength > stats.size) return tooLarge();
+          if (exceedsImageLimits(buffer, IMAGE_PREVIEW_LIMITS))
+            return tooLarge();
+          return { stats, buffer };
+        } finally {
+          await handle.close();
+        }
+      }, request.signal);
+      if (!loaded) return notFound();
+      if (loaded instanceof Response) return loaded;
+      const { stats, buffer } = loaded;
       const ext = path.extname(fullPath).slice(1).toLowerCase();
       const mimeType = MIME_TYPES[ext] || "application/octet-stream";
 
@@ -185,7 +274,9 @@ export function initProtocolHandlers(getRepositoryPath: () => string) {
         headers: {
           "Content-Type": mimeType,
           "Content-Length": String(buffer.byteLength),
-          "Cache-Control": "private, max-age=300",
+          // Ignored/out-of-view files are not watched, so a cached copy could
+          // never be invalidated; always revalidate.
+          "Cache-Control": "private, no-cache",
           ETag: etag,
         },
       });

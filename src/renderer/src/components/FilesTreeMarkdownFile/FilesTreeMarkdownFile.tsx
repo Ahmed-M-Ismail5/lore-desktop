@@ -6,9 +6,19 @@ import { markdownContentStyle } from "@renderer/theme/styles";
 import { MAX_HIGHLIGHT_CHARS } from "@renderer/utils/highlight/highlightToHastLines";
 import { isRegistered, lowlight } from "@renderer/utils/highlight/lowlight";
 import { darkerGreen, darkerRed } from "@renderer/utils/highlight/theme";
+import {
+  getMarkdownImageGeneration,
+  subscribeMarkdownImageGeneration,
+} from "@renderer/utils/markdownImageGeneration";
+import {
+  resolveRepositoryImagePath,
+  resolveRepositoryImageSrc,
+} from "@renderer/utils/resolveMarkdownImageSrc";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import {
   Children,
+  createContext,
+  useContext,
   type ComponentProps,
   type ComponentPropsWithoutRef,
   type ReactElement,
@@ -16,6 +26,7 @@ import {
   isValidElement,
   memo,
   useMemo,
+  useSyncExternalStore,
 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { useTranslation } from "react-i18next";
@@ -23,7 +34,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { MARKDOWN_ROOT_ATTR, MarkdownLink } from "../MarkdownLink";
-import { safeMarkdownComponents } from "../RevisionHistoryItem/safeMarkdownLink";
+import { SafeMarkdownImage } from "../RevisionHistoryItem/safeMarkdownLink";
 
 import type { CssProps } from "@renderer/theme/styles";
 import type { Components, ExtraProps } from "react-markdown";
@@ -158,13 +169,90 @@ const makeHeading = (Tag: HeadingTag) => {
   return Heading;
 };
 
+// Distinct repository images one preview may load; the rest show alt text.
+export const MAX_MARKDOWN_PREVIEW_IMAGES = 50;
+
+interface IMarkdownImageContext {
+  filePath: string;
+  repositoryPath: string;
+  loaded: Set<string>;
+}
+
+const MarkdownFilePathContext = createContext<
+  IMarkdownImageContext | undefined
+>(undefined);
+
+const AdmittedImage = ({
+  imagePath,
+  src,
+  filePath,
+  repositoryPath,
+  alt,
+  rest,
+}: {
+  imagePath: string;
+  src: string;
+  filePath: string;
+  repositoryPath: string;
+  alt: string | undefined;
+  rest: ComponentPropsWithoutRef<"img">;
+}) => {
+  const generation = useSyncExternalStore(
+    subscribeMarkdownImageGeneration,
+    () => getMarkdownImageGeneration(repositoryPath, imagePath),
+    () => ""
+  );
+  const resolved = resolveRepositoryImageSrc(
+    src,
+    filePath,
+    repositoryPath,
+    generation
+  );
+  if (!resolved) return <SafeMarkdownImage {...rest} src={src} alt={alt} />;
+  return <img {...rest} src={resolved} alt={alt} loading="lazy" />;
+};
+
+const MarkdownImage = (props: ComponentPropsWithoutRef<"img"> & ExtraProps) => {
+  const imageContext = useContext(MarkdownFilePathContext);
+  const { src, alt, node: _node, ...rest } = props;
+  const imagePath =
+    imageContext && typeof src === "string"
+      ? resolveRepositoryImagePath(src, imageContext.filePath)
+      : null;
+  // Budget by path: a generation bump must not count as a new image.
+  const withinBudget =
+    imageContext &&
+    imagePath !== null &&
+    (imageContext.loaded.has(imagePath) ||
+      imageContext.loaded.size < MAX_MARKDOWN_PREVIEW_IMAGES);
+  if (
+    imageContext &&
+    typeof src === "string" &&
+    imagePath !== null &&
+    withinBudget
+  ) {
+    imageContext.loaded.add(imagePath);
+    return (
+      <AdmittedImage
+        imagePath={imagePath}
+        src={src}
+        filePath={imageContext.filePath}
+        repositoryPath={imageContext.repositoryPath}
+        alt={alt}
+        rest={rest}
+      />
+    );
+  }
+  return <SafeMarkdownImage {...props} />;
+};
+
 const components: Components = {
   pre: makePreBlock(true),
   a: MarkdownLink,
   // Repository markdown is untrusted. The packaged app runs on a file: page,
   // where an image like `//host/share/a.png` loads from a network share as soon
   // as the file is previewed, which on Windows sends the user's NTLM hash.
-  img: safeMarkdownComponents.img,
+  img: MarkdownImage,
   h1: makeHeading("h1"),
   h2: makeHeading("h2"),
   h3: makeHeading("h3"),
@@ -189,6 +277,10 @@ export interface IFilesTreeMarkdownFileProps {
   content: ArrayBuffer | string;
   // Whole-container tint for added/deleted files.
   highlight?: "added" | "deleted";
+  // Repo-relative path of the file; enables loading its relative images.
+  filePath?: string;
+  // Scopes image URLs so a repository switch cannot reuse cached images.
+  repositoryPath?: string;
 }
 
 // Parsing and rendering run synchronously on the UI thread, and a repository's
@@ -199,11 +291,22 @@ export const MAX_MARKDOWN_PREVIEW_CHARS = MAX_HIGHLIGHT_CHARS;
 export const FilesTreeMarkdownFile = memo(function FilesTreeMarkdownFile({
   content,
   highlight,
+  filePath,
+  repositoryPath = "",
 }: IFilesTreeMarkdownFileProps) {
   const { t } = useTranslation();
   const markdown = useMemo(
     () => (typeof content === "string" ? content : decoder.decode(content)),
     [content]
+  );
+  const imageContext = useMemo(
+    () =>
+      filePath === undefined
+        ? undefined
+        : { filePath, repositoryPath, loaded: new Set<string>() },
+    // New content starts a fresh budget.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filePath, repositoryPath, markdown]
   );
   const tooLarge = markdown.length > MAX_MARKDOWN_PREVIEW_CHARS;
 
@@ -219,16 +322,18 @@ export const FilesTreeMarkdownFile = memo(function FilesTreeMarkdownFile({
         {tooLarge ? (
           <p role="status">{t("filesTree.files.markdownTooLarge")}</p>
         ) : (
-          <ReactMarkdown
-            remarkPlugins={remarkPlugins}
-            components={
-              markdown.length > MAX_AUTO_HIGHLIGHT_CHARS
-                ? componentsWithoutAutoDetect
-                : components
-            }
-          >
-            {markdown}
-          </ReactMarkdown>
+          <MarkdownFilePathContext.Provider value={imageContext}>
+            <ReactMarkdown
+              remarkPlugins={remarkPlugins}
+              components={
+                markdown.length > MAX_AUTO_HIGHLIGHT_CHARS
+                  ? componentsWithoutAutoDetect
+                  : components
+              }
+            >
+              {markdown}
+            </ReactMarkdown>
+          </MarkdownFilePathContext.Provider>
         )}
       </div>
     </div>

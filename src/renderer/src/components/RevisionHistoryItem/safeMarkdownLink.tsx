@@ -33,7 +33,7 @@ const SafeMarkdownLink = ({
   );
 };
 
-const SafeMarkdownImage = ({
+export const SafeMarkdownImage = ({
   node: _node,
   src,
   alt,

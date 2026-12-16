@@ -21,6 +21,7 @@ import {
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
+import { markMarkdownImageRepositoryClosed } from "@renderer/utils/markdownImageGeneration";
 import { useEffect, useRef } from "react";
 import { Outlet } from "react-router-dom";
 
@@ -98,6 +99,7 @@ export const RepositoryRouteLayout = () => {
       if (scanCommandIdRef.current) {
         window.api.loreCancel(scanCommandIdRef.current);
       }
+      markMarkdownImageRepositoryClosed();
       void window.api.unloadRepository();
     };
   }, [dispatch]);

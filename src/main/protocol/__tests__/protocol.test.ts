@@ -1,17 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { open, stat } from "node:fs/promises";
+import { lstat, open, stat } from "node:fs/promises";
+import path from "node:path";
 
 import { protocol } from "electron";
 import { vi } from "vitest";
 
-import { resolveInsideDirectory } from "../../utils/resolveInsideDirectory";
+import {
+  realpathRootCached,
+  realpathWithVfsFallback,
+  resolveInsideDirectory,
+} from "../../utils/resolveInsideDirectory";
 import {
   initProtocolHandlers,
+  MAX_CONCURRENT_IMAGE_READS,
   MAX_IMAGE_PREVIEW_BYTES,
   registerLoreFileScheme,
   shutdownProtocolHandlers,
+  withImageReadSlot,
 } from "../protocol";
 
 import type * as ResolveInsideDirectoryModule from "../../utils/resolveInsideDirectory";
@@ -26,6 +33,7 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("node:fs/promises", () => ({
+  lstat: vi.fn(),
   open: vi.fn(),
   stat: vi.fn(),
 }));
@@ -38,6 +46,9 @@ vi.mock("../../utils/resolveInsideDirectory", async (importOriginal) => ({
   realpathWithVfsFallback: vi.fn(async (target: string) => target),
   realpathRootCached: vi.fn(async (root: string) => root),
 }));
+
+const REPO = path.resolve("/repo");
+const repoPath = (rel: string) => path.join(REPO, rel);
 
 type FakeFile = {
   content: Buffer;
@@ -88,7 +99,11 @@ const mockFile = ({
 };
 
 const encode = (s: string) =>
-  btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  Buffer.from(s, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 
 const mockRequest = (relativePath: string, variant?: string) => {
   const encoded = encode(relativePath);
@@ -101,6 +116,9 @@ const mockRequest = (relativePath: string, variant?: string) => {
 describe("protocol", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(lstat).mockResolvedValue({
+      isSymbolicLink: () => false,
+    } as Awaited<ReturnType<typeof lstat>>);
   });
 
   describe("registerLoreFileScheme", () => {
@@ -124,7 +142,7 @@ describe("protocol", () => {
 
   describe("initProtocolHandlers", () => {
     it("registers protocol handler for lore-file scheme", () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
 
       initProtocolHandlers(getRepositoryPath);
 
@@ -134,12 +152,24 @@ describe("protocol", () => {
       );
     });
 
+    it("returns 404 for a URL scoped to another repository", async () => {
+      initProtocolHandlers(vi.fn(() => REPO));
+      const handler = vi.mocked(protocol.handle).mock.calls[0][1];
+      const request = mockRequest("images/logo.png");
+      const scoped = {
+        url: `${request.url}?repo=${encodeURIComponent("/other")}`,
+      } as unknown as Request;
+      const response = await handler(scoped);
+      expect(response.status).toBe(404);
+      expect(open).not.toHaveBeenCalled();
+    });
+
     it("returns 200 with correct MIME type and cache headers for valid image", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
       const mockBuffer = Buffer.from("fake-image-data");
 
       vi.mocked(resolveInsideDirectory).mockResolvedValue(
-        "/repo/images/logo.png"
+        repoPath("images/logo.png")
       );
       mockFile({ content: mockBuffer });
 
@@ -150,30 +180,30 @@ describe("protocol", () => {
       const response = await handler(request);
 
       expect(resolveInsideDirectory).toHaveBeenCalledWith(
-        "/repo",
+        REPO,
         "images/logo.png",
         undefined
       );
       expect(open).toHaveBeenCalledWith(
-        "/repo/images/logo.png",
+        repoPath("images/logo.png"),
         expect.any(Number)
       );
       expect(response.status).toBe(200);
       expect(response.headers.get("Content-Type")).toBe("image/png");
       expect(response.headers.get("Content-Length")).toBe("15");
       expect(response.headers.get("Cache-Control")).toBe(
-        "private, max-age=300"
+        "private, no-cache"
       );
       expect(response.headers.get("ETag")).toBeTruthy();
     });
 
     it("appends ~theirs suffix for conflict variant", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
       const mockBuffer = Buffer.from("test image data");
 
       // First request
       vi.mocked(resolveInsideDirectory).mockResolvedValue(
-        "/repo/images/logo.png"
+        repoPath("images/logo.png")
       );
       mockFile({ content: mockBuffer });
 
@@ -184,7 +214,7 @@ describe("protocol", () => {
       const response = await handler(request);
 
       expect(resolveInsideDirectory).toHaveBeenCalledWith(
-        "/repo",
+        REPO,
         "file.png~mine",
         undefined
       );
@@ -192,11 +222,11 @@ describe("protocol", () => {
     });
 
     it("appends ~base suffix for base variant", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
       const mockBuffer = Buffer.from("conflict-image");
 
       vi.mocked(resolveInsideDirectory).mockResolvedValue(
-        "/repo/file.png~base"
+        repoPath("file.png~base")
       );
       mockFile({ content: mockBuffer });
 
@@ -207,7 +237,7 @@ describe("protocol", () => {
       const response = await handler(request);
 
       expect(resolveInsideDirectory).toHaveBeenCalledWith(
-        "/repo",
+        REPO,
         "file.png~base",
         undefined
       );
@@ -216,9 +246,9 @@ describe("protocol", () => {
 
     // ref 26435: lore-file must not serve repository metadata.
     it("returns 404 for a path inside repository metadata", async () => {
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/.lore/config");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath(".lore/config"));
 
-      initProtocolHandlers(vi.fn(() => "/repo"));
+      initProtocolHandlers(vi.fn(() => REPO));
 
       const handler = vi.mocked(protocol.handle).mock.calls[0][1];
       const response = await handler(mockRequest(".lore/config"));
@@ -227,14 +257,65 @@ describe("protocol", () => {
       expect(open).not.toHaveBeenCalled();
     });
 
+    it("returns 404 when the target becomes metadata after the checks", async () => {
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("late.png"));
+      const handle = mockFile({ content: Buffer.from("image") });
+      vi.mocked(realpathWithVfsFallback)
+        .mockResolvedValueOnce(repoPath("late.png"))
+        .mockResolvedValueOnce(repoPath(".lore/secret.png"));
+
+      initProtocolHandlers(vi.fn(() => REPO));
+      const handler = vi.mocked(protocol.handle).mock.calls[0][1];
+      const response = await handler(mockRequest("late.png"));
+
+      expect(response.status).toBe(404);
+      expect(handle.read).not.toHaveBeenCalled();
+      expect(handle.close).toHaveBeenCalled();
+    });
+
+    it("returns 404 without resolving or opening when link inspection fails on Windows", async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try {
+        vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("a/b.png"));
+        vi.mocked(lstat).mockRejectedValueOnce(new Error("EPERM"));
+
+        initProtocolHandlers(vi.fn(() => REPO));
+        const handler = vi.mocked(protocol.handle).mock.calls[0][1];
+        const response = await handler(mockRequest("a/b.png"));
+
+        expect(response.status).toBe(404);
+        expect(realpathWithVfsFallback).not.toHaveBeenCalled();
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    });
+
+    it("returns 404 when real paths cannot be reconciled after opening", async () => {
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("odd.png"));
+      const handle = mockFile({ content: Buffer.from("image") });
+      vi.mocked(realpathRootCached)
+        .mockResolvedValueOnce(REPO)
+        .mockResolvedValueOnce("/elsewhere");
+
+      initProtocolHandlers(vi.fn(() => REPO));
+      const handler = vi.mocked(protocol.handle).mock.calls[0][1];
+      const response = await handler(mockRequest("odd.png"));
+
+      expect(response.status).toBe(404);
+      expect(handle.read).not.toHaveBeenCalled();
+      expect(handle.close).toHaveBeenCalled();
+    });
+
     it("returns 413 without reading a file over the byte limit", async () => {
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/huge.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("huge.png"));
       const handle = mockFile({
         content: Buffer.alloc(0),
         size: MAX_IMAGE_PREVIEW_BYTES + 1,
       });
 
-      initProtocolHandlers(vi.fn(() => "/repo"));
+      initProtocolHandlers(vi.fn(() => REPO));
       const handler = vi.mocked(protocol.handle).mock.calls[0][1];
       const response = await handler(mockRequest("huge.png"));
 
@@ -244,10 +325,10 @@ describe("protocol", () => {
     });
 
     it("returns 413 when the file grows after the size check", async () => {
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/grow.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("grow.png"));
       const handle = mockFile({ content: Buffer.alloc(64), size: 16 });
 
-      initProtocolHandlers(vi.fn(() => "/repo"));
+      initProtocolHandlers(vi.fn(() => REPO));
       const handler = vi.mocked(protocol.handle).mock.calls[0][1];
       const response = await handler(mockRequest("grow.png"));
 
@@ -261,10 +342,10 @@ describe("protocol", () => {
     });
 
     it("returns 404 when the opened file is not the one that was checked", async () => {
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/swap.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("swap.png"));
       const handle = mockFile({ content: Buffer.from("image"), ino: 2 });
 
-      initProtocolHandlers(vi.fn(() => "/repo"));
+      initProtocolHandlers(vi.fn(() => REPO));
       const handler = vi.mocked(protocol.handle).mock.calls[0][1];
       const response = await handler(mockRequest("swap.png"));
 
@@ -274,10 +355,10 @@ describe("protocol", () => {
     });
 
     it("returns 404 for something other than a regular file", async () => {
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/dir.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("dir.png"));
       const handle = mockFile({ content: Buffer.alloc(0), isFile: false });
 
-      initProtocolHandlers(vi.fn(() => "/repo"));
+      initProtocolHandlers(vi.fn(() => REPO));
       const handler = vi.mocked(protocol.handle).mock.calls[0][1];
       const response = await handler(mockRequest("dir.png"));
 
@@ -291,10 +372,10 @@ describe("protocol", () => {
       png.write("IHDR", 12, "ascii");
       png.writeUInt32BE(8192, 16);
       png.writeUInt32BE(8192, 20);
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/8k.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("8k.png"));
       mockFile({ content: png });
 
-      initProtocolHandlers(vi.fn(() => "/repo"));
+      initProtocolHandlers(vi.fn(() => REPO));
       const handler = vi.mocked(protocol.handle).mock.calls[0][1];
       const response = await handler(mockRequest("8k.png"));
 
@@ -307,10 +388,10 @@ describe("protocol", () => {
       bomb.write("IHDR", 12, "ascii");
       bomb.writeUInt32BE(65535, 16);
       bomb.writeUInt32BE(65535, 20);
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/bomb.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("bomb.png"));
       mockFile({ content: bomb });
 
-      initProtocolHandlers(vi.fn(() => "/repo"));
+      initProtocolHandlers(vi.fn(() => REPO));
       const handler = vi.mocked(protocol.handle).mock.calls[0][1];
       const response = await handler(mockRequest("bomb.png"));
 
@@ -318,10 +399,10 @@ describe("protocol", () => {
     });
 
     it("ignores invalid variant", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
       const mockBuffer = Buffer.from("image");
 
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/file.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("file.png"));
       mockFile({ content: mockBuffer });
 
       initProtocolHandlers(getRepositoryPath);
@@ -331,7 +412,7 @@ describe("protocol", () => {
       const response = await handler(request);
 
       expect(resolveInsideDirectory).toHaveBeenCalledWith(
-        "/repo",
+        REPO,
         "file.png",
         undefined
       );
@@ -339,7 +420,7 @@ describe("protocol", () => {
     });
 
     it("returns 404 for path traversal attempt", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
 
       vi.mocked(resolveInsideDirectory).mockImplementation(() => {
         throw new Error("Path escapes root directory");
@@ -356,10 +437,10 @@ describe("protocol", () => {
     });
 
     it("returns 404 for missing file", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
 
       vi.mocked(resolveInsideDirectory).mockResolvedValue(
-        "/repo/missing/file.png"
+        repoPath("missing/file.png")
       );
       vi.mocked(open).mockRejectedValue(
         Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" })
@@ -389,7 +470,7 @@ describe("protocol", () => {
     });
 
     it("returns 400 for empty path", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
 
       initProtocolHandlers(getRepositoryPath);
 
@@ -402,9 +483,9 @@ describe("protocol", () => {
     });
 
     it("returns 500 for unexpected errors", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
 
-      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/file.png");
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("file.png"));
       vi.mocked(open).mockRejectedValue(new Error("Disk failure"));
 
       initProtocolHandlers(getRepositoryPath);
@@ -418,7 +499,7 @@ describe("protocol", () => {
     });
 
     it("handles different image MIME types", async () => {
-      const getRepositoryPath = vi.fn(() => "/repo");
+      const getRepositoryPath = vi.fn(() => REPO);
       const mockBuffer = Buffer.from("image");
 
       const testCases = [
@@ -435,7 +516,7 @@ describe("protocol", () => {
       for (const { ext, mime } of testCases) {
         vi.clearAllMocks();
         vi.mocked(resolveInsideDirectory).mockResolvedValue(
-          `/repo/file.${ext}`
+          repoPath(`file.${ext}`)
         );
         mockFile({ content: mockBuffer });
 
@@ -453,6 +534,44 @@ describe("protocol", () => {
   describe("shutdownProtocolHandlers", () => {
     it("is a no-op", () => {
       expect(() => shutdownProtocolHandlers()).not.toThrow();
+    });
+  });
+
+  describe("withImageReadSlot", () => {
+    it("never runs more than the cap at once and drains the queue", async () => {
+      let active = 0;
+      let peak = 0;
+      const release: Array<() => void> = [];
+      const run = () =>
+        withImageReadSlot(async () => {
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise<void>((r) => release.push(r));
+          active--;
+        });
+      const total = MAX_CONCURRENT_IMAGE_READS + 3;
+      const all = Array.from({ length: total }, run);
+      await vi.waitFor(() =>
+        expect(release.length).toBe(MAX_CONCURRENT_IMAGE_READS)
+      );
+      let done = 0;
+      while (done < total) {
+        await vi.waitFor(() => expect(release.length).toBeGreaterThan(done));
+        release[done++]();
+      }
+      await Promise.all(all);
+      expect(peak).toBe(MAX_CONCURRENT_IMAGE_READS);
+      expect(active).toBe(0);
+    });
+
+    it("skips the task when the request was canceled while queued", async () => {
+      const task = vi.fn(async () => 1);
+      const controller = new AbortController();
+      controller.abort();
+      await expect(
+        withImageReadSlot(task, controller.signal)
+      ).resolves.toBeNull();
+      expect(task).not.toHaveBeenCalled();
     });
   });
 });

@@ -271,6 +271,21 @@ describe("FilesTreeFileConnected", () => {
     expect(screen.getByRole("heading", { name: "Certificate" })).toBeTruthy();
   });
 
+  it("scopes a preview-only file's image URLs to the active repository", () => {
+    const patch =
+      "--- a/DCO\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-![logo](logo.png)\n";
+
+    const { container } = renderFile(
+      "DCO",
+      LoreFileAction.DELETE,
+      missingOnDisk,
+      patch
+    );
+
+    const src = container.querySelector("img")?.getAttribute("src") ?? "";
+    expect(src).toContain(`repo=${encodeURIComponent(REPO_PATH)}`);
+  });
+
   describe("preview size limit", () => {
     // What LOAD_REPOSITORY_FILE returns for a text file over each limit.
     const gatedText = {

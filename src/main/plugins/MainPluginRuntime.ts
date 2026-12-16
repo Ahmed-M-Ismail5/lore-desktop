@@ -64,8 +64,10 @@ import {
   bustPluginCache,
   DEACTIVATE_TIMEOUT_MS,
   deactivatePluginBackend,
+  describeThrown,
   loadAndRegisterPlugin,
 } from "./pluginLoader";
+import { userSafeLoadError } from "./pluginLoadError";
 import {
   deletePlugin,
   getAll,
@@ -402,8 +404,20 @@ export class MainPluginRuntime {
         createChannelForPlugin: this.pluginChannel?.createChannelForPlugin,
       });
       if (!result.ok) {
-        const msg = `${result.error.kind}: ${result.error.message}`;
-        log.error(`[${entry.id}] Phase A failed — ${msg}`);
+        let msg: string;
+        if (result.error.kind === "require-failed") {
+          msg = userSafeLoadError(
+            entry.id,
+            entry.source,
+            result.error,
+            `Phase A failed — ${result.error.kind}`
+          );
+        } else {
+          msg = `${result.error.kind}: ${result.error.message}`;
+          log.error(
+            `[${entry.id}] Phase A failed — ${result.error.kind}: ${result.error.message}`
+          );
+        }
         this.setErrored(entry.id, msg);
         return false;
       }
@@ -413,8 +427,12 @@ export class MainPluginRuntime {
       delete this.rendererErrors[entry.id];
       return true;
     } catch (e) {
-      const msg = `require-failed: ${(e as Error).message}`;
-      log.error(`[${entry.id}] Phase A threw — ${msg}`);
+      const msg = userSafeLoadError(
+        entry.id,
+        entry.source,
+        describeThrown(e),
+        "Phase A threw"
+      );
       this.setErrored(entry.id, msg);
       return false;
     } finally {

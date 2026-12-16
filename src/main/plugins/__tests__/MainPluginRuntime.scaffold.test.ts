@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { ipcEvent } from "@shared/ipcEvents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1553,9 +1557,49 @@ describe("MainPluginRuntime — fallback Phase A in activate()", () => {
       runtime as unknown as { erroredPlugins: Record<string, string> }
     ).erroredPlugins;
     expect(erroredPlugins[pluginId]).toBeDefined();
-    expect(erroredPlugins[pluginId]).toContain("require-failed");
+    expect(erroredPlugins[pluginId]).not.toMatch(/\n|reinstall/);
 
     await runtime.shutdown();
+  });
+});
+
+describe("MainPluginRuntime — Phase A throwing a hostile error", () => {
+  it("records the failure and still returns when the default export read throws an error with a throwing stack", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "phase-a-hostile-"));
+    try {
+      mkdirSync(path.join(dir, "dist"));
+      writeFileSync(
+        path.join(dir, "dist", "main.js"),
+        `module.exports = { get default() { throw { message: "boom", get stack() { throw new Error("stack"); } }; } };`
+      );
+      const deps = makeDeps();
+      const runtime = new MainPluginRuntime(deps);
+      await runtime.start();
+
+      const pluginId = "@test/hostile-throw";
+      runtime.addValidPlugin({
+        id: pluginId,
+        manifest: {
+          id: pluginId,
+          main: "dist/main.js",
+          version: "0.1.0",
+          access: [],
+          trust: "unsigned",
+        },
+        source: "dev",
+        path: dir,
+      } as ValidPlugin);
+
+      await expect(runtime.activate(pluginId)).resolves.not.toThrow();
+      const erroredPlugins = (
+        runtime as unknown as { erroredPlugins: Record<string, string> }
+      ).erroredPlugins;
+      expect(erroredPlugins[pluginId]).toBe("boom");
+
+      await runtime.shutdown();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1606,7 +1650,7 @@ describe("MainPluginRuntime — stale registered record after failed activation"
       runtime as unknown as { erroredPlugins: Record<string, string> }
     ).erroredPlugins;
     expect(erroredPlugins[pluginId]).toBeDefined();
-    expect(erroredPlugins[pluginId]).toContain("require-failed");
+    expect(erroredPlugins[pluginId]).not.toMatch(/\n|reinstall/);
 
     await runtime.shutdown();
   });

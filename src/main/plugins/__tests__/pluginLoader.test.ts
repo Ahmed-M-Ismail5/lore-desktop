@@ -306,6 +306,65 @@ describe("bridge isolation across Phase A loads", () => {
     delete (globalThis as Record<string, unknown>).__ambientCheck__;
   });
 
+  it("keeps the text of a plain string thrown during require", () => {
+    const { pluginPath, manifest } = writePlugin(tmpRoot, {
+      id: "@t/throws-string",
+      mainSource: 'throw "plain boom";',
+    });
+    const result = loadAndRegisterPlugin({
+      manifest,
+      pluginPath,
+      source: "dev",
+      dispatcher: createEventDispatcher(),
+      getGate: () => null,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toMatchObject({
+      kind: "require-failed",
+      message: "plain boom",
+    });
+  });
+
+  it("keeps message and stack of a thrown error-like object", () => {
+    const { pluginPath, manifest } = writePlugin(tmpRoot, {
+      id: "@t/throws-object",
+      mainSource: 'throw { message: "obj boom", stack: "obj stack" };',
+    });
+    const result = loadAndRegisterPlugin({
+      manifest,
+      pluginPath,
+      source: "dev",
+      dispatcher: createEventDispatcher(),
+      getGate: () => null,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toMatchObject({
+      kind: "require-failed",
+      message: "obj boom",
+      stack: "obj stack",
+    });
+  });
+
+  it("does not throw when a thrown null-prototype object cannot be stringified", () => {
+    const { pluginPath, manifest } = writePlugin(tmpRoot, {
+      id: "@t/throws-nullproto",
+      mainSource: "throw Object.create(null);",
+    });
+    const result = loadAndRegisterPlugin({
+      manifest,
+      pluginPath,
+      source: "dev",
+      dispatcher: createEventDispatcher(),
+      getGate: () => null,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.kind).toBe("require-failed");
+    expect(result.error.message).toBeTruthy();
+  });
+
   it("Phase A failure cleans up bridge without touching activate", () => {
     const dispatcher = createEventDispatcher();
 

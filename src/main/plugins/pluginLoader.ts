@@ -226,14 +226,10 @@ export function loadAndRegisterPlugin(params: {
     pluginModule = require(contained.file) as { default?: unknown };
   } catch (e) {
     bridge.dispose();
-    const err = e as Error;
+    const { message, stack } = describeThrown(e);
     return {
       ok: false,
-      error: {
-        kind: "require-failed",
-        message: err.message,
-        stack: err.stack,
-      },
+      error: { kind: "require-failed", message, stack },
     };
   }
 
@@ -852,4 +848,41 @@ async function activateNewShape(
       deactivate: () => entry.deactivate({ log: ctx.log }),
     },
   };
+}
+
+// Plugins can throw anything; keep string message/stack and never throw while describing.
+export function describeThrown(e: unknown): {
+  message: string;
+  stack?: string;
+} {
+  const fallback = "Plugin threw a non-error value while loading";
+  try {
+    if (typeof e === "object" && e !== null) {
+      const obj = e as { message?: unknown; stack?: unknown };
+      const read = (key: "message" | "stack"): string | undefined => {
+        try {
+          const v = obj[key];
+          return typeof v === "string" && v ? v : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      return {
+        message: read("message") ?? (safeString(e) || fallback),
+        stack: read("stack"),
+      };
+    }
+    return { message: safeString(e) || fallback };
+  } catch {
+    return { message: fallback };
+  }
+}
+
+function safeString(v: unknown): string {
+  try {
+    const s = String(v);
+    return s === "[object Object]" ? "" : s;
+  } catch {
+    return "";
+  }
 }

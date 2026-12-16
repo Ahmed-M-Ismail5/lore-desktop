@@ -27,6 +27,10 @@ import {
 } from "vitest";
 
 import { resolveUserPluginsRoot } from "../../../shared/plugins/pluginsRoot";
+import {
+  PLUGIN_LOAD_FAILED_MESSAGE,
+  PLUGIN_LOAD_FAILED_REINSTALL_MESSAGE,
+} from "../pluginLoadError";
 
 import type { createDevPluginWatcher } from "../dev/devPluginWatcher";
 import type { InitPluginManagerOptions } from "../pluginManager";
@@ -1890,7 +1894,7 @@ describe("pluginManager — eager load, lazy activation", () => {
     const rows = getAll();
     const failRow = rows.find((r) => r.id === "@test/phase-a-fail");
     expect(failRow).toBeDefined();
-    expect(failRow?.error).toMatch(/require-failed/);
+    expect(failRow?.error).toBe(PLUGIN_LOAD_FAILED_MESSAGE);
 
     // The healthy plugin still activated normally.
     expect(isPluginActive("@urc/healthy")).toBe(true);
@@ -2216,7 +2220,7 @@ describe("pluginManager — plugin management", () => {
     await initPluginManager(defaultInitOpts());
     const runtime = getMainPluginRuntime()!;
     expect(recordFor("@test/boot-locked")!.error).toBe(
-      "require-failed: file locked"
+      PLUGIN_LOAD_FAILED_REINSTALL_MESSAGE
     );
 
     // The transient cause is gone, but an on-demand wake must not retry.
@@ -2227,7 +2231,7 @@ describe("pluginManager — plugin management", () => {
     await expect(runtime.wakePlugin("@test/boot-locked")).resolves.toBe(false);
     expect(runtime.active["@test/boot-locked"]).toBeUndefined();
     expect(recordFor("@test/boot-locked")!.error).toBe(
-      "require-failed: file locked"
+      PLUGIN_LOAD_FAILED_REINSTALL_MESSAGE
     );
 
     await runtime.disable("@test/boot-locked");
@@ -4165,9 +4169,8 @@ describe("pluginManager — reload", () => {
     await expect(runtime.reload("@test/bad-build")).resolves.toBeUndefined();
 
     expect(runtime.active["@test/bad-build"]).toBeUndefined();
-    expect(recordFor("@test/bad-build")!.error).toMatch(
-      /require-failed|boom at require/
-    );
+    expect(recordFor("@test/bad-build")!.error).toContain("boom at require");
+    expect(recordFor("@test/bad-build")!.error).not.toMatch(/\n|reinstall/);
     expect(sentOn(wc, ipcEvent.PLUGIN_MGMT_CHANGED)).not.toEqual([]);
 
     rewriteMain(dir, versionedSource("v3"));

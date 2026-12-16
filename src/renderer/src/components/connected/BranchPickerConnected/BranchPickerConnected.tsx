@@ -17,7 +17,6 @@ import {
 import { spacing } from "@renderer/theme/spacing";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
 import { isDefaultBranch } from "@renderer/utils/sortBranchList";
-import { debounce } from "radash";
 import {
   createContext,
   useCallback,
@@ -42,6 +41,7 @@ const SEARCH_DEBOUNCE = 250;
 const PICKER_FILTER_LOCATIONS = ["local", "remote"] as const;
 // minHeight 26px plus spacing(1) padding on each side.
 const OPTION_ROW_SIZE = 34;
+const NAVIGATION_KEYS = ["ArrowDown", "ArrowUp", "Home", "End", "Enter"];
 
 const textFieldWrapperStyle: CssProps = {
   marginBottom: themeVars.size.dimension[6],
@@ -93,6 +93,7 @@ interface IBranchPickerConnectedProps {
   isListingRemote?: boolean;
   showFilterChips?: boolean;
   onSelect: (branch: LoreBranchListEntryEventData) => void;
+  onEscape?: () => void;
 }
 
 const ActiveOptionIndexContext = createContext(-1);
@@ -151,6 +152,7 @@ export const BranchPickerConnected = ({
   isListingRemote,
   showFilterChips,
   onSelect,
+  onEscape,
 }: IBranchPickerConnectedProps) => {
   const { t } = useTranslation();
   const listboxId = useId();
@@ -166,13 +168,15 @@ export const BranchPickerConnected = ({
     lastLoadedRepositoryDefaultBranchNameSelector
   );
 
-  const debouncedSearch = useMemo(
-    () =>
-      debounce({ delay: SEARCH_DEBOUNCE }, (value: string) => {
-        setSearchValue(value);
-      }),
-    []
-  );
+  const debouncedSearch = useMemo(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = (value: string) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setSearchValue(value), SEARCH_DEBOUNCE);
+    };
+    run.cancel = () => clearTimeout(timer);
+    return run;
+  }, []);
 
   const handleSearch = useCallback(
     (value: string) => {
@@ -221,13 +225,35 @@ export const BranchPickerConnected = ({
       ? `${listboxId}-opt-${clampedActiveIndex}`
       : undefined;
 
+  const pendingScrollRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (pendingScrollRef.current === null || !virtualizerRef.current) return;
+    virtualizerRef.current.scrollToIndex(pendingScrollRef.current, {
+      align: "nearest",
+    });
+    pendingScrollRef.current = null;
+  });
+
+  const handleWrapperKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== "Escape" || !onEscape) return;
+      // Escape cancels IME composition; don't dismiss the picker.
+      if (event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onEscape();
+    },
+    [onEscape]
+  );
+
   const handleSearchKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
+      if (!NAVIGATION_KEYS.includes(event.key)) return;
       if (
-        event.key !== "ArrowDown" &&
-        event.key !== "ArrowUp" &&
-        event.key !== "Enter"
+        (event.key === "Home" || event.key === "End") &&
+        inputValue.length > 0
       ) {
+        // Home/End move the text caret while the user is typing a query.
         return;
       }
 
@@ -251,31 +277,38 @@ export const BranchPickerConnected = ({
 
       const currentActive = pendingFilter ? -1 : clampedActiveIndex;
 
+      if (event.key === "Enter") {
+        if (currentActive >= 0) {
+          event.preventDefault();
+          onSelect(effectiveOptions[currentActive]);
+        }
+        return;
+      }
+
+      event.preventDefault();
+      let next: number;
       if (event.key === "ArrowDown") {
-        event.preventDefault();
-        const next = currentActive < count - 1 ? currentActive + 1 : 0;
-        setActiveIndex(next);
-        const virtualIndex =
-          effectiveShowDivider && next >= effectiveFiltered.local.length
-            ? next + 1
-            : next;
-        virtualizerRef.current?.scrollToIndex(virtualIndex, {
-          align: "nearest",
-        });
+        next = currentActive < count - 1 ? currentActive + 1 : 0;
       } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        const next = currentActive > 0 ? currentActive - 1 : count - 1;
-        setActiveIndex(next);
-        const virtualIndex =
-          effectiveShowDivider && next >= effectiveFiltered.local.length
-            ? next + 1
-            : next;
+        next = currentActive > 0 ? currentActive - 1 : count - 1;
+      } else if (event.key === "Home") {
+        next = 0;
+      } else {
+        next = count - 1;
+      }
+      setActiveIndex(next);
+      // The divider occupies a virtual slot between local and remote rows.
+      const virtualIndex =
+        effectiveShowDivider && next >= effectiveFiltered.local.length
+          ? next + 1
+          : next;
+      if (pendingFilter) {
+        // The Virtualizer may be unmounted (no-results) until the restored list commits.
+        pendingScrollRef.current = virtualIndex;
+      } else {
         virtualizerRef.current?.scrollToIndex(virtualIndex, {
           align: "nearest",
         });
-      } else if (event.key === "Enter" && currentActive >= 0) {
-        event.preventDefault();
-        onSelect(effectiveOptions[currentActive]);
       }
     },
     [
@@ -369,7 +402,7 @@ export const BranchPickerConnected = ({
   ]);
 
   return (
-    <div css={textFieldWrapperStyle}>
+    <div css={textFieldWrapperStyle} onKeyDown={handleWrapperKeyDown}>
       {showFilterChips && (
         <div css={chipsWrapperStyle}>
           <BranchFilterChipsConnected locations={PICKER_FILTER_LOCATIONS} />

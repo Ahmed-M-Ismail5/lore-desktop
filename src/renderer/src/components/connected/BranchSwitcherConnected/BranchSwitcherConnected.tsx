@@ -37,7 +37,7 @@ import {
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
@@ -155,6 +155,14 @@ export const BranchSwitcherConnected = () => {
     [branchListNeedsRefetch, dispatch, repositoryId, repositoryPath]
   );
 
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  // The search input unmounts on close and Popover does not restore focus.
+  const closePopover = useCallback(() => {
+    handlePopoverToggle(false);
+    triggerRef.current?.focus();
+  }, [handlePopoverToggle]);
+
   const onBranchClick = useCallback(
     async (branch: LoreBranchListEntryEventData) => {
       if (repositoryId && repositoryPath) {
@@ -197,6 +205,7 @@ export const BranchSwitcherConnected = () => {
           disabled={!currentBranchHasStagedFiles}
         >
           <Button
+            ref={triggerRef}
             css={[buttonStyle, isPopoverOpen && buttonPressedStyle]}
             variant="ghost"
             icon={<BranchIcon size={16} css={branchIconStyle} />}
@@ -229,6 +238,7 @@ export const BranchSwitcherConnected = () => {
           isListingRemote={isListingRemote}
           showFilterChips
           onSelect={onBranchClick}
+          onEscape={closePopover}
         />
       ) : null}
     </Popover>

@@ -51,7 +51,10 @@ const grpcLog = (message: string): LoreEvent =>
     },
   }) as unknown as LoreEvent;
 
-const tokenEvent = (expiresMsFromNow: number): LoreEvent =>
+const tokenEvent = (
+  expiresMsFromNow: number,
+  { sessionValid = true, refreshable = false } = {}
+): LoreEvent =>
   ({
     userContext: 0,
     tag: LoreEventTag.AUTH_USER_TOKEN,
@@ -63,6 +66,9 @@ const tokenEvent = (expiresMsFromNow: number): LoreEvent =>
       preferredUsername: "test.user",
       flagServiceAccount: false,
       expires: Date.now() + expiresMsFromNow,
+      refreshExpires: refreshable ? Date.now() + 24 * 60 * 60 * 1000 : 0,
+      refreshable,
+      sessionValid,
     },
   }) as unknown as LoreEvent;
 
@@ -314,10 +320,30 @@ describe("needsReauth", () => {
     expect(needsReauth(result)).toBe(false);
   });
 
-  it("returns true for a token about to expire (within 10 minutes)", () => {
+  it("[sessionValid] returns false for a valid session whose token expires in 5 minutes", () => {
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting"),
       tokenEvent(5 * 60 * 1000),
+      complete(0),
+      end(),
+    ]);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("[sessionValid] returns false for an expired token the refresh token can still renew", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      tokenEvent(-60 * 1000, { refreshable: true }),
+      complete(0),
+      end(),
+    ]);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("[sessionValid] returns true for an invalid session even with an hour left on the token", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      tokenEvent(60 * 60 * 1000, { sessionValid: false }),
       complete(0),
       end(),
     ]);
@@ -351,12 +377,12 @@ describe("needsReauth", () => {
     expect(needsReauth(result)).toBe(true);
   });
 
-  it("returns true on complete status 17 (not authorized) even with a fresh token", () => {
-    // The token is valid and nowhere near expiry, so only the status-17 branch
-    // can force the re-login that lets the user switch accounts.
+  it("[sessionValid] returns true on complete status 17 (not authorized) even with a valid session", () => {
+    // The session is valid, so only the status-17 branch can force the
+    // re-login that lets the user switch accounts.
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting"),
-      tokenEvent(60 * 60 * 1000),
+      tokenEvent(60 * 60 * 1000, { sessionValid: true }),
       complete(17),
       end(),
     ]);

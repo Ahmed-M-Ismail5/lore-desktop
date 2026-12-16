@@ -624,6 +624,43 @@ export const loreLoadRepository = createAsyncThunk<
       let identityFromAuth: AuthIdentity | undefined;
       // A login may have switched accounts, so the persisted identity is stale.
       let reauthenticated = false;
+      const runLogin = async (): Promise<void> => {
+        try {
+          if (authToken) {
+            await awaitLoreInvoke<LoreAuthLoginWithTokenArgs>({
+              operation,
+              args: {
+                commandId: ulid(),
+                loreLibCall: "authLoginWithToken",
+                repositoryPath: repositoryPath,
+                loreLibArgs: {
+                  token: authToken,
+                  tokenType: "api-key",
+                },
+              },
+            });
+          } else {
+            await awaitLoreInvoke<LoreAuthLoginInteractiveArgs>({
+              operation,
+              args: {
+                commandId: ulid(),
+                loreLibCall: "authLoginInteractive",
+                repositoryPath: repositoryPath,
+                loreLibArgs: {
+                  noBrowser: false,
+                },
+              },
+            });
+          }
+        } catch (loginErr) {
+          // Reached when the authless COMPLETE never made it into authEvents
+          // (the reply can beat the stream, and awaitLoreInvoke unsubscribes on
+          // it), so the login is what reports it. Load as authless; rethrow a
+          // real login failure.
+          if (!isAuthlessError(loginErr)) throw loginErr;
+          isAuthless = true;
+        }
+      };
       if (forceCheckAuth && !isLocalOnly) {
         const authEvents: LoreEvent[] = [];
         try {
@@ -667,7 +704,7 @@ export const loreLoadRepository = createAsyncThunk<
         }
 
         // Never steal focus with a login the user didn't ask for. Accepted limit:
-        // this also skips the login's authless fallback (see the catch below).
+        // this also skips the login's authless fallback (see runLogin's catch).
         if (
           shouldReauth &&
           !authToken &&
@@ -679,48 +716,14 @@ export const loreLoadRepository = createAsyncThunk<
 
         if (shouldReauth) {
           reauthenticated = true;
-          try {
-            if (authToken) {
-              await awaitLoreInvoke<LoreAuthLoginWithTokenArgs>({
-                operation,
-                args: {
-                  commandId: ulid(),
-                  loreLibCall: "authLoginWithToken",
-                  repositoryPath: repositoryPath,
-                  loreLibArgs: {
-                    token: authToken,
-                    tokenType: "api-key",
-                  },
-                },
-              });
-            } else {
-              // The browser flow reuses the rejected token, repeating the denial.
-              if (authResult.notAuthorized) {
-                await clearAuthIdentity({
-                  repositoryPath,
-                  userId: authResult.tokenEvent?.data.id,
-                });
-              }
-              await awaitLoreInvoke<LoreAuthLoginInteractiveArgs>({
-                operation,
-                args: {
-                  commandId: ulid(),
-                  loreLibCall: "authLoginInteractive",
-                  repositoryPath: repositoryPath,
-                  loreLibArgs: {
-                    noBrowser: false,
-                  },
-                },
-              });
-            }
-          } catch (loginErr) {
-            // Reached when the authless COMPLETE never made it into authEvents
-            // (the reply can beat the stream, and awaitLoreInvoke unsubscribes on
-            // it), so the login is what reports it. Load as authless; rethrow a
-            // real login failure.
-            if (!isAuthlessError(loginErr)) throw loginErr;
-            isAuthless = true;
+          // The browser flow reuses the rejected token, repeating the denial.
+          if (!authToken && authResult.notAuthorized) {
+            await clearAuthIdentity({
+              repositoryPath,
+              userId: authResult.tokenEvent?.data.id,
+            });
           }
+          await runLogin();
         }
       }
 
@@ -751,7 +754,7 @@ export const loreLoadRepository = createAsyncThunk<
 
       // First load only; assigns serverUrl/creator/repositoryFullName/
       // defaultBranch/defaultBranchName above.
-      const earlyReadsAbort = new AbortController();
+      let earlyReadsAbort = new AbortController();
       const fetchRepositoryInfo = async (): Promise<void> => {
         // Local-only repos have no server to ask (repositoryInfo would dial the
         // placeholder remote), but Lore's own offline create always names the
@@ -885,26 +888,59 @@ export const loreLoadRepository = createAsyncThunk<
       // status read instead of following it. Skipped otherwise: a not-logged-in
       // status re-dispatches with auth, and these calls would be wasted.
       const early = forceCheckAuth || isAuthless;
-      const earlyReads = early ? startReads() : undefined;
+      let earlyReads = early ? startReads() : undefined;
       earlyReads?.catch(() => {});
 
-      let status: RepositoryStatusResult;
-      try {
-        status = await runRepositoryStatus(
-          repositoryPath,
-          effectiveStatusArgs,
-          isAuthless,
-          isSupersededLoad,
-          activate !== false,
-          operation,
-          noBlock,
-          thunkAPI.signal
-        );
-      } catch (err) {
+      const readStatus = async (): Promise<RepositoryStatusResult> => {
+        try {
+          return await runRepositoryStatus(
+            repositoryPath,
+            effectiveStatusArgs,
+            isAuthless,
+            isSupersededLoad,
+            activate !== false,
+            operation,
+            noBlock,
+            thunkAPI.signal
+          );
+        } catch (err) {
+          earlyReadsAbort.abort();
+          // A newer load cancelled this read; its result was never wanted.
+          if (isAbortError(err) && isSupersededLoad()) markSuperseded();
+          throw err;
+        }
+      };
+      let status = await readStatus();
+
+      // Lore can call a session valid (an unexpired token, or an untried
+      // refresh token) that the server still refuses, e.g. a revoked token, so
+      // the forced pass skipped the login. Offer it once; never loop.
+      if (
+        status.notLoggedIn &&
+        forceCheckAuth &&
+        !reauthenticated &&
+        !isAuthless
+      ) {
+        // The early reads ran on the refused session; their results are stale.
         earlyReadsAbort.abort();
-        // A newer load cancelled this read; its result was never wanted.
-        if (isAbortError(err) && isSupersededLoad()) markSuperseded();
-        throw err;
+        if (!authToken && background && !allowInteractiveLogin) {
+          throw createNotAuthenticatedError();
+        }
+        if (thunkAPI.signal.aborted) throw createAbortError();
+        // A newer load does not abort this one; don't open a login for a
+        // repository the user has left.
+        if (isSupersededLoad()) {
+          markSuperseded();
+          return thunkAPI.rejectWithValue("superseded");
+        }
+        reauthenticated = true;
+        // The token event's identity belongs to the refused session.
+        identityFromAuth = undefined;
+        await runLogin();
+        earlyReadsAbort = new AbortController();
+        earlyReads = startReads();
+        earlyReads.catch(() => {});
+        status = await readStatus();
       }
       const {
         statusRevision,
@@ -950,10 +986,12 @@ export const loreLoadRepository = createAsyncThunk<
       // Auth genuinely failed — surface that instead of the misleading
       // missing-revision error below.
       if (notLoggedIn) {
+        earlyReadsAbort.abort();
         throw createNotAuthenticatedError();
       }
 
       if (!statusRevision) {
+        earlyReadsAbort.abort();
         throw new Error(
           "Lore reported the repository status without a current revision"
         );

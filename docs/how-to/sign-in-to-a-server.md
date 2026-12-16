@@ -5,6 +5,7 @@ Use this guide when Lore Desktop needs you to sign in to a [Lore](../glossary.md
 ## When the app asks you to sign in
 
 - **While using a server.** If the server needs a login, or your saved login has expired or was rejected, the app opens your web browser at the server's login page. This happens when you load or list a server's repositories, create a repository on a server, or choose a repository in the Clone dialog. Sign in there, then return to Lore Desktop. The app continues what you started. Clone and its revision lookup share one pending login page; other actions can each open their own. **Sync** and **Push** never open the browser; if your login has lapsed, they can lead to the signed-out banner.
+- **When you open a repository.** The app reuses a valid saved login, and renews an expired one without opening the browser while the server still accepts your saved refresh token.
 - **When you're signed out.** A banner reads "You're signed out, so repository data can't refresh." Select **Sign in** to start the same browser login.
 
 ## Steps

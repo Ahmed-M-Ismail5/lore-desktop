@@ -66,7 +66,13 @@ const fakeLore = () =>
           if (loggedIn) {
             emit({
               tag: LoreEventTag.AUTH_USER_TOKEN,
-              data: { id: "u", expires: Date.now() + 3_600_000 },
+              data: {
+                id: "u",
+                expires: Date.now() + 3_600_000,
+                refreshExpires: 0,
+                refreshable: false,
+                sessionValid: true,
+              },
             });
             emit({ tag: LoreEventTag.COMPLETE, data: { status: 0 } });
             return Promise.resolve({ status: 0 });

@@ -765,10 +765,40 @@ describe("browser login on an expired token", () => {
     data: { status: 16 },
   } as unknown as LoreEvent;
 
-  // Status stays "not authenticated" until a login runs, forcing the reauth pass.
-  const load = async (arg: {
+  const sessionToken = (sessionValid: boolean, user = "alice") =>
+    ({
+      tag: LoreEventTag.AUTH_USER_TOKEN,
+      data: {
+        id: `user-${user}`,
+        name: user === "alice" ? "Alice Smith" : "Bob Jones",
+        preferredUsername: user,
+        expires: Date.now() - 60 * 1000,
+        refreshExpires: sessionValid ? Date.now() + 24 * 60 * 60 * 1000 : 0,
+        refreshable: sessionValid,
+        sessionValid,
+      },
+    }) as unknown as LoreEvent;
+
+  // Status stays "not authenticated" until a login runs, forcing the reauth
+  // pass. With `session`, authLocalUserInfo reports that token state instead,
+  // and a valid session counts as signed in. "validButRefused" reports a valid
+  // session the server still refuses until a login, after which bob is signed
+  // in; `refusedAfterLogin` keeps the server refusing even then.
+  // `whileStatusPending` runs before the first refused status read settles.
+  const load = async ({
+    session,
+    refusedAfterLogin,
+    whileStatusPending,
+    ...arg
+  }: {
     background?: boolean;
     allowInteractiveLogin?: boolean;
+    operationSettledByCaller?: boolean;
+    forceCheckAuth?: boolean;
+    authToken?: string;
+    session?: "invalid" | "expiredButValid" | "validButRefused";
+    refusedAfterLogin?: boolean;
+    whileStatusPending?: () => Promise<unknown>;
   }) => {
     const { loreLoadRepository } = await import("./loreLoadRepository");
 
@@ -780,7 +810,7 @@ describe("browser login on an expired token", () => {
       loreCancel: vi.fn(),
     };
 
-    let loggedIn = false;
+    let loggedIn = session === "expiredButValid";
     awaitLoreInvokeMock.mockImplementation(
       (options: AwaitLoreInvokeOptions<unknown>) => {
         switch (options.args.loreLibCall) {
@@ -790,15 +820,48 @@ describe("browser login on an expired token", () => {
             );
             return Promise.resolve({ status: 0 });
           case "authLocalUserInfo":
+            if (session) {
+              options.onEvent?.(
+                sessionToken(
+                  session !== "invalid",
+                  loggedIn && session === "validButRefused" ? "bob" : "alice"
+                )
+              );
+              options.onEvent?.({
+                tag: LoreEventTag.COMPLETE,
+                data: { status: 0 },
+              } as unknown as LoreEvent);
+              return Promise.resolve({ status: 0 });
+            }
             options.onEvent?.(NOT_AUTHENTICATED_COMPLETE);
             return Promise.reject(new Error("Not authenticated"));
           case "authLoginInteractive":
-            loggedIn = true;
+          case "authLoginWithToken":
+            loggedIn = !refusedAfterLogin;
+            return Promise.resolve({ status: 0 });
+          case "repositoryInfo":
+            if (!loggedIn) {
+              return Promise.reject(new Error("Not authenticated"));
+            }
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_DATA,
+              data: {
+                remoteUrl: "lore.example.com",
+                name: "repo",
+                creator: "alice",
+                defaultBranch: "branch-id-trunk",
+                defaultBranchName: "trunk",
+              },
+            } as unknown as LoreEvent);
             return Promise.resolve({ status: 0 });
           case "repositoryStatus":
-            if (!loggedIn) {
-              options.onEvent?.(NOT_AUTHENTICATED_LOG);
-              return Promise.reject(new Error("Not authenticated"));
+            if (!loggedIn && options.args.repositoryPath === REPO_PATH) {
+              const pending = whileStatusPending?.() ?? Promise.resolve();
+              whileStatusPending = undefined;
+              return pending.then(() => {
+                options.onEvent?.(NOT_AUTHENTICATED_LOG);
+                throw new Error("Not authenticated");
+              });
             }
             options.onEvent?.({
               tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
@@ -845,6 +908,181 @@ describe("browser login on an expired token", () => {
     expect((result as { error: { name: string } }).error.name).toBe(
       "NotAuthenticatedError"
     );
+  });
+
+  const logins = () =>
+    awaitLoreInvokeMock.mock.calls.filter(
+      ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+        options.args.loreLibCall === "authLoginInteractive" ||
+        options.args.loreLibCall === "authLoginWithToken"
+    );
+
+  it("[sessionValid] does not open it for a background refresh on an invalid session", async () => {
+    const { result } = await load({
+      background: true,
+      forceCheckAuth: true,
+      session: "invalid",
+    });
+
+    expect(interactiveLogins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { name: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
+  });
+
+  it("[sessionValid] opens it for a foreground load on an invalid session", async () => {
+    const { result } = await load({
+      background: false,
+      forceCheckAuth: true,
+      session: "invalid",
+    });
+
+    expect(interactiveLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+  });
+
+  it("[sessionValid] skips the reauth path for a background refresh on an expired but valid session", async () => {
+    const { result } = await load({
+      background: true,
+      forceCheckAuth: true,
+      session: "expiredButValid",
+    });
+
+    expect(logins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({
+      currentUser: { id: "user-alice", name: "Alice Smith" },
+    });
+  });
+
+  const tokenLogins = () =>
+    awaitLoreInvokeMock.mock.calls.filter(
+      ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+        options.args.loreLibCall === "authLoginWithToken"
+    );
+
+  it("[sessionValid] offers the login once when the server refuses a valid session", async () => {
+    const { result } = await load({
+      forceCheckAuth: true,
+      session: "validButRefused",
+    });
+
+    expect(interactiveLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    // The identity is read after the login, not from the refused session.
+    expect(result.payload).toMatchObject({
+      currentUser: { id: "user-bob", name: "Bob Jones" },
+    });
+  });
+
+  const repositoryInfoCalls = () =>
+    awaitLoreInvokeMock.mock.calls
+      .map(([options]: [AwaitLoreInvokeOptions<unknown>]) => options)
+      .filter((options) => options.args.loreLibCall === "repositoryInfo");
+
+  it("[sessionValid] reads the repository info again after the retry login", async () => {
+    const { result } = await load({
+      forceCheckAuth: true,
+      session: "validButRefused",
+    });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({
+      serverUrl: "lore.example.com",
+      defaultBranch: "branch-id-trunk",
+      defaultBranchName: "trunk",
+    });
+    const calls = repositoryInfoCalls();
+    expect(calls).toHaveLength(2);
+    // The read on the refused session is stopped before the login.
+    expect(calls[0].signal?.aborted).toBe(true);
+    expect(calls[1].signal?.aborted).toBe(false);
+  });
+
+  it("[sessionValid] stops the early reads when a background refresh refuses to log in", async () => {
+    const { result } = await load({
+      background: true,
+      forceCheckAuth: true,
+      session: "validButRefused",
+    });
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    const calls = repositoryInfoCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].signal?.aborted).toBe(true);
+  });
+
+  it("[sessionValid] stops the early reads when the server still refuses after the login", async () => {
+    const { result } = await load({
+      forceCheckAuth: true,
+      session: "validButRefused",
+      refusedAfterLogin: true,
+    });
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    const calls = repositoryInfoCalls();
+    expect(calls).toHaveLength(2);
+    expect(calls.every((options) => options.signal?.aborted)).toBe(true);
+  });
+
+  it("[sessionValid] rejects after one login when the server still refuses the session", async () => {
+    const { result } = await load({
+      forceCheckAuth: true,
+      session: "validButRefused",
+      refusedAfterLogin: true,
+    });
+
+    expect(interactiveLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { name: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
+  });
+
+  it("[sessionValid] does not open it for a background refresh when the server refuses a valid session", async () => {
+    const { result } = await load({
+      background: true,
+      forceCheckAuth: true,
+      session: "validButRefused",
+    });
+
+    expect(logins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { name: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
+  });
+
+  it("[sessionValid] retries with the API key when the server refuses a valid session", async () => {
+    const { result } = await load({
+      background: true,
+      forceCheckAuth: true,
+      authToken: "api-key-value",
+      session: "validButRefused",
+    });
+
+    expect(interactiveLogins()).toHaveLength(0);
+    expect(tokenLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+  });
+
+  it("[sessionValid] does not retry the login once a newer activating load supersedes it", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { result } = await load({
+      forceCheckAuth: true,
+      session: "validButRefused",
+      whileStatusPending: () =>
+        loreLoadRepository({ path: "/other-repo", localOnly: true })(
+          (() => undefined) as never,
+          () => ({ repositories: { list: {} } }) as never,
+          undefined
+        ),
+    });
+
+    expect(logins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect(result.payload).toBe("superseded");
   });
 
   it("keeps the background flag on the reauth re-dispatch", async () => {
@@ -1316,6 +1554,9 @@ describe("signed-in identity on an authed server", () => {
       name: "Alice Smith",
       preferredUsername: "alice",
       expires: Date.now() + 24 * 60 * 60 * 1000,
+      refreshExpires: 0,
+      refreshable: false,
+      sessionValid: true,
     },
   } as unknown as LoreEvent;
   const okComplete = {
@@ -1323,9 +1564,24 @@ describe("signed-in identity on an authed server", () => {
     data: { status: 0 },
   } as unknown as LoreEvent;
 
+  // Expired, but the stored refresh token lets the SDK renew it silently.
+  const shortLivedAliceToken = {
+    tag: LoreEventTag.AUTH_USER_TOKEN,
+    data: {
+      id: "user-alice",
+      name: "Alice Smith",
+      preferredUsername: "alice",
+      expires: Date.now() - 60 * 1000,
+      refreshExpires: Date.now() + 24 * 60 * 60 * 1000,
+      refreshable: true,
+      sessionValid: true,
+    },
+  } as unknown as LoreEvent;
+
   // What each successive authLocalUserInfo call does; the last one repeats.
   type UserInfoReply =
     | "alice"
+    | "aliceShortLived"
     | "bob"
     | "signedOut"
     | "notAuthenticated"
@@ -1337,6 +1593,9 @@ describe("signed-in identity on an authed server", () => {
       name: "Bob Jones",
       preferredUsername: "bob",
       expires: Date.now() + 24 * 60 * 60 * 1000,
+      refreshExpires: 0,
+      refreshable: false,
+      sessionValid: true,
     },
   } as unknown as LoreEvent;
 
@@ -1392,6 +1651,9 @@ describe("signed-in identity on an authed server", () => {
             }
             const emit = () => {
               if (reply === "alice") options.onEvent?.(tokenEvent);
+              if (reply === "aliceShortLived") {
+                options.onEvent?.(shortLivedAliceToken);
+              }
               if (reply === "bob") options.onEvent?.(bobToken);
               options.onEvent?.(okComplete);
             };
@@ -1438,6 +1700,26 @@ describe("signed-in identity on an authed server", () => {
     });
     // The forced check's token is reused, not fetched a second time.
     expect(userInfoCalls()).toHaveLength(1);
+  });
+
+  it("[sessionValid] reuses a short-lived but valid session without a browser login", async () => {
+    const result = await load({
+      forceCheckAuth: true,
+      userInfo: ["aliceShortLived"],
+    });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({
+      currentUser: ALICE,
+      currentUserOrgName: "alice",
+    });
+    expect(userInfoCalls()).toHaveLength(1);
+    expect(
+      awaitLoreInvokeMock.mock.calls.filter(
+        ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+          options.args.loreLibCall === "authLoginInteractive"
+      )
+    ).toHaveLength(0);
   });
 
   it("captures the user id and name on a first load", async () => {

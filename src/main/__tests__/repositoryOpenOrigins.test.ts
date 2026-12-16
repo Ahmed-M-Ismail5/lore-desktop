@@ -27,7 +27,14 @@ mkdirSync(plainFolder);
 
 const openRepository = vi.fn();
 const isRepository = vi.fn(async (_p: string) => false);
-const handlers = createRepositoryOpenHandlers(openRepository, isRepository);
+const onNotRepository = vi.fn();
+const onInconclusive = vi.fn();
+const handlers = createRepositoryOpenHandlers(
+  openRepository,
+  isRepository,
+  onNotRepository,
+  onInconclusive
+);
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
@@ -35,6 +42,8 @@ afterAll(() => {
 beforeEach(() => {
   admitRepository.mockReset();
   openRepository.mockReset();
+  onNotRepository.mockReset();
+  onInconclusive.mockReset();
   isRepository.mockReset();
   isRepository.mockResolvedValue(false);
   // plainFolder is shared across tests; without this, one test's SDK "yes"
@@ -43,30 +52,70 @@ beforeEach(() => {
 });
 
 describe("createRepositoryOpenHandlers", () => {
-  it("registers a menu Open pick that is a repository, without delaying the open", async () => {
-    handlers.openFromMenuDialog(repo);
+  it("opens and registers a menu Open pick that is a repository", async () => {
+    await handlers.openFromMenuDialog(repo);
+    expect(admitRepository).toHaveBeenCalledWith(repo, "menu-open");
     expect(openRepository).toHaveBeenCalledWith(repo);
-
-    await vi.waitFor(() =>
-      expect(admitRepository).toHaveBeenCalledWith(repo, "menu-open")
-    );
+    expect(onNotRepository).not.toHaveBeenCalled();
   });
 
-  it("opens a menu Open pick without a marker, registering once the SDK confirms it", async () => {
+  it("opens a menu Open pick without a marker once the SDK confirms it", async () => {
     isRepository.mockResolvedValue(true);
-    handlers.openFromMenuDialog(plainFolder);
+    await handlers.openFromMenuDialog(plainFolder);
+    expect(admitRepository).toHaveBeenCalledWith(plainFolder, "menu-open");
     expect(openRepository).toHaveBeenCalledWith(plainFolder);
-
-    await vi.waitFor(() =>
-      expect(admitRepository).toHaveBeenCalledWith(plainFolder, "menu-open")
-    );
   });
 
-  it("opens a menu Open pick the SDK also rejects, unregistered", async () => {
-    handlers.openFromMenuDialog(plainFolder);
-    await vi.waitFor(() => expect(isRepository).toHaveBeenCalled());
+  it("reports a menu Open pick the SDK rejects instead of opening it", async () => {
+    await handlers.openFromMenuDialog(plainFolder);
+    expect(onNotRepository).toHaveBeenCalledWith(plainFolder);
+    expect(openRepository).not.toHaveBeenCalled();
     expect(admitRepository).not.toHaveBeenCalled();
-    expect(openRepository).toHaveBeenCalledWith(plainFolder);
+  });
+
+  it("reports an inconclusive check instead of opening or probing again", async () => {
+    isRepository.mockRejectedValue(new Error("boom"));
+    await handlers.openFromMenuDialog(plainFolder);
+    expect(onInconclusive).toHaveBeenCalledWith(plainFolder);
+    expect(onNotRepository).not.toHaveBeenCalled();
+    expect(admitRepository).not.toHaveBeenCalled();
+    expect(openRepository).not.toHaveBeenCalled();
+  });
+
+  it("keeps a later open from overtaking a pending menu Open check", async () => {
+    let tail: Promise<void> = Promise.resolve();
+    const serial = (task: () => Promise<void>) => {
+      const run = tail.then(task);
+      tail = run.catch(() => {});
+      return run;
+    };
+    const queued = createRepositoryOpenHandlers(
+      openRepository,
+      isRepository,
+      onNotRepository,
+      onInconclusive,
+      serial
+    );
+    let resolveCheck: (value: boolean) => void = () => {};
+    isRepository.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        resolveCheck = resolve;
+      })
+    );
+
+    const menuOpen = queued.openFromMenuDialog(plainFolder);
+    queued.openRecent(repo);
+    await vi.waitFor(() => expect(isRepository).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(openRepository).not.toHaveBeenCalled();
+
+    resolveCheck(true);
+    await menuOpen;
+    await vi.waitFor(() => expect(openRepository).toHaveBeenCalledTimes(2));
+    expect(openRepository.mock.calls.map(([p]) => p)).toEqual([
+      plainFolder,
+      repo,
+    ]);
   });
 
   it("registers a second instance's repository without delaying the open", async () => {

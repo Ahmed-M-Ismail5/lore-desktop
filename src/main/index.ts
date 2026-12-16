@@ -273,11 +273,8 @@ const instanceSessionDataDir = applySpawnedSessionData();
 // Queued so each waits for the last; chained through catch so one failure
 // doesn't jam the rest.
 let openRepoQueue: Promise<void> = Promise.resolve();
-function queueOpenRepo(rawRepoPath: string): Promise<void> {
-  const next = openRepoQueue.then(
-    () => handleOpenRepo(rawRepoPath),
-    () => handleOpenRepo(rawRepoPath)
-  );
+function queueOpenTask(task: () => Promise<void>): Promise<void> {
+  const next = openRepoQueue.then(task, task);
   // setRepositoryPathAndInitFS can now throw on an inconclusive SDK check;
   // nobody downstream of openFromMenuDialog/openFromSecondInstance awaits
   // this, so an uncaught rejection here would be unhandled.
@@ -286,9 +283,42 @@ function queueOpenRepo(rawRepoPath: string): Promise<void> {
   return settled;
 }
 
+function showOpenErrorDialog(options: Electron.MessageBoxOptions): void {
+  // The picker is closed by the time the check ends, so the window may be gone
+  // (macOS keeps running after the last one closes).
+  const focused = BrowserWindow.getFocusedWindow();
+  const parent =
+    focused && !focused.isDestroyed()
+      ? focused
+      : mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow
+        : null;
+  void (parent
+    ? dialog.showMessageBox(parent, options)
+    : dialog.showMessageBox(options));
+}
+
 const repositoryOpen = createRepositoryOpenHandlers(
-  queueOpenRepo,
-  isLoreRepository
+  handleOpenRepo,
+  isLoreRepository,
+  (rawPath) =>
+    showOpenErrorDialog({
+      type: "error",
+      buttons: ["OK"],
+      title: "Not a Lore Repository",
+      message: `${displayPath(rawPath)} is not a Lore repository.`,
+      detail: "Choose a folder that contains a Lore repository.",
+    }),
+  (rawPath) =>
+    showOpenErrorDialog({
+      type: "warning",
+      buttons: ["OK"],
+      title: "Could Not Verify Repository",
+      message: `Could not verify that ${displayPath(rawPath)} is a Lore repository.`,
+      detail:
+        "The check failed or timed out. Choose the folder again from the Open menu to retry.",
+    }),
+  queueOpenTask
 );
 
 app.on("second-instance", (_event, _argv, _wd, additionalData) => {
@@ -530,7 +560,7 @@ function rebuildMenuWithRecentProjects() {
         ...(latestProject ? { defaultPath: path.dirname(latestProject) } : {}),
       });
       if (!result.canceled && result.filePaths.length > 0) {
-        repositoryOpen.openFromMenuDialog(result.filePaths[0]);
+        void repositoryOpen.openFromMenuDialog(result.filePaths[0]);
       }
     },
     onOpenRecent: repositoryOpen.openRecent,

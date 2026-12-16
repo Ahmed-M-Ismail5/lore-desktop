@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { admitRepository } from "./fs/repositoryRegistry";
-import { isRepositoryRoot } from "./utils/repositoryRoot";
+import { checkRepositoryRoot, isRepositoryRoot } from "./utils/repositoryRoot";
 
 type OpenSource = "menu-open" | "second-instance" | "cli";
 type IsRepository = (repoPath: string) => Promise<boolean>;
@@ -25,17 +25,53 @@ async function admitIfRepository(
 // through something main controls. Open Recent does not register: its list is
 // filled by LOAD_REPOSITORY, which the renderer drives.
 export function createRepositoryOpenHandlers(
-  openRepository: (rawPath: string) => void,
-  isRepository: IsRepository
+  openRepository: (rawPath: string) => void | Promise<void>,
+  isRepository: IsRepository,
+  onNotRepository: (rawPath: string) => void = () => {},
+  onInconclusive: (rawPath: string) => void = () => {},
+  enqueue: (task: () => Promise<void>) => Promise<void> = (task) => task()
 ) {
+  // The user just picked this folder, so a non-repository gets feedback
+  // instead of a blank window. An inconclusive check is reported here and not
+  // forwarded: the open path would probe again (up to another timeout) and
+  // may fail silently.
+  // The queue slot is taken when the picker returns, so the SDK check cannot
+  // let a later open overtake this one.
+  const validateAndOpen = (rawPath: string) =>
+    enqueue(async () => {
+      await validateAndOpenNow(rawPath);
+    });
+  const validateAndOpenNow = async (rawPath: string) => {
+    if (!rawPath) {
+      await openRepository(rawPath);
+      return;
+    }
+    const outcome = await checkRepositoryRoot(rawPath, isRepository);
+    if (outcome === "not-repository") {
+      onNotRepository(rawPath);
+      return;
+    }
+    if (outcome === "inconclusive") {
+      onInconclusive(rawPath);
+      return;
+    }
+    admitRepository(rawPath, "menu-open");
+    await openRepository(rawPath);
+  };
   const admitAndOpen = (source: OpenSource) => (rawPath: string) => {
     void admitIfRepository(rawPath, source, isRepository);
-    openRepository(rawPath);
+    void enqueue(async () => {
+      await openRepository(rawPath);
+    });
   };
   return {
-    openFromMenuDialog: admitAndOpen("menu-open"),
+    openFromMenuDialog: (rawPath: string) => validateAndOpen(rawPath),
     openFromSecondInstance: admitAndOpen("second-instance"),
-    openRecent: (rawPath: string) => openRepository(rawPath),
+    openRecent: (rawPath: string) => {
+      void enqueue(async () => {
+        await openRepository(rawPath);
+      });
+    },
   };
 }
 

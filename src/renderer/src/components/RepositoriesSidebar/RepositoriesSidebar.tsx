@@ -23,12 +23,22 @@ import { useTranslation } from "react-i18next";
 
 export type FilterType = "all" | "favorites" | "personal" | { orgName: string };
 
+const MENU_ICON_SIZE = 16;
+const sidebarPaddingInline = spacing(1);
+const sidebarBorderWidth = "1px";
+const sidebarCollapsedWidth = themeVars.size.dimension.px[56];
+
+// One inset for both states, sized to center the icon in the collapsed rail,
+// so icons stay put while the width animates and only the labels change.
+const menuItemPaddingInline = `calc((${sidebarCollapsedWidth} - 2 * ${sidebarPaddingInline} - ${sidebarBorderWidth} - ${MENU_ICON_SIZE}px) / 2)`;
+
 const sidebarStyle: CssProps = {
   width: "240px",
   minWidth: "240px",
-  padding: spacing(2, 1),
+  paddingBlock: spacing(2),
+  paddingInline: sidebarPaddingInline,
   backgroundColor: themeVars.color.neutral["150"],
-  borderRight: `1px solid ${themeVars.color.border.subdued}`,
+  borderRight: `${sidebarBorderWidth} solid ${themeVars.color.border.subdued}`,
   height: "100%",
   display: "flex",
   flexDirection: "column",
@@ -38,8 +48,8 @@ const sidebarStyle: CssProps = {
 };
 
 const sidebarCollapsedStyle: CssProps = {
-  width: themeVars.size.dimension.px[56],
-  minWidth: themeVars.size.dimension.px[56],
+  width: sidebarCollapsedWidth,
+  minWidth: sidebarCollapsedWidth,
 };
 
 const sectionStyle: CssProps = {
@@ -51,7 +61,8 @@ const sectionStyle: CssProps = {
 const accordionStyle: CssProps = {
   borderBlockEnd: "none",
   "&& button": {
-    padding: spacing(0, 3),
+    paddingBlock: 0,
+    paddingInline: menuItemPaddingInline,
     minHeight: themeVars.size.dimension.px[28],
     borderRadius: themeVars.size.borderRadius[4],
   },
@@ -66,11 +77,14 @@ const accordionHeaderStyle: CssProps = {
 const menuItemStyle: CssProps = {
   width: "100%",
   justifyContent: "flex-start",
+  paddingInline: menuItemPaddingInline,
   fontWeight: 700,
 };
 
+// EDS's icon-only button rule zeroes the inline padding and fixes the width.
 const menuItemCollapsedStyle: CssProps = {
-  justifyContent: "center",
+  width: "100% !important",
+  paddingInline: `${menuItemPaddingInline} !important`,
   minWidth: "auto",
 };
 
@@ -268,7 +282,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
             variant="ghost"
             onClick={handleCollapse}
             css={[menuItemStyle, collapseButtonStyle]}
-            icon={<ChevronLeftToVerticalLineIcon size={16} />}
+            icon={<ChevronLeftToVerticalLineIcon size={MENU_ICON_SIZE} />}
             iconPosition="end"
           >
             {t("repositories.sidebar.title")}
@@ -277,7 +291,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
           <Tooltip label={t("repositories.sidebar.expand")}>
             <Button
               variant="ghost"
-              icon={<ChevronRightFromVerticalLineIcon size={16} />}
+              icon={<ChevronRightFromVerticalLineIcon size={MENU_ICON_SIZE} />}
               onClick={handleExpand}
               css={[menuItemStyle, menuItemCollapsedStyle]}
               aria-label={t("repositories.sidebar.title")}
@@ -288,7 +302,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
         <Tooltip label={t("repositories.sidebar.all")} disabled={!isCollapsed}>
           <Button
             variant="ghost"
-            icon={<SquareGrid2x2Icon size={16} />}
+            icon={<SquareGrid2x2Icon size={MENU_ICON_SIZE} />}
             onClick={handleFilterAll}
             css={[
               menuItemStyle,
@@ -307,7 +321,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
         >
           <Button
             variant="ghost"
-            icon={<StarIcon size={16} />}
+            icon={<StarIcon size={MENU_ICON_SIZE} />}
             onClick={handleFilterFavorites}
             css={[
               menuItemStyle,
@@ -334,7 +348,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
                   css={accordionStyle}
                   headerTitle={
                     <div css={accordionHeaderStyle}>
-                      <UserGroupIcon size={16} />
+                      <UserGroupIcon size={MENU_ICON_SIZE} />
                       <Text variant="uiMD" css={sectionTitleStyle}>
                         {t("repositories.sidebar.organizations")}
                       </Text>
@@ -359,7 +373,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
                   css={accordionStyle}
                   headerTitle={
                     <div css={accordionHeaderStyle}>
-                      <UserIcon size={16} />
+                      <UserIcon size={MENU_ICON_SIZE} />
                       <Text variant="uiMD" css={sectionTitleStyle}>
                         {t("repositories.sidebar.personal")}
                       </Text>
@@ -390,7 +404,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
                 <Tooltip label={t("repositories.sidebar.organizations")}>
                   <Button
                     variant="ghost"
-                    icon={<UserGroupIcon size={16} />}
+                    icon={<UserGroupIcon size={MENU_ICON_SIZE} />}
                     onClick={handleExpand}
                     css={[menuItemStyle, menuItemCollapsedStyle]}
                     aria-label={t("repositories.sidebar.organizations")}
@@ -399,7 +413,7 @@ export const RepositoriesSidebar = memo(function RepositoriesSidebar({
                 <Tooltip label={t("repositories.sidebar.personal")}>
                   <Button
                     variant="ghost"
-                    icon={<UserIcon size={16} />}
+                    icon={<UserIcon size={MENU_ICON_SIZE} />}
                     onClick={handleExpand}
                     css={[menuItemStyle, menuItemCollapsedStyle]}
                     aria-label={t("repositories.sidebar.personal")}

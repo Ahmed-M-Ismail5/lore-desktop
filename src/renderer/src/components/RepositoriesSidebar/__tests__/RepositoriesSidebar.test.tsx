@@ -7,13 +7,19 @@
 // @vitest-environment jsdom
 
 import i18n from "@renderer/utils/i18n";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { RepositoriesSidebar } from "../RepositoriesSidebar";
 
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
+
+vi.mock("react/jsx-runtime", () => import("@emotion/react/jsx-runtime"));
+vi.mock(
+  "react/jsx-dev-runtime",
+  () => import("@emotion/react/jsx-dev-runtime")
+);
 
 // jsdom lacks CSS.escape, which react-aria (EDS Tooltip) calls on mount.
 beforeAll(() => {
@@ -86,5 +92,64 @@ describe("RepositoriesSidebar", () => {
     );
 
     expect(screen.getByText("PluginOnlyOrg")).toBeTruthy();
+  });
+
+  describe("icon position across collapse", () => {
+    const title = () => i18n.t("repositories.sidebar.title");
+
+    function inlineLayout(element: HTMLElement) {
+      const style = getComputedStyle(element);
+      return {
+        justifyContent: style.justifyContent,
+        paddingInline: style.getPropertyValue("padding-inline"),
+      };
+    }
+
+    function collapse() {
+      fireEvent.click(screen.getByRole("button", { name: title() }));
+    }
+
+    it.each([["all"], ["favorites"]] as const)(
+      "keeps the %s icon at the same inset when collapsed",
+      (key) => {
+        renderSidebar(false);
+        const label = i18n.t(`repositories.sidebar.${key}`);
+        const expanded = inlineLayout(
+          screen.getByRole("button", { name: label })
+        );
+
+        collapse();
+        const collapsed = inlineLayout(
+          screen.getByRole("button", { name: label })
+        );
+
+        expect(expanded.justifyContent).toBe("flex-start");
+        expect(expanded.paddingInline).not.toBe("");
+        expect(collapsed).toEqual(expanded);
+      }
+    );
+
+    it("keeps the Organizations and Personal icons at the same inset when collapsed", () => {
+      renderSidebar(true);
+      const headerInset = (label: string) =>
+        getComputedStyle(
+          screen.getByText(label).closest("button") as HTMLElement
+        ).getPropertyValue("padding-inline");
+      const expandedOrg = headerInset(organizations());
+      const expandedPersonal = headerInset(personal());
+
+      collapse();
+
+      expect(expandedOrg).not.toBe("");
+      expect(
+        inlineLayout(screen.getByRole("button", { name: organizations() }))
+      ).toEqual({ justifyContent: "flex-start", paddingInline: expandedOrg });
+      expect(
+        inlineLayout(screen.getByRole("button", { name: personal() }))
+      ).toEqual({
+        justifyContent: "flex-start",
+        paddingInline: expandedPersonal,
+      });
+    });
   });
 });

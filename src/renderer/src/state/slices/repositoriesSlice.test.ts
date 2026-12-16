@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { LoreRepositoryInstanceVfs } from "@lore-vcs/sdk/types/enums";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { sliceTester } from "@renderer/utils/sliceTester";
 
@@ -12,6 +13,7 @@ import reducer, {
   setRepositoriesMissing,
   setRepositoryFileCount,
   setRepositoryScanState,
+  setRepositoryVfsType,
   addUnscannedChanges,
   updateRevisionLocal,
 } from "./repositoriesSlice";
@@ -1795,6 +1797,33 @@ describe("repositoriesSlice", () => {
           ...stateWithRepo,
           list: { [REPO_KEY]: { ...repo, scanState: "unscanned" } },
         }
+      );
+    });
+
+    it("sets vfsType via setRepositoryVfsType", () => {
+      test(
+        stateWithRepo,
+        setRepositoryVfsType({
+          repositoryPath: REPO_PATH,
+          vfsType: LoreRepositoryInstanceVfs.FUSE,
+        }),
+        {
+          ...stateWithRepo,
+          list: {
+            [REPO_KEY]: { ...repo, vfsType: LoreRepositoryInstanceVfs.FUSE },
+          },
+        }
+      );
+    });
+
+    it("ignores setRepositoryVfsType for a repository not in the list", () => {
+      test(
+        stateWithRepo,
+        setRepositoryVfsType({
+          repositoryPath: "/another/repository",
+          vfsType: LoreRepositoryInstanceVfs.FUSE,
+        }),
+        stateWithRepo
       );
     });
 

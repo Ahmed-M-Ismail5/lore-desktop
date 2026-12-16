@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { LoreRepositoryInstanceVfs } from "@lore-vcs/sdk/types/enums";
 import { describe, expect, it } from "vitest";
 
 import { selectPersistableState } from "./selectPersistableState";
@@ -130,6 +131,19 @@ describe("selectPersistableState", () => {
     expect(persisted.repositories.list[REPO_KEY]).not.toHaveProperty(
       "activeViewRules"
     );
+  });
+
+  it("drops vfsType, which describes the current mount and is read again on load", () => {
+    const persisted = selectPersistableState(
+      stateWithRepo({
+        repositoryPath: "/repo",
+        statusFiles: [],
+        ignoredPaths: [],
+        vfsType: LoreRepositoryInstanceVfs.SWFS,
+      })
+    );
+
+    expect(persisted.repositories.list[REPO_KEY]).not.toHaveProperty("vfsType");
   });
 
   // From main: the list sorts on this at first paint. A timestamp belongs to a

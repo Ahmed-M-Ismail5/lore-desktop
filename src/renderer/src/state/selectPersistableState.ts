@@ -133,6 +133,7 @@ const stripRepository = memoisePerEntry((repo: SliceRepository) => {
     ignoredPaths: _ip,
     outOfViewPaths: _ovp,
     activeViewRules: _avr,
+    vfsType: _vt,
     scanCommandId: _sc,
     scanStartedAt: _ss,
     scanEstimatedDurationMs: _sed,

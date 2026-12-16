@@ -77,6 +77,12 @@ import { openRepositoryFolder } from "./fs/openRepositoryFolder";
 import { handleOpenViewFile } from "./fs/openViewFileDialog";
 import { removeRepositoryRecords } from "./fs/removeRepositoryRecords";
 import {
+  clearLoadedVfsTypeRead,
+  loadedVfsType,
+  refreshLoadedVfsTypeRead,
+  closeVfsTypeReadsWithin,
+} from "./fs/repositoryVfsType";
+import {
   createScratchCloneDirectory,
   deleteScratchClone,
 } from "./fs/scratchCloneDirectory";
@@ -505,10 +511,13 @@ async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
     if (repositoryPath) {
       initFsIPC(ipcMain, repositoryPath, () => [mainWindow.webContents]);
     }
+  } else {
+    clearLoadedVfsTypeRead();
   }
   // Here rather than in LOAD_REPOSITORY: command-line startup and opening into
   // an empty instance activate a repository without the renderer asking.
   if (isValidRepositoryPath) {
+    refreshLoadedVfsTypeRead(newPath);
     branchPushes.open(repositoryPath);
     observabilityHooks?.onRepositoryLoaded(newPath);
   }
@@ -521,6 +530,7 @@ function unloadRepository(): void {
   if (repositoryPath) observabilityHooks?.onRepositoryUnloaded(repositoryPath);
   repositoryPath = "";
   isValidRepositoryPath = false;
+  clearLoadedVfsTypeRead();
   setReduxStateScope("");
 }
 
@@ -983,13 +993,16 @@ app
           isValidRepositoryPath,
           // The marker lives inside an ordinary repository's folder but
           // outside a virtual clone's mount (FUSE/SWFS); its absence is the
-          // existing admission-time signal for "virtualized" (loadRepository.ts),
-          // reused here since Lore itself exposes no VFS-type call yet.
+          // existing admission-time signal for "virtualized" (loadRepository.ts).
           isVirtualized:
             isValidRepositoryPath && !hasRepositoryMarker(repositoryPath),
         };
       }
     );
+
+    // Separate from GET_REPOSITORY_PATH so the path getter never waits on the
+    // instance list. UNKNOWN if another repository loaded during the read.
+    ipcMain.handle(ipcEvent.GET_REPOSITORY_VFS_TYPE, loadedVfsType);
 
     ipcMain.handle(
       ipcEvent.GET_PATH_BASENAME,
@@ -1111,14 +1124,21 @@ setupShutDown(app, async () => {
   // Before shutdownDbIPC: a consent save still accepted would hit a closed
   // database. After the plugins, whose records go to the journal, not the DB.
   observabilityHooks?.beforeDatabaseClose();
-  const branchPushesIdle = await branchPushes.closeWithin(QUIT_CLOSE_CAP_MS);
+  const [branchPushesIdle, vfsTypeReadsIdle] = await Promise.all([
+    branchPushes.closeWithin(QUIT_CLOSE_CAP_MS),
+    closeVfsTypeReadsWithin(QUIT_CLOSE_CAP_MS),
+  ]);
   await Promise.all([
     callAsync(shutdownFsIPC),
     callAsync(shutdownDescriptionImageIPC),
     callAsync(shutdownDbIPC),
     // Cancel+kill any in-flight scan/clone worker so no SDK child process leaks.
     callAsync(shutdownLoreWorker),
-    callAsync(() => shutdownLoreIPC({ callsStillRunning: !branchPushesIdle })),
+    callAsync(() =>
+      shutdownLoreIPC({
+        callsStillRunning: !branchPushesIdle || !vfsTypeReadsIdle,
+      })
+    ),
     callAsync(shutdownAutoUpdaterIPC),
   ]);
   // After the workers stop, so their last records reach the journal.

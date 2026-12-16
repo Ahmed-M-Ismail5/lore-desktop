@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
+import {
+  LoreFileAction,
+  type LoreRepositoryInstanceVfs,
+} from "@lore-vcs/sdk/types/enums";
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { commonFolder } from "@renderer/utils/commonFolder";
 import { createIsInScope } from "@renderer/utils/createIsInScope";
@@ -47,6 +50,9 @@ export interface SliceRepository {
   // admission lives outside the mount, so its absence reads as "virtual"
   // (main's GET_REPOSITORY_PATH handler). Same refresh rule as activeViewRules.
   isVirtualized?: boolean;
+  // From repositoryInstanceList, set after the load (setRepositoryVfsType);
+  // UNKNOWN when the instance isn't registered or the read failed or timed out.
+  vfsType?: LoreRepositoryInstanceVfs;
   // From REPOSITORY_DATA event (only present when the repo has a remote)
   orgName: string | null;
   serverUrl: string | null;
@@ -439,6 +445,17 @@ const repositoriesSlice = createSlice({
       const repo = state.list[action.payload];
       if (repo) repo.isFavorite = !repo.isFavorite;
     },
+    setRepositoryVfsType: (
+      state,
+      action: PayloadAction<{
+        repositoryPath: string;
+        vfsType: LoreRepositoryInstanceVfs;
+      }>
+    ) => {
+      const repo =
+        state.list[hashRepositoryPath(action.payload.repositoryPath)];
+      if (repo) repo.vfsType = action.payload.vfsType;
+    },
     // Used by scanRepositoryMiddleware to flip scanState outside the scan
     // thunk's pending/fulfilled lifecycle (e.g. counting → unscanned).
     setRepositoryScanState: (
@@ -670,6 +687,7 @@ const repositoriesSlice = createSlice({
             action.payload.isVirtualized === undefined
               ? previous?.isVirtualized
               : action.payload.isVirtualized,
+          vfsType: previous?.vfsType,
           isFavorite: previous?.isFavorite,
           fileCount: action.payload.fileCount ?? previous?.fileCount,
           lastScannedAt: carriedLastScannedAt,
@@ -1061,6 +1079,7 @@ export const {
   updateRevisionLocal,
   toggleLocalFavorite,
   setRepositoryScanState,
+  setRepositoryVfsType,
   addUnscannedChanges,
   setRepositoryFileCount,
   setRepoLastUpdated,

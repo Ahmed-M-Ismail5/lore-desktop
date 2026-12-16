@@ -5,6 +5,7 @@ import { electronAPI } from "@electron-toolkit/preload";
 import { ipcEvent } from "@shared/ipcEvents";
 import { contextBridge, ipcRenderer } from "electron";
 
+import type { LoreRepositoryInstanceVfs } from "@lore-vcs/sdk/types/enums";
 import type { AppSettings, RuntimeSettings } from "@shared/appSettings";
 import type { ChangelogEntry, UpdateStatus } from "@shared/autoUpdater";
 import type { BranchPushBatch } from "@shared/branchPushes";
@@ -92,6 +93,11 @@ export interface Api {
     path: string;
     isValidRepositoryPath: boolean;
     isVirtualized: boolean;
+  }>;
+  // repositoryPath is main's loaded repository the answer is for ("" for none).
+  getRepositoryVfsType(): Promise<{
+    repositoryPath: string;
+    vfsType: LoreRepositoryInstanceVfs;
   }>;
   getPathBasename(path: string): Promise<string>;
   normalizeRepositoryPath(path: string): Promise<string>;
@@ -335,6 +341,8 @@ const api: Api = {
   // FS commands
   getRepositoryPath: (path) =>
     ipcRenderer.invoke(ipcEvent.GET_REPOSITORY_PATH, path),
+  getRepositoryVfsType: () =>
+    ipcRenderer.invoke(ipcEvent.GET_REPOSITORY_VFS_TYPE),
   getPathBasename: (path) =>
     ipcRenderer.invoke(ipcEvent.GET_PATH_BASENAME, path),
   normalizeRepositoryPath: (path) =>

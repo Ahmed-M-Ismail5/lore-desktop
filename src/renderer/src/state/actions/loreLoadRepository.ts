@@ -43,8 +43,11 @@ import {
 import { clearAuthIdentity } from "./clearAuthIdentity";
 import { repositoryLoadReadsDone } from "./repositoryLoadReadsDone";
 import { adoptRepositoryScopedState } from "../adoptRepositoryScopedState";
+import {
+  setRepositoryVfsType,
+  type SliceRepository,
+} from "../slices/repositoriesSlice";
 
-import type { SliceRepository } from "../slices/repositoriesSlice";
 import type { RootState } from "../store";
 import type {
   LoreAuthLocalUserInfoArgs,
@@ -201,6 +204,23 @@ async function readIsVirtualized(): Promise<SliceRepository["isVirtualized"]> {
   } catch {
     return undefined;
   }
+}
+
+// Not awaited: the instance list can take seconds. The IPC reply always lands
+// after the load's fulfilled action has created the entry it updates.
+function readVfsTypeInBackground(
+  repositoryPath: string,
+  dispatch: (action: ReturnType<typeof setRepositoryVfsType>) => unknown
+): void {
+  Promise.resolve()
+    .then(() => window.api.getRepositoryVfsType())
+    .then((result) => {
+      if (result.repositoryPath !== repositoryPath) return;
+      dispatch(
+        setRepositoryVfsType({ repositoryPath, vfsType: result.vfsType })
+      );
+    })
+    .catch(() => {});
 }
 
 let latestRequestId: string | null = null;
@@ -1053,6 +1073,9 @@ export const loreLoadRepository = createAsyncThunk<
 
       if (!operationSettledByCaller) {
         settleLoaded(operation, activate !== false);
+      }
+      if (activate !== false) {
+        readVfsTypeInBackground(repositoryPath, thunkAPI.dispatch);
       }
       return {
         id: (statusRevision as LoreRepositoryStatusRevisionEvent).data

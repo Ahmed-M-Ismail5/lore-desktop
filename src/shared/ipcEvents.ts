@@ -3,6 +3,7 @@
 
 export enum ipcEvent {
   GET_REPOSITORY_PATH = "repository:path",
+  GET_REPOSITORY_VFS_TYPE = "repository:vfs-type",
   GET_PATH_BASENAME = "repository:path-basename",
   NORMALIZE_REPOSITORY_PATH = "repository:normalize-path",
   GET_REPOSITORY_FS = "repository:fs",

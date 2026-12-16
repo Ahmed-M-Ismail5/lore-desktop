@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import {
+  LoreEventTag,
+  LoreRepositoryInstanceVfs,
+} from "@lore-vcs/sdk/types/enums";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { detectLocalOnlyFromConfig } from "./loreLoadRepository";
+import { setRepositoryVfsType } from "../slices/repositoriesSlice";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
@@ -2018,6 +2022,96 @@ describe("active view rules", () => {
 
     expect(readRules).not.toHaveBeenCalled();
     expect(rulesOf(result)).toBeUndefined();
+  });
+});
+
+describe("VFS type", () => {
+  const load = async ({
+    activate,
+    getRepositoryVfsType,
+  }: {
+    activate?: boolean;
+    getRepositoryVfsType: () => Promise<unknown>;
+  }) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const readVfsType = vi.fn(getRepositoryVfsType);
+    const dispatch = vi.fn();
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getActiveViewRules: () => Promise.resolve({ repositoryPath: "" }),
+      getRepositoryVfsType: readVfsType,
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    await loreLoadRepository({ path: REPO_PATH, localOnly: true, activate })(
+      dispatch as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+    // The background read is a microtask chain; one macrotask drains it.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const vfsDispatches = dispatch.mock.calls
+      .map(([action]) => action as { type?: string; payload?: unknown })
+      .filter((action) => action?.type === setRepositoryVfsType.type);
+    return { readVfsType, vfsDispatches };
+  };
+
+  it("stores main's answer for the loaded repository after the load", async () => {
+    const { vfsDispatches } = await load({
+      getRepositoryVfsType: () =>
+        Promise.resolve({
+          repositoryPath: REPO_PATH,
+          vfsType: LoreRepositoryInstanceVfs.SWFS,
+        }),
+    });
+
+    expect(vfsDispatches).toEqual([
+      setRepositoryVfsType({
+        repositoryPath: REPO_PATH,
+        vfsType: LoreRepositoryInstanceVfs.SWFS,
+      }),
+    ]);
+  });
+
+  it("ignores an answer for another repository", async () => {
+    const { vfsDispatches } = await load({
+      getRepositoryVfsType: () =>
+        Promise.resolve({
+          repositoryPath: "/another/repository",
+          vfsType: LoreRepositoryInstanceVfs.FUSE,
+        }),
+    });
+
+    expect(vfsDispatches).toEqual([]);
+  });
+
+  it("does not ask for a load that does not activate the repository", async () => {
+    const { readVfsType } = await load({
+      activate: false,
+      getRepositoryVfsType: () =>
+        Promise.resolve({
+          repositoryPath: REPO_PATH,
+          vfsType: LoreRepositoryInstanceVfs.SWFS,
+        }),
+    });
+
+    expect(readVfsType).not.toHaveBeenCalled();
   });
 });
 

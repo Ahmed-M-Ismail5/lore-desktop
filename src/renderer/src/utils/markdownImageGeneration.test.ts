@@ -24,9 +24,8 @@ describe("getMarkdownImageGeneration", () => {
   });
 
   it("changes descendant image URLs when only the parent directory is deleted", async () => {
-    const { getMarkdownImageGeneration } = await import(
-      "./markdownImageGeneration"
-    );
+    const { getMarkdownImageGeneration } =
+      await import("./markdownImageGeneration");
     const before = getMarkdownImageGeneration("/repo", "docs/logo.png");
     const other = getMarkdownImageGeneration("/repo", "img/a.png");
     emit(null, { added: [], modified: [], deleted: ["/repo/docs"] });
@@ -38,9 +37,8 @@ describe("getMarkdownImageGeneration", () => {
 
   it("matches watcher events to image lookups on Windows regardless of casing", async () => {
     vi.stubGlobal("navigator", { platform: "Win32" });
-    const { getMarkdownImageGeneration } = await import(
-      "./markdownImageGeneration"
-    );
+    const { getMarkdownImageGeneration } =
+      await import("./markdownImageGeneration");
     const before = getMarkdownImageGeneration("C:\\Repo", "docs/logo.png");
     emit(null, {
       added: [],
@@ -77,9 +75,8 @@ describe("getMarkdownImageGeneration", () => {
   });
 
   it("advances the epoch when the tracked-path table is bounded", async () => {
-    const { getMarkdownImageGeneration } = await import(
-      "./markdownImageGeneration"
-    );
+    const { getMarkdownImageGeneration } =
+      await import("./markdownImageGeneration");
     const before = getMarkdownImageGeneration("/repo", "logo.png");
     const added = Array.from({ length: 5001 }, (_, i) => `/repo/other/${i}`);
     emit(null, { added, modified: [], deleted: [] });

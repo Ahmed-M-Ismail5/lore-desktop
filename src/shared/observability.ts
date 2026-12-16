@@ -104,7 +104,20 @@ export type ObservabilityRecordPayload =
   | {
       kind: "metaChange";
       outcome: "received" | "droppedOwnWrite" | "droppedInFlight";
-    };
+    }
+  | LongTasksPayload;
+
+export const LONG_TASK_THRESHOLD_MS = 200;
+
+// One minute of renderer long tasks over LONG_TASK_THRESHOLD_MS, in whole ms; duringOperations
+// counts, per kind, the long tasks seen while an operation of that kind was open.
+export interface LongTasksPayload {
+  kind: "longTasks";
+  count: number;
+  totalMs: number;
+  longestMs: number;
+  duringOperations: Partial<Record<OperationKind, number>>;
+}
 
 // Only the dedicated consent path may write these; the generic app-settings
 // save strips them, because plugins share window.api.

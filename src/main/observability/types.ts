@@ -324,6 +324,20 @@ export type WindowUnresponsiveRecord = {
     }
 );
 
+// Local only, like the other freeze records. One minute of the window's own
+// long tasks over thresholdMs, which is above the browser's 50 ms long-task floor.
+export interface RendererLongTasksRecord {
+  kind: "rendererLongTasks";
+  schemaVersion: 1;
+  timestamp: string;
+  windowKind: WindowKind;
+  thresholdMs: number;
+  count: number;
+  totalMs: number;
+  longestMs: number;
+  duringOperations: Partial<Record<OperationKind, number>>;
+}
+
 // Local only, until remote reporting of process loss is designed.
 export interface ProcessGoneRecord {
   kind: "processGone";
@@ -435,6 +449,7 @@ export type ObservabilityRecord =
   | ProcessSampleRecord
   | MainStallRecord
   | WindowUnresponsiveRecord
+  | RendererLongTasksRecord
   | StuckCommandRecord
   | UnfinishedCommandRecord
   | AbandonedCommandRecord

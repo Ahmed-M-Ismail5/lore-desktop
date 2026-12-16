@@ -9,6 +9,9 @@ import {
   isOperationKind,
   isOperationTrigger,
   isStepName,
+  isWriteOperationKind,
+  OPERATION_READ_TIMEOUT_MS,
+  OPERATION_WRITE_TIMEOUT_MS,
 } from "@shared/observabilityOperations";
 
 import { branchesBucket, filesBucket, revisionsBucket } from "./buckets";
@@ -43,12 +46,6 @@ const OWNS_GRACE_MS = 10_000;
 // grace window and collision refusal; older keys are treated as unknown. The
 // open limit (8/s plus a burst of 32) allows ~112 opens in one grace window.
 const RECENT_PER_SENDER = 256;
-
-const WRITE_KINDS: Record<string, true> = Object.assign(Object.create(null), {
-  switchBranch: true,
-  sync: true,
-  commit: true,
-});
 
 interface Context {
   fileCount?: number;
@@ -163,8 +160,8 @@ function validMetaKinds(
 
 export function createOperationRegistry(deps: OperationRegistryDeps) {
   const maxOpenPerSender = deps.maxOpenPerSender ?? 64;
-  const readTimeoutMs = deps.readTimeoutMs ?? 120_000;
-  const writeTimeoutMs = deps.writeTimeoutMs ?? 900_000;
+  const readTimeoutMs = deps.readTimeoutMs ?? OPERATION_READ_TIMEOUT_MS;
+  const writeTimeoutMs = deps.writeTimeoutMs ?? OPERATION_WRITE_TIMEOUT_MS;
 
   // Keyed by slotOf(sender, key): the key is renderer-controlled, and
   // qualifying it by sender keeps one window's keys out of another's reach.
@@ -360,7 +357,7 @@ export function createOperationRegistry(deps: OperationRegistryDeps) {
         (openBySender[sender] ??= []).push(slot);
         entry.cancelTimeout = deps.schedule(
           () => guard(() => abandon(entry), undefined),
-          WRITE_KINDS[kind] ? writeTimeoutMs : readTimeoutMs
+          isWriteOperationKind(kind) ? writeTimeoutMs : readTimeoutMs
         );
         return true;
       }, false);

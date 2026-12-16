@@ -351,6 +351,20 @@ describe("local-only kinds", () => {
     ["dod2: window responsive", responsive],
     ["stuck: stuck command", stuckCommand],
     ["stuck: unfinished command", unfinishedCommand],
+    [
+      "longtask: renderer long tasks",
+      {
+        kind: "rendererLongTasks",
+        schemaVersion: 1,
+        timestamp: new Date(0).toISOString(),
+        windowKind: "main",
+        thresholdMs: 200,
+        count: 2,
+        totalMs: 700,
+        longestMs: 450,
+        duringOperations: { branchExplorer: 2 },
+      } satisfies ObservabilityRecord,
+    ],
     ["abandoned: abandoned command", abandonedCommand],
     ["gone: process gone", processGone],
   ])(

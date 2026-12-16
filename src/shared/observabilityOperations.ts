@@ -15,6 +15,16 @@ export const OPERATION_KINDS = [
 ] as const;
 export type OperationKind = (typeof OPERATION_KINDS)[number];
 
+// Main abandons an operation that stays open this long; the renderer stops
+// counting it as open at the same point.
+export const OPERATION_READ_TIMEOUT_MS = 120_000;
+export const OPERATION_WRITE_TIMEOUT_MS = 900_000;
+const WRITE_OPERATION_KINDS = [
+  "switchBranch",
+  "sync",
+  "commit",
+] as const satisfies readonly OperationKind[];
+
 export const OPERATION_TRIGGERS = [
   "user",
   "fsChange",
@@ -70,3 +80,4 @@ export const isOperationTrigger = guardFor(OPERATION_TRIGGERS);
 export const isStepName = guardFor(STEP_NAMES);
 export const isIpcStepChannel = guardFor(IPC_STEP_CHANNELS);
 export const isMetaChangeKind = guardFor(META_CHANGE_KINDS);
+export const isWriteOperationKind = guardFor(WRITE_OPERATION_KINDS);

@@ -191,9 +191,7 @@ describe("protocol", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("Content-Type")).toBe("image/png");
       expect(response.headers.get("Content-Length")).toBe("15");
-      expect(response.headers.get("Cache-Control")).toBe(
-        "private, no-cache"
-      );
+      expect(response.headers.get("Cache-Control")).toBe("private, no-cache");
       expect(response.headers.get("ETag")).toBeTruthy();
     });
 
@@ -246,7 +244,9 @@ describe("protocol", () => {
 
     // ref 26435: lore-file must not serve repository metadata.
     it("returns 404 for a path inside repository metadata", async () => {
-      vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath(".lore/config"));
+      vi.mocked(resolveInsideDirectory).mockResolvedValue(
+        repoPath(".lore/config")
+      );
 
       initProtocolHandlers(vi.fn(() => REPO));
 
@@ -277,7 +277,9 @@ describe("protocol", () => {
       const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
       Object.defineProperty(process, "platform", { value: "win32" });
       try {
-        vi.mocked(resolveInsideDirectory).mockResolvedValue(repoPath("a/b.png"));
+        vi.mocked(resolveInsideDirectory).mockResolvedValue(
+          repoPath("a/b.png")
+        );
         vi.mocked(lstat).mockRejectedValueOnce(new Error("EPERM"));
 
         initProtocolHandlers(vi.fn(() => REPO));

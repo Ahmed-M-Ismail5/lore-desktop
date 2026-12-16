@@ -1,8 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { NOOP_OPERATION, openOperation } from "../operation";
+import {
+  NOOP_OPERATION,
+  openOperation,
+  operationKindsOverlapping,
+  resetOpenOperationsForTests,
+} from "../operation";
 
+import type { OperationHandle } from "../operation";
 import type { StepName } from "@shared/observabilityOperations";
 
 // No step names are listed yet, so the step timer is tested with stand-ins.
@@ -43,6 +49,7 @@ const KEY_PATTERN = /^[0-9A-Za-z_-]{1,64}$/;
 
 beforeEach(() => {
   vi.useRealTimers();
+  resetOpenOperationsForTests();
   mockOpen = vi.fn().mockResolvedValue(true);
   mockRecord = vi.fn();
   installApi({
@@ -568,5 +575,352 @@ describe("settleWhenVisible", () => {
     expect(settledRecords()).toEqual([
       expect.objectContaining({ outcome: "cancelled" }),
     ]);
+  });
+});
+
+// Kinds open just after now, so an operation that closed now is not listed.
+function openOperationKinds() {
+  const after = performance.now() + 1;
+  return operationKindsOverlapping(after, after);
+}
+
+describe("open operation kinds", () => {
+  const endings: [string, (op: OperationHandle) => void][] = [
+    ["settled", (op) => op.settle("ok")],
+    ["settled with an error", (op) => op.settle("error")],
+    ["cancelled", (op) => op.settle("cancelled")],
+    ["superseded", (op) => op.supersededBy(openOperation("sync", "user"))],
+    ["superseded by an inert handle", (op) => op.supersededBy(NOOP_OPERATION)],
+    [
+      "settled when visible",
+      (op) => {
+        op.settleWhenVisible("ok");
+        op.markFirstVisible();
+      },
+    ],
+  ];
+
+  it("lists a kind while an operation of it is open", () => {
+    const op = openOperation("branchesList", "user");
+
+    expect(openOperationKinds()).toEqual(["branchesList"]);
+    op.settle("ok");
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it.each(endings)("counts down exactly once when %s", (_name, end) => {
+    const first = openOperation("historyList", "user");
+    const second = openOperation("historyList", "user");
+
+    end(first);
+    end(first);
+    first.settle("ok");
+    first.supersededBy(second);
+    expect(openOperationKinds()).toContain("historyList");
+
+    second.settle("ok");
+    second.settle("ok");
+    expect(openOperationKinds()).not.toContain("historyList");
+
+    const third = openOperation("historyList", "user");
+    expect(openOperationKinds()).toContain("historyList");
+    third.settle("ok");
+    expect(openOperationKinds()).not.toContain("historyList");
+  });
+
+  it("counts down when a settle-when-visible times out", () => {
+    vi.useFakeTimers();
+    const op = openOperation("commit", "user");
+
+    op.settleWhenVisible("ok", 100);
+    expect(openOperationKinds()).toEqual(["commit"]);
+    vi.advanceTimersByTime(100);
+    expect(openOperationKinds()).toEqual([]);
+    op.settle("ok");
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it("never attributes to an open main refused", async () => {
+    mockOpen.mockResolvedValue(false);
+    const start = performance.now();
+    const refused = openOperation("expandFolder", "user");
+
+    await flush();
+    refused.settle("ok");
+    expect(operationKindsOverlapping(start, performance.now() + 1)).toEqual([]);
+  });
+
+  it("drops the interval of an open main refuses after the handle settled", async () => {
+    let answer: (accepted: boolean) => void = () => {};
+    mockOpen.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      })
+    );
+    const start = performance.now();
+    const refused = openOperation("expandFolder", "user");
+    refused.settle("ok");
+    expect(operationKindsOverlapping(start, performance.now() + 1)).toEqual([
+      "expandFolder",
+    ]);
+
+    answer(false);
+    await flush();
+    expect(operationKindsOverlapping(start, performance.now() + 1)).toEqual([]);
+  });
+
+  it("drops the interval of an open main refuses after the timeout released it", async () => {
+    vi.useFakeTimers();
+    let answer: (accepted: boolean) => void = () => {};
+    mockOpen.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      })
+    );
+    const start = performance.now();
+    openOperation("branchesList", "user");
+    vi.advanceTimersByTime(120_000);
+    expect(operationKindsOverlapping(start, start + 1)).toEqual([
+      "branchesList",
+    ]);
+
+    answer(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(operationKindsOverlapping(start, start + 1)).toEqual([]);
+  });
+
+  it("keeps the interval of an open main accepts after the handle settled", async () => {
+    let answer: (accepted: boolean) => void = () => {};
+    mockOpen.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      })
+    );
+    const start = performance.now();
+    const op = openOperation("expandFolder", "user");
+    op.settle("ok");
+
+    answer(true);
+    await flush();
+    expect(operationKindsOverlapping(start, performance.now() + 1)).toEqual([
+      "expandFolder",
+    ]);
+    op.settle("ok");
+    expect(operationKindsOverlapping(start, performance.now() + 1)).toEqual([
+      "expandFolder",
+    ]);
+  });
+
+  it("counts down once when main refuses the open, also if it settles later", async () => {
+    mockOpen.mockResolvedValue(false);
+    const refused = openOperation("expandFolder", "user");
+    mockOpen.mockResolvedValue(true);
+    const accepted = openOperation("expandFolder", "user");
+
+    await flush();
+    expect(openOperationKinds()).toEqual(["expandFolder"]);
+    refused.settle("ok");
+    expect(openOperationKinds()).toEqual(["expandFolder"]);
+    accepted.settle("ok");
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it("counts down when the open call rejects", async () => {
+    mockOpen.mockRejectedValue(new Error("gone"));
+    openOperation("sync", "user");
+
+    await flush();
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it("does not count an open without the bridge", () => {
+    installApi(undefined);
+    const op = openOperation("sync", "user");
+
+    expect(openOperationKinds()).toEqual([]);
+    op.settle("ok");
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it("does not count NOOP_OPERATION", () => {
+    NOOP_OPERATION.settle("ok");
+    NOOP_OPERATION.supersededBy(NOOP_OPERATION);
+
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it("stops counting a never-settled read operation after 120 s", () => {
+    vi.useFakeTimers();
+    openOperation("branchesList", "user");
+
+    vi.advanceTimersByTime(119_999);
+    expect(openOperationKinds()).toEqual(["branchesList"]);
+    vi.advanceTimersByTime(1);
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it("stops counting a never-settled write operation after 900 s", () => {
+    vi.useFakeTimers();
+    openOperation("commit", "user");
+
+    vi.advanceTimersByTime(899_999);
+    expect(openOperationKinds()).toEqual(["commit"]);
+    vi.advanceTimersByTime(1);
+    expect(openOperationKinds()).toEqual([]);
+  });
+
+  it("releases once when settled before the timeout, and the timer does not release again", () => {
+    vi.useFakeTimers();
+    const first = openOperation("historyList", "user");
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    const second = openOperation("historyList", "user");
+
+    first.settle("ok");
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    expect(openOperationKinds()).toEqual(["historyList"]);
+    vi.advanceTimersByTime(60_000);
+    expect(openOperationKinds()).toEqual([]);
+    second.settle("ok");
+    expect(openOperationKinds()).toEqual([]);
+  });
+});
+
+describe("operationKindsOverlapping", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("lists an operation that settled after the task ended", () => {
+    const t0 = performance.now();
+    const op = openOperation("branchesList", "user");
+    vi.advanceTimersByTime(400);
+    op.settle("ok");
+
+    expect(operationKindsOverlapping(t0 + 10, t0 + 310)).toEqual([
+      "branchesList",
+    ]);
+  });
+
+  it("does not list an operation opened after the task ended", () => {
+    const t0 = performance.now();
+    vi.advanceTimersByTime(400);
+    const op = openOperation("branchesList", "user");
+
+    expect(operationKindsOverlapping(t0, t0 + 300)).toEqual([]);
+    op.settle("ok");
+    expect(operationKindsOverlapping(t0, t0 + 300)).toEqual([]);
+  });
+
+  it("does not list an operation that settled before the task started", () => {
+    const t0 = performance.now();
+    openOperation("sync", "user").settle("ok");
+    vi.advanceTimersByTime(100);
+
+    expect(operationKindsOverlapping(t0 + 50, t0 + 100)).toEqual([]);
+  });
+
+  it("lists an operation still open as open until now", () => {
+    const t0 = performance.now();
+    openOperation("commit", "user");
+    vi.advanceTimersByTime(2000);
+
+    expect(operationKindsOverlapping(t0 + 1000, t0 + 1300)).toEqual(["commit"]);
+  });
+
+  it("stops listing an operation at main's deadline when its release timer runs late", () => {
+    let now = performance.now();
+    const t0 = now;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      openOperation("branchesList", "user");
+      // Busy renderer: the clock passes the deadline before the timer runs.
+      now = t0 + 130_000;
+      expect(operationKindsOverlapping(t0 + 119_000, t0 + 119_500)).toEqual([
+        "branchesList",
+      ]);
+      expect(operationKindsOverlapping(t0 + 125_000, t0 + 125_500)).toEqual([]);
+
+      vi.runOnlyPendingTimers();
+      expect(operationKindsOverlapping(t0 + 125_000, t0 + 125_500)).toEqual([]);
+      expect(operationKindsOverlapping(t0 + 119_000, t0 + 119_500)).toEqual([
+        "branchesList",
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("forgets a late-released operation two minutes after its deadline, even behind a later one", () => {
+    let now = performance.now();
+    const t0 = now;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      openOperation("branchesList", "user");
+      now = t0 + 110_000;
+      const later = openOperation("historyList", "user");
+      // Past the first one's deadline, before its release timer has run.
+      now = t0 + 125_000;
+      later.settle("ok");
+      vi.runOnlyPendingTimers();
+      expect(operationKindsOverlapping(t0 + 100, t0 + 200)).toEqual([
+        "branchesList",
+      ]);
+
+      now = t0 + 120_000 + 120_001;
+      expect(operationKindsOverlapping(t0 + 100, t0 + 200)).toEqual([]);
+      expect(operationKindsOverlapping(t0 + 124_000, t0 + 124_500)).toEqual([
+        "historyList",
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("lists an operation released by the timeout only until the timeout", () => {
+    const t0 = performance.now();
+    openOperation("branchesList", "user");
+    vi.advanceTimersByTime(130_000);
+
+    expect(operationKindsOverlapping(t0 + 119_000, t0 + 119_500)).toEqual([
+      "branchesList",
+    ]);
+    expect(operationKindsOverlapping(t0 + 120_001, t0 + 121_000)).toEqual([]);
+  });
+
+  it("lists each kind once, however many overlap", () => {
+    const t0 = performance.now();
+    openOperation("sync", "user").settle("ok");
+    openOperation("sync", "user");
+    openOperation("historyList", "user").settle("ok");
+
+    expect(operationKindsOverlapping(t0, t0).sort()).toEqual([
+      "historyList",
+      "sync",
+    ]);
+  });
+
+  it("forgets closed operations after two minutes", () => {
+    const t0 = performance.now();
+    openOperation("sync", "user").settle("ok");
+
+    vi.advanceTimersByTime(120_000);
+    expect(operationKindsOverlapping(t0, t0)).toEqual(["sync"]);
+    vi.advanceTimersByTime(1);
+    expect(operationKindsOverlapping(t0, t0)).toEqual([]);
+  });
+
+  it("keeps at most the 1000 most recently closed operations", () => {
+    const t0 = performance.now();
+    openOperation("sync", "user").settle("ok");
+    for (let i = 0; i < 999; i++) {
+      openOperation("historyList", "user").settle("ok");
+    }
+    expect(operationKindsOverlapping(t0, t0)).toContain("sync");
+
+    openOperation("historyList", "user").settle("ok");
+    expect(operationKindsOverlapping(t0, t0)).toEqual(["historyList"]);
   });
 });

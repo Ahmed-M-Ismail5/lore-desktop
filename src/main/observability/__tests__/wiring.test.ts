@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ipcEvent } from "@shared/ipcEvents";
-import { app, powerMonitor } from "electron";
+import { app, BrowserWindow, powerMonitor } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -165,7 +165,7 @@ vi.mock("electron", () => ({
     ]),
   },
   dialog: { showMessageBox: vi.fn() },
-  BrowserWindow: { getFocusedWindow: vi.fn() },
+  BrowserWindow: { getFocusedWindow: vi.fn(), fromWebContents: vi.fn() },
   powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
 }));
 
@@ -1714,6 +1714,47 @@ describe("freeze detection", () => {
       ["main", "unresponsive"],
       ["main", "closedWhileUnresponsive"],
     ]);
+  });
+});
+
+describe("longtask: renderer long tasks", () => {
+  it("longtask: journals a valid payload with the sender's window kind, never sending it", async () => {
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+    const win = new EventEmitter();
+    setWindowKind(win, "about");
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(
+      win as unknown as Electron.BrowserWindow
+    );
+
+    sendRecord(ipcMain, 41, {
+      kind: "longTasks",
+      count: 2,
+      totalMs: 700,
+      longestMs: 450,
+      duringOperations: { sync: 1 },
+    });
+    await runtime.shutdown(0);
+
+    expect(BrowserWindow.fromWebContents).toHaveBeenCalledWith({ id: 41 });
+    expect(
+      journalRecords().filter((r) => r.kind === "rendererLongTasks")
+    ).toEqual([
+      expect.objectContaining({
+        kind: "rendererLongTasks",
+        windowKind: "about",
+        thresholdMs: 200,
+        count: 2,
+        totalMs: 700,
+        longestMs: 450,
+        duringOperations: { sync: 1 },
+      }),
+    ]);
+    const sentKinds = vi
+      .mocked(fake.provider.record)
+      .mock.calls.map(([r]) => (r as { kind?: string }).kind);
+    expect(sentKinds).not.toContain("rendererLongTasks");
   });
 });
 

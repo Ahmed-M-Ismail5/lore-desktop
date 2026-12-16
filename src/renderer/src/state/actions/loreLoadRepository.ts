@@ -595,10 +595,7 @@ export const loreLoadRepository = createAsyncThunk<
         isLocalOnly = localOnly;
       } else if (persistedEntry?.isLocalOnly) {
         isLocalOnly = true;
-      } else if (
-        persistedEntry &&
-        remoteConfirmedThisSession[repositoryKey]
-      ) {
+      } else if (persistedEntry && remoteConfirmedThisSession[repositoryKey]) {
         isLocalOnly = false;
       } else {
         const detected = await readLocalOnlyFromConfig(
@@ -607,7 +604,8 @@ export const loreLoadRepository = createAsyncThunk<
         );
         isLocalOnly = detected ?? false;
         // An inconclusive read (undefined) stays retryable.
-        if (detected === false) remoteConfirmedThisSession[repositoryKey] = true;
+        if (detected === false)
+          remoteConfirmedThisSession[repositoryKey] = true;
         // Before any auth call: a browser sign-in can't be undone.
         if (isSupersededLoad()) {
           markSuperseded();

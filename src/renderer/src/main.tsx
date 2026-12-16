@@ -27,12 +27,14 @@ import { WorkspaceViewRequestModalConnected } from "./components/connected/Works
 import { ConsoleHeader } from "./components/ConsoleHeader";
 import { GlobalStyles } from "./components/GlobalStyles";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { startLongTaskObserver } from "./observability/longTasks";
 import { bootStore } from "./state/bootStore";
 import { history, store } from "./state/store";
 import "./utils/monacoWorkers";
 
 import type { CssProps } from "./theme/styles";
 
+startLongTaskObserver();
 void bootStore();
 
 document.getElementsByTagName("html")[0].className = highDensityThemeClass;

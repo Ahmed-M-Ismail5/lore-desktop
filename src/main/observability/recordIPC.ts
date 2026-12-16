@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { ipcEvent } from "@shared/ipcEvents";
-import { isIpcStepChannel, isStepName } from "@shared/observabilityOperations";
+import {
+  isIpcStepChannel,
+  isStepName,
+  OPERATION_KINDS,
+} from "@shared/observabilityOperations";
 import log from "electron-log";
 
 import type { OperationStep } from "./types";
+import type { OperationKind } from "@shared/observabilityOperations";
 
 type RecordListener = (event: Electron.IpcMainEvent, payload: unknown) => void;
 
@@ -17,6 +22,12 @@ type RepositoryContextFields = {
 
 type SettledOutcome = "ok" | "error" | "cancelled";
 type FirstUsableScreen = "tree" | "repositoryList";
+export interface LongTasksMinute {
+  count: number;
+  totalMs: number;
+  longestMs: number;
+  duringOperations: Partial<Record<OperationKind, number>>;
+}
 export type MetaChangeOutcome =
   | "received"
   | "droppedOwnWrite"
@@ -58,6 +69,8 @@ export interface ObservabilityRecordHandlers {
   onFirstUsable(senderId: string, at: number, screen: FirstUsableScreen): void;
   onStateSaveSend(sendMs: number): void;
   onMetaChange(outcome: MetaChangeOutcome): void;
+  // sender is the raw event sender, so main can tell which window it is.
+  onLongTasks(sender: unknown, minute: LongTasksMinute): void;
 }
 
 export interface ObservabilityRecordOptions {
@@ -88,7 +101,8 @@ type ParsedRecord =
   | { kind: "operationSuperseded"; operationId: string; by: string }
   | { kind: "firstUsable"; at: number; screen: FirstUsableScreen }
   | { kind: "stateSaveSend"; sendMs: number }
-  | { kind: "metaChange"; outcome: MetaChangeOutcome };
+  | { kind: "metaChange"; outcome: MetaChangeOutcome }
+  | { kind: "longTasks"; minute: LongTasksMinute };
 
 interface SenderState {
   tokens: number;
@@ -105,6 +119,16 @@ const MAX_CONTEXT_VALUE = 1e9;
 const CONTEXT_FIELDS = ["fileCount", "headRevision", "branchCount"] as const;
 const OPAQUE_ID = /^[0-9A-Za-z_-]{1,64}$/;
 const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+const MAX_LONG_TASKS = 10_000;
+// Ten minutes of blocking, so a minute that ran long still fits.
+const MAX_LONG_TASKS_TOTAL_MS = 60_000 * 10;
+// The renderer sends at most one report per minute, plus one at page hide.
+const LONG_TASKS_CAPACITY = 3;
+const LONG_TASKS_REFILL_PER_SECOND = 2 / 60;
+const OPERATION_KIND_SET: Record<string, true> = Object.assign(
+  Object.create(null),
+  Object.fromEntries(OPERATION_KINDS.map((k) => [k, true]))
+);
 
 function isSettledOutcome(v: unknown): v is SettledOutcome {
   return v === "ok" || v === "error" || v === "cancelled";
@@ -116,6 +140,62 @@ function isFirstUsableScreen(v: unknown): v is FirstUsableScreen {
 
 function isMetaChangeOutcome(v: unknown): v is MetaChangeOutcome {
   return v === "received" || v === "droppedOwnWrite" || v === "droppedInFlight";
+}
+
+function isBoundedInt(value: unknown, max: number): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= max
+  );
+}
+
+// An unknown operation kind rejects the payload rather than being skipped, so
+// a sender cannot smuggle free text through the keys. Keys are checked one at a
+// time, so an oversized map is rejected at its first bad key, not copied first.
+function parseDuringOperations(
+  value: unknown,
+  count: number
+): Partial<Record<OperationKind, number>> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const during: Partial<Record<OperationKind, number>> = Object.create(null);
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    if (!(key in OPERATION_KIND_SET)) return null;
+    const n = record[key];
+    if (!isBoundedInt(n, count)) return null;
+    during[key as OperationKind] = n;
+  }
+  return during;
+}
+
+function isLongTasksPayload(payload: unknown): boolean {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    !Array.isArray(payload) &&
+    (payload as { kind?: unknown }).kind === "longTasks"
+  );
+}
+
+function parseLongTasks(record: Record<string, unknown>): ParsedRecord | null {
+  const { count, totalMs, longestMs } = record;
+  if (!isBoundedInt(count, MAX_LONG_TASKS) || count === 0) return null;
+  if (!isBoundedInt(totalMs, MAX_LONG_TASKS_TOTAL_MS)) return null;
+  if (!isBoundedInt(longestMs, totalMs)) return null;
+  const duringOperations = parseDuringOperations(
+    record.duringOperations,
+    count
+  );
+  if (!duringOperations) return null;
+  return {
+    kind: "longTasks",
+    minute: { count, totalMs, longestMs, duringOperations },
+  };
 }
 
 let registered: {
@@ -268,6 +348,8 @@ function parseRecord(payload: unknown): ParsedRecord | null {
       return isMetaChangeOutcome(record.outcome)
         ? { kind: "metaChange", outcome: record.outcome }
         : null;
+    case "longTasks":
+      return parseLongTasks(record);
     default:
       return parseOperationRecord(record);
   }
@@ -275,6 +357,7 @@ function parseRecord(payload: unknown): ParsedRecord | null {
 
 function dispatch(
   handlers: ObservabilityRecordHandlers,
+  sender: unknown,
   senderId: string,
   parsed: ParsedRecord
 ): void {
@@ -323,6 +406,8 @@ function dispatch(
       return handlers.onStateSaveSend(parsed.sendMs);
     case "metaChange":
       return handlers.onMetaChange(parsed.outcome);
+    case "longTasks":
+      return handlers.onLongTasks(sender, parsed.minute);
   }
 }
 
@@ -388,6 +473,11 @@ export function initObservabilityRecordIPC(
     capacity: opts.capacity ?? DEFAULT_CAPACITY,
     refillPerSecond: opts.refillPerSecond ?? DEFAULT_REFILL_PER_SECOND,
   });
+  const longTasksLimiter = createSenderRateLimiter({
+    now,
+    capacity: LONG_TASKS_CAPACITY,
+    refillPerSecond: LONG_TASKS_REFILL_PER_SECOND,
+  });
 
   // Reason only: payload contents are untrusted and may carry paths.
   const warnRejected = (state: SenderState, key: string, reason: string) => {
@@ -409,12 +499,21 @@ export function initObservabilityRecordIPC(
         warnRejected(state, key, "rate limited");
         return;
       }
+      // Before parsing, so a flood of long-task payloads is turned away without
+      // being validated; a malformed one still spends its sender's token.
+      if (
+        isLongTasksPayload(payload) &&
+        !longTasksLimiter.takeToken(longTasksLimiter.stateFor(sender, key))
+      ) {
+        warnRejected(state, key, "long tasks rate limited");
+        return;
+      }
       const parsed = parseRecord(payload);
       if (!parsed) {
         warnRejected(state, key, "malformed payload");
         return;
       }
-      dispatch(handlers, key, parsed);
+      dispatch(handlers, sender, key, parsed);
     } catch (e) {
       logger.warn(
         `[observability] ${ipcEvent.OBSERVABILITY_RECORD} handler failed: ${(e as Error)?.message}`

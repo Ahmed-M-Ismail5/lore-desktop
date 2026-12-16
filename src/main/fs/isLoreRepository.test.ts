@@ -6,8 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { isLoreRepository } from "./isLoreRepository";
 
-const { repositoryStatus, hasRepositoryMarkerAsync, MockLoreError } = vi.hoisted(
-  () => ({
+const { repositoryStatus, hasRepositoryMarkerAsync, MockLoreError } =
+  vi.hoisted(() => ({
     repositoryStatus: vi.fn(),
     hasRepositoryMarkerAsync: vi.fn(async () => false),
     MockLoreError: class extends Error {
@@ -18,8 +18,7 @@ const { repositoryStatus, hasRepositoryMarkerAsync, MockLoreError } = vi.hoisted
         super("lore error");
       }
     },
-  })
-);
+  }));
 
 vi.mock("../utils/repositoryMarker", () => ({ hasRepositoryMarkerAsync }));
 
@@ -70,14 +69,18 @@ describe("isLoreRepository", () => {
   });
 
   it("is false for a plain folder, where the SDK throws a non-transient LoreError", async () => {
-    withThrow(new MockLoreError(1, { errorCode: LoreErrorCode.REPOSITORY_NOT_FOUND }));
+    withThrow(
+      new MockLoreError(1, { errorCode: LoreErrorCode.REPOSITORY_NOT_FOUND })
+    );
 
     expect(await isLoreRepository("/plain/folder")).toBe(false);
   });
 
   it("propagates REPOSITORY_NOT_FOUND when the folder has a repository marker", async () => {
     hasRepositoryMarkerAsync.mockResolvedValueOnce(true);
-    withThrow(new MockLoreError(1, { errorCode: LoreErrorCode.REPOSITORY_NOT_FOUND }));
+    withThrow(
+      new MockLoreError(1, { errorCode: LoreErrorCode.REPOSITORY_NOT_FOUND })
+    );
 
     await expect(isLoreRepository("/marked")).rejects.toBeInstanceOf(
       MockLoreError
@@ -86,7 +89,9 @@ describe("isLoreRepository", () => {
 
   it("stays pending while the marker lookup is pending", async () => {
     hasRepositoryMarkerAsync.mockReturnValueOnce(new Promise(() => {}));
-    withThrow(new MockLoreError(1, { errorCode: LoreErrorCode.REPOSITORY_NOT_FOUND }));
+    withThrow(
+      new MockLoreError(1, { errorCode: LoreErrorCode.REPOSITORY_NOT_FOUND })
+    );
 
     const outcome = await Promise.race([
       isLoreRepository("/stalled"),

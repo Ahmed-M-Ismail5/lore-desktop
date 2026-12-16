@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 
 import { lore } from "@lore-vcs/sdk";
 import { ipcEvent } from "@shared/ipcEvents";
-import { app, powerMonitor } from "electron";
+import { app, BrowserWindow, powerMonitor } from "electron";
 
 import { createCommandTimeline } from "./commandTimeline";
 import { createGrantConfirmer, defaultShowMessageBox } from "./confirmGrant";
@@ -25,6 +25,7 @@ import {
   initObservabilityRecordIPC,
   shutdownObservabilityRecordIPC,
 } from "./recordIPC";
+import { createRendererLongTasks } from "./rendererLongTasks";
 import { createRepositoryContextStore } from "./repositoryContext";
 import { createSharedStoreLookup } from "./sharedStore";
 import { createStallDetector, parseStallThresholdMs } from "./stallDetector";
@@ -124,6 +125,17 @@ function workerLifecycleRecord(
   };
 }
 
+function windowKindOfSender(sender: unknown): WindowKind {
+  try {
+    const window = BrowserWindow.fromWebContents(
+      sender as Electron.WebContents
+    );
+    return window ? windowKindOf(window) : "other";
+  } catch {
+    return "other";
+  }
+}
+
 async function viewScopeOf(root: string): Promise<ViewScope> {
   try {
     const view = await readActiveViewRules(root);
@@ -215,6 +227,12 @@ export function createObservabilityRuntime(opts: {
   const metaChanges = createMetaChangeCounts({
     emit: (record) => observability.record(record),
     nowIso,
+  });
+
+  const longTasks = createRendererLongTasks({
+    emit: (record) => observability.record(record),
+    nowIso,
+    kindOfSender: windowKindOfSender,
   });
 
   const processSampler = createProcessSampler({
@@ -520,6 +538,7 @@ export function createObservabilityRuntime(opts: {
           startup.markFirstUsable(sender, at, screen),
         onStateSaveSend: (sendMs) => stateSaves.addSend(sendMs),
         onMetaChange: (outcome) => metaChanges.add(outcome),
+        onLongTasks: (sender, minute) => longTasks.add(sender, minute),
       });
       openLimiter = createSenderRateLimiter({
         now,

@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { hiResNow } from "@renderer/utils/hiResNow";
+import {
+  isWriteOperationKind,
+  OPERATION_READ_TIMEOUT_MS,
+  OPERATION_WRITE_TIMEOUT_MS,
+} from "@shared/observabilityOperations";
 
 import type {
   IpcStepChannel,
@@ -113,6 +118,127 @@ function generateKey(): string {
 // unbound key anyway, so this only saves the sends.
 interface HandleState {
   key: string | undefined;
+  // The timeline the open was recorded in; unset once released or never
+  // recorded.
+  timeline?: OperationTimeline;
+  interval?: OpenInterval;
+  releaseTimer?: ReturnType<typeof setTimeout>;
+}
+
+// Times are performance.now(), the clock of PerformanceEntry.startTime;
+// hiResNow adds timeOrigin and must not be compared with them.
+interface OpenInterval {
+  kind: OperationKind;
+  openedAt: number;
+  // When main abandons the operation. A busy renderer can run the release
+  // timer late, so attribution never reaches past this.
+  deadline: number;
+  closedAt?: number;
+}
+
+interface OperationTimeline {
+  open: OpenInterval[];
+  // Ordered by closedAt, so the oldest are pruned from the front.
+  closed: OpenInterval[];
+}
+
+// Long tasks are delivered shortly after they end; closed intervals only need
+// to outlive that delay.
+const CLOSED_INTERVAL_RETENTION_MS = 120_000;
+const MAX_CLOSED_INTERVALS = 1000;
+
+let timeline: OperationTimeline = { open: [], closed: [] };
+
+function pruneClosed(target: OperationTimeline, now: number): void {
+  const cutoff = now - CLOSED_INTERVAL_RETENTION_MS;
+  let drop = Math.max(0, target.closed.length - MAX_CLOSED_INTERVALS);
+  while (
+    drop < target.closed.length &&
+    (target.closed[drop].closedAt ?? now) < cutoff
+  ) {
+    drop++;
+  }
+  if (drop > 0) target.closed.splice(0, drop);
+}
+
+function countOpen(kind: OperationKind, state: HandleState): void {
+  // Main abandons an unsettled operation at this timeout; counting it longer
+  // would attribute later long tasks to it.
+  const timeoutMs = isWriteOperationKind(kind)
+    ? OPERATION_WRITE_TIMEOUT_MS
+    : OPERATION_READ_TIMEOUT_MS;
+  const openedAt = performance.now();
+  const interval: OpenInterval = {
+    kind,
+    openedAt,
+    deadline: openedAt + timeoutMs,
+  };
+  timeline.open.push(interval);
+  state.timeline = timeline;
+  state.interval = interval;
+  const timer = setTimeout(() => releaseCount(state, true), timeoutMs);
+  (timer as { unref?: () => void }).unref?.();
+  state.releaseTimer = timer;
+}
+
+// A refused open is discarded: main never recorded the operation, so no long
+// task is attributed to it. The refusal can arrive after the handle settled, so
+// a kept interval stays referenced until then.
+function releaseCount(state: HandleState, keepInterval: boolean): void {
+  const { timeline: target, interval } = state;
+  if (!target || !interval) return;
+  clearTimeout(state.releaseTimer);
+  state.releaseTimer = undefined;
+  const now = performance.now();
+  if (interval.closedAt === undefined) {
+    const index = target.open.indexOf(interval);
+    if (index >= 0) target.open.splice(index, 1);
+    if (keepInterval) {
+      const closedAt = Math.min(now, interval.deadline);
+      interval.closedAt = closedAt;
+      // A late release closes at its deadline, possibly before intervals
+      // already listed; pruning walks from the front, so order by closedAt.
+      let at = target.closed.length;
+      while (at > 0 && (target.closed[at - 1].closedAt ?? 0) > closedAt) at--;
+      target.closed.splice(at, 0, interval);
+    }
+  } else if (!keepInterval) {
+    const index = target.closed.indexOf(interval);
+    if (index >= 0) target.closed.splice(index, 1);
+  }
+  if (!keepInterval) {
+    state.timeline = undefined;
+    state.interval = undefined;
+  }
+  pruneClosed(target, now);
+}
+
+// Kinds with an operation open at any point in [start, end], on the
+// performance.now() clock; an operation still open counts as open until now,
+// or until main's deadline for it if that came first.
+export function operationKindsOverlapping(
+  start: number,
+  end: number
+): OperationKind[] {
+  pruneClosed(timeline, performance.now());
+  const kinds: Partial<Record<OperationKind, true>> = {};
+  for (const list of [timeline.open, timeline.closed]) {
+    for (const { kind, openedAt, closedAt, deadline } of list) {
+      if (
+        openedAt <= end &&
+        Math.min(closedAt ?? Infinity, deadline) >= start
+      ) {
+        kinds[kind] = true;
+      }
+    }
+  }
+  return Object.keys(kinds) as OperationKind[];
+}
+
+// Replaces the timeline, so releases of handles from earlier tests do not
+// reach the new one.
+export function resetOpenOperationsForTests(): void {
+  timeline = { open: [], closed: [] };
 }
 
 function createHandle(
@@ -137,6 +263,7 @@ function createHandle(
 
   const finish = (): void => {
     done = true;
+    releaseCount(state, true);
     settleOnVisible = false;
     if (settleTimer !== undefined) clearTimeout(settleTimer);
     settleTimer = undefined;
@@ -281,6 +408,7 @@ function createHandle(
 function requestOpen(request: OpenOperationRequest, state: HandleState): void {
   const goInert = (): void => {
     state.key = undefined;
+    releaseCount(state, false);
   };
   try {
     const open = bridge()?.openObservabilityOperation;
@@ -304,6 +432,7 @@ export function openOperation(
   const openedAt = hiResNow();
   const key = generateKey();
   const state: HandleState = { key };
+  countOpen(kind, state);
   const request: OpenOperationRequest = { key, kind, trigger };
   const cause = opts?.cause?.id();
   if (cause !== undefined) request.cause = cause;

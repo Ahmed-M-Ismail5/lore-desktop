@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ipcEvent } from "@shared/ipcEvents";
+import { OPERATION_KINDS } from "@shared/observabilityOperations";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -43,6 +44,7 @@ function setup(opts: { capacity?: number; refillPerSecond?: number } = {}) {
     onFirstUsable: vi.fn(),
     onStateSaveSend: vi.fn(),
     onMetaChange: vi.fn(),
+    onLongTasks: vi.fn(),
   };
   const log = { warn: vi.fn() };
   let clock = 1_000;
@@ -516,5 +518,177 @@ describe("operation and session payloads", () => {
     t.send({ kind: "operationCached", operationId: OP });
     expect(t.handlers.onMetaChange).toHaveBeenCalledTimes(1);
     expect(t.handlers.onOperationCached).not.toHaveBeenCalled();
+  });
+});
+
+describe("longtask: longTasks payloads", () => {
+  const valid = {
+    kind: "longTasks",
+    count: 3,
+    totalMs: 900,
+    longestMs: 400,
+    duringOperations: { branchExplorer: 2, sync: 1 },
+  };
+
+  it("longtask: delivers a valid payload with its sender, dropping extra keys", () => {
+    const t = setup();
+    t.send({ ...valid, path: "/secret/repo", extra: 1 });
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(1);
+    const [sender, minute] = t.handlers.onLongTasks.mock.calls[0];
+    expect(sender).toBe(t.sender);
+    expect(minute).toEqual({
+      count: 3,
+      totalMs: 900,
+      longestMs: 400,
+      duringOperations: { branchExplorer: 2, sync: 1 },
+    });
+    expect(Object.keys(minute)).toEqual([
+      "count",
+      "totalMs",
+      "longestMs",
+      "duringOperations",
+    ]);
+  });
+
+  it("longtask: accepts the field limits", () => {
+    const t = setup();
+    t.send({
+      ...valid,
+      count: 10_000,
+      totalMs: 600_000,
+      longestMs: 600_000,
+      duringOperations: {},
+    });
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a zero count", { count: 0 }],
+    ["a fractional count", { count: 1.5 }],
+    ["a negative count", { count: -1 }],
+    ["an over-cap count", { count: 10_001 }],
+    ["a string count", { count: "3" }],
+    ["a fractional totalMs", { totalMs: 900.5 }],
+    ["an over-cap totalMs", { totalMs: 600_001, longestMs: 400 }],
+    ["a negative totalMs", { totalMs: -1 }],
+    ["a missing totalMs", { totalMs: undefined }],
+    ["a longestMs above totalMs", { longestMs: 901 }],
+    ["a fractional longestMs", { longestMs: 400.5 }],
+    ["a NaN count", { count: NaN }],
+    ["an infinite count", { count: Infinity }],
+    ["a NaN totalMs", { totalMs: NaN }],
+    ["an infinite totalMs", { totalMs: Infinity }],
+    ["a NaN longestMs", { longestMs: NaN }],
+    ["a negative longestMs", { longestMs: -1 }],
+    ["a missing longestMs", { longestMs: undefined }],
+    ["missing operation counts", { duringOperations: undefined }],
+    ["an array of operation counts", { duringOperations: [1] }],
+    ["null operation counts", { duringOperations: null }],
+    ["an unknown operation kind", { duringOperations: { "/repo/path": 1 } }],
+    ["a prototype key", { duringOperations: JSON.parse('{"__proto__": 1}') }],
+    ["a per-kind count above count", { duringOperations: { sync: 4 } }],
+    ["a fractional per-kind count", { duringOperations: { sync: 0.5 } }],
+    ["a string per-kind count", { duringOperations: { sync: "1" } }],
+  ])("longtask: rejects %s", (_label, override) => {
+    const t = setup();
+    t.send({ ...valid, ...override });
+    expect(t.handlers.onLongTasks).not.toHaveBeenCalled();
+    expect(t.log.warn).toHaveBeenCalledTimes(1);
+    expect(String(t.log.warn.mock.calls[0][0])).toContain("malformed");
+  });
+
+  it("longtask: shares the per-sender rate limit", () => {
+    const t = setup({ capacity: 2, refillPerSecond: 0 });
+    t.send({ kind: "metaChange", outcome: "received" });
+    t.send(valid);
+    t.send(valid);
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(1);
+    expect(String(t.log.warn.mock.calls[0][0])).toContain("rate limited");
+  });
+
+  it("longtask: limits reports per sender to three, refilling two a minute", () => {
+    const t = setup();
+    const other = fakeSender(2);
+    for (let i = 0; i < 4; i++) t.send(valid);
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(3);
+    expect(String(t.log.warn.mock.calls[0][0])).toContain(
+      "long tasks rate limited"
+    );
+
+    t.send({ kind: "metaChange", outcome: "received" });
+    t.send({ kind: "stateSaveSend", sendMs: 5 });
+    expect(t.handlers.onMetaChange).toHaveBeenCalledTimes(1);
+    expect(t.handlers.onStateSaveSend).toHaveBeenCalledTimes(1);
+
+    t.send(valid, other);
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(4);
+    expect(t.handlers.onLongTasks.mock.calls[3][0]).toBe(other);
+
+    t.advance(29_000);
+    t.send(valid);
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(4);
+    t.advance(1_000);
+    t.send(valid);
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(5);
+  });
+
+  it("longtask: a malformed report spends a long tasks token, since the limit is taken before parsing", () => {
+    const t = setup();
+    for (let i = 0; i < 3; i++) t.send({ ...valid, count: 0 });
+    expect(String(t.log.warn.mock.calls[0][0])).toContain("malformed");
+    t.send(valid);
+    expect(t.handlers.onLongTasks).not.toHaveBeenCalled();
+    t.advance(30_000);
+    t.send(valid);
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it("longtask: a report past the long tasks limit is turned away without being parsed", () => {
+    const t = setup();
+    for (let i = 0; i < 3; i++) t.send(valid);
+    const parsed = vi.fn(() => 3);
+    t.send({
+      ...valid,
+      get count() {
+        return parsed();
+      },
+    });
+    expect(parsed).not.toHaveBeenCalled();
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(3);
+    expect(t.log.warn).toHaveBeenCalledTimes(1);
+    expect(String(t.log.warn.mock.calls[0][0])).toContain(
+      "long tasks rate limited"
+    );
+  });
+
+  it("longtask: rejects an operation map of thousands of keys", () => {
+    const t = setup();
+    const huge: Record<string, number> = {};
+    for (let i = 0; i < 5_000; i++) huge[`kind${i}`] = 1;
+    t.send({ ...valid, duringOperations: huge });
+    expect(t.handlers.onLongTasks).not.toHaveBeenCalled();
+    expect(String(t.log.warn.mock.calls[0][0])).toContain("malformed");
+  });
+
+  it("longtask: stops reading the operation map at the first unknown key", () => {
+    const t = setup();
+    const read = vi.fn(() => 1);
+    const during = { notAKind: 1 } as Record<string, number>;
+    Object.defineProperty(during, "sync", { enumerable: true, get: read });
+    t.send({ ...valid, duringOperations: during });
+    expect(read).not.toHaveBeenCalled();
+    expect(t.handlers.onLongTasks).not.toHaveBeenCalled();
+    expect(t.log.warn).toHaveBeenCalledTimes(1);
+    expect(String(t.log.warn.mock.calls[0][0])).toContain("malformed");
+  });
+
+  it("longtask: accepts a count for every operation kind", () => {
+    const t = setup();
+    const every = Object.fromEntries(OPERATION_KINDS.map((k) => [k, 1]));
+    t.send({ ...valid, duringOperations: every });
+    expect(t.handlers.onLongTasks).toHaveBeenCalledTimes(1);
+    expect(t.handlers.onLongTasks.mock.calls[0][1].duringOperations).toEqual(
+      every
+    );
   });
 });

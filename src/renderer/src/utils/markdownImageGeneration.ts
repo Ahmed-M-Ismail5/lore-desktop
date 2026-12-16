@@ -92,9 +92,7 @@ export const getMarkdownImageGeneration = (
   imagePath: string
 ): string => {
   ensureAttached();
-  const key = normalizeKey(
-    toRepositoryFullPath(repositoryPath, imagePath)
-  );
+  const key = normalizeKey(toRepositoryFullPath(repositoryPath, imagePath));
   let ancestors = 0;
   for (let i = key.indexOf("/", 1); i !== -1; i = key.indexOf("/", i + 1)) {
     ancestors += treeGenerations[key.slice(0, i)] ?? 0;

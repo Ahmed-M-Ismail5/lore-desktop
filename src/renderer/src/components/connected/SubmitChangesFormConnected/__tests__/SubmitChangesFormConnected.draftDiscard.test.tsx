@@ -62,18 +62,23 @@ vi.mock("@epicgames/eds-react", async (importOriginal) => ({
     onChange,
     onBlur,
     label,
+    error,
   }: {
     value?: string;
     onChange?: (e: unknown) => void;
     onBlur?: () => void;
     label?: ReactNode;
+    error?: ReactNode;
   }) => (
-    <input
-      aria-label={String(label)}
-      value={value ?? ""}
-      onChange={onChange}
-      onBlur={onBlur}
-    />
+    <>
+      <input
+        aria-label={String(label)}
+        value={value ?? ""}
+        onChange={onChange}
+        onBlur={onBlur}
+      />
+      {error ? <span role="alert">{error}</span> : null}
+    </>
   ),
 }));
 
@@ -426,9 +431,67 @@ describe("SubmitChangesFormConnected draft lifecycle", () => {
       typeSummary("");
     });
 
-    // Two dispatches are fine: the clear bumps the epoch, whose reset fires
-    // one more (bump-free) empty watch event. The draft must stay gone.
-    expect(clearCommitDraftActions().length).toBeGreaterThanOrEqual(1);
+    expect(clearCommitDraftActions()).toHaveLength(1);
+    expect(store.getState().submitFlow.commitDraft[REPO_ID]).toBeUndefined();
+  });
+
+  it("does not commit when the summary is only whitespace", async () => {
+    const store = makeLoadedStore();
+    const { container } = renderForm(store);
+    recorded = [];
+
+    act(() => {
+      typeSummary("   ");
+    });
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector("form")!);
+      await vi.runAllTimersAsync();
+    });
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "submit.errors.summary.required"
+    );
+    expect(recorded.some((a) => a.type === "lore/revisionCommit/pending")).toBe(
+      false
+    );
+  });
+
+  it("does not persist a whitespace-only draft", () => {
+    const store = makeLoadedStore();
+    const { unmount } = renderForm(store);
+    recorded = [];
+
+    act(() => {
+      typeSummary(" ");
+      vi.advanceTimersByTime(600);
+    });
+    unmount();
+
+    expect(setCommitDraftActions()).toHaveLength(0);
+    expect(store.getState().submitFlow.commitDraft[REPO_ID]).toBeUndefined();
+  });
+
+  it("clears a persisted draft when its summary is replaced by whitespace", () => {
+    const store = makeLoadedStore();
+    act(() => {
+      store.dispatch(
+        setCommitDraft({
+          repositoryId: REPO_ID,
+          summary: "old draft",
+          description: "",
+        })
+      );
+    });
+
+    const { unmount } = renderForm(store);
+    act(() => {
+      typeSummary(" ");
+      vi.advanceTimersByTime(600);
+    });
+    expect(summaryInput().value).toBe(" ");
+    unmount();
+
     expect(store.getState().submitFlow.commitDraft[REPO_ID]).toBeUndefined();
   });
 });

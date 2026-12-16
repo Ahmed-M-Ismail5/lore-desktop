@@ -39,6 +39,14 @@ describe("submitChangesResolver", () => {
     expect(r.values).toEqual({});
   });
 
+  it("rejects a whitespace-only summary with the i18n key", async () => {
+    const r = await run(submitChangesResolver, {
+      summary: " \t\n",
+      description: "",
+    });
+    expect(r.errors.summary?.message).toBe("submit.errors.summary.required");
+  });
+
   it("rejects over-long summary and description", async () => {
     const r = await run(submitChangesResolver, {
       summary: "a".repeat(FIELD_LIMITS.COMMIT_SUMMARY + 1),

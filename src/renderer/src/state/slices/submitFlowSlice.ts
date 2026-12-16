@@ -393,8 +393,7 @@ const submitFlowSlice = createSlice({
     ) => {
       const { repositoryId } = action.payload;
       // Bump only when a draft existed: the form dispatches this on every
-      // empty-fields event, and its epoch effect resets the form — an
-      // unconditional bump would loop reset → watch(empty) → clear → bump.
+      // blank-fields event, and each bump re-renders its epoch subscriber.
       // Invariant for external callers: typing still pending in the form's
       // debounce has no draft entry yet, so a bare dispatch would NOT reset
       // the form — discard or flush the pending draft first.

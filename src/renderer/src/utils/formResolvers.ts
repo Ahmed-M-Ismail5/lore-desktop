@@ -92,7 +92,7 @@ export const submitChangesResolver = createResolver<SubmitChangesFormSchema>(
       requiredError(errors, "summary");
     } else if (typeof values.summary !== "string") {
       addError(errors, "summary", "type", "must be string");
-    } else if (values.summary.length < 1) {
+    } else if (!/\S/.test(values.summary)) {
       addError(
         errors,
         "summary",

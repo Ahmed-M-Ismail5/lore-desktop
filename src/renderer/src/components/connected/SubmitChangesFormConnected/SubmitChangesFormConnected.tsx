@@ -85,6 +85,9 @@ const scanHintStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
 };
 
+const isDraftBlank = (summary?: string, description?: string) =>
+  !summary?.trim() && !description?.trim();
+
 export const SubmitChangesFormConnected = () => {
   const dispatch = useAppDispatch();
   const { t } = useTranslation();
@@ -184,7 +187,7 @@ export const SubmitChangesFormConnected = () => {
     if (!pendingDraftRef.current || !repositoryId) return;
     pendingDraftRef.current = null;
     const { summary, description } = getValues();
-    if (summary || description) {
+    if (!isDraftBlank(summary, description)) {
       dispatch(setCommitDraft({ repositoryId, summary, description }));
     }
   }, [dispatch, getValues, repositoryId]);
@@ -264,13 +267,18 @@ export const SubmitChangesFormConnected = () => {
       // draft unconditionally. Gating this on a pending timer would miss a
       // draft restored from Redux and then deleted without typing first: the
       // stale copy would survive and reappear on the next visit.
-      if (!summary && !description) {
+      if (isDraftBlank(summary, description)) {
         if (draftTimerRef.current !== null) {
           clearTimeout(draftTimerRef.current);
           draftTimerRef.current = null;
         }
         pendingDraftRef.current = null;
         dispatch(clearCommitDraft({ repositoryId }));
+        // This clear is our own, not external: skip the epoch reset so
+        // whitespace the user just typed is not wiped from the fields.
+        clearedEpochRef.current =
+          store.getState().submitFlow.commitDraftClearedEpoch[repositoryId] ??
+          0;
         return;
       }
 
@@ -289,7 +297,7 @@ export const SubmitChangesFormConnected = () => {
         if (!pendingDraftRef.current) return;
         pendingDraftRef.current = null;
         const live = getValues();
-        if (live.summary || live.description) {
+        if (!isDraftBlank(live.summary, live.description)) {
           dispatch(
             setCommitDraft({
               repositoryId,
@@ -310,7 +318,7 @@ export const SubmitChangesFormConnected = () => {
       if (!pendingDraftRef.current || !repositoryId) return;
       pendingDraftRef.current = null;
       const live = getValues();
-      if (live.summary || live.description) {
+      if (!isDraftBlank(live.summary, live.description)) {
         dispatch(
           setCommitDraft({
             repositoryId,
@@ -320,7 +328,7 @@ export const SubmitChangesFormConnected = () => {
         );
       }
     };
-  }, [dispatch, getValues, repositoryId, watch]);
+  }, [dispatch, getValues, repositoryId, store, watch]);
 
   const onSubmit = useCallback(
     async ({ summary, description }: FieldValues) => {

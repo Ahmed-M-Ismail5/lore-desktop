@@ -51,8 +51,9 @@ export const EDITOR_OPTIONS = {
     "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace",
   automaticLayout: true,
   wordWrap: "off" as const,
-  // Enable semantic highlighting for better token coloring
-  // (function calls, class names, etc. via TS worker)
+  // Bracket colors would differ from the highlight.js previews.
+  bracketPairColorization: { enabled: false },
+  // Required for the highlight.js semantic tokens that color the Result panel.
   "semanticHighlighting.enabled": true,
   // Disable features not needed in a conflict resolution editor
   inlayHints: { enabled: "off" as const },

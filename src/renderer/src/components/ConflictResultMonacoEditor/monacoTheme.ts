@@ -3,6 +3,8 @@
 
 import { themeVars } from "@epicgames/eds-react";
 
+import { hljsThemeRules } from "./hljsSemanticTokens";
+
 import type * as monaco from "monaco-editor";
 
 export const CONFLICT_RESULT_THEME = "conflict-result-dark";
@@ -44,16 +46,16 @@ function resolveTranslucentColor(colorVar: string, opacityVar: string): string {
   return `${resolveColor(colorVar).slice(0, 7)}${alphaHex(resolveColor(opacityVar))}`;
 }
 
-// Monaco theme matching the highlight.js "github-dark" palette used in other panels.
-//
-// Monarch tokenizer rules: keyword, identifier, type.identifier, string, number,
-// comment, delimiter, operator, regexp, tag, attribute.name.
-//
-// Semantic token rules (from TS worker): function, method, variable, property,
-// parameter, class, interface, type, enum, enumMember.
-// Semantic tokens override Monarch tokens when both apply.
-//
-// Token `rules` use the github-dark syntax palette (no EDS equivalent).
+// Monaco throws on a token color that is not #RRGGBB[AA], which would abort the
+// editor mount, so an unresolvable EDS value falls back to github-dark's text color.
+export function tokenForeground(cssVar: string): string {
+  const color = resolveColor(cssVar);
+  return /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color) ? color : "#c9d1d9";
+}
+
+// Token colors come from hljsThemeRules, applied to semantic tokens built from
+// the same highlight.js output as the other conflict panels. Monarch tokens and
+// unclassed text use the previews' text color.
 // Editor chrome `colors` use EDS design tokens, resolved to hex at mount time.
 function createConflictResultTheme(): monaco.editor.IStandaloneThemeData {
   const resolve = resolveColor;
@@ -61,79 +63,11 @@ function createConflictResultTheme(): monaco.editor.IStandaloneThemeData {
     base: "vs-dark",
     inherit: false,
     rules: [
-      // ── Default foreground ─────────────────────────────────────────────
-      { token: "", foreground: "c9d1d9" },
-
-      // ── Monarch tokenizer rules ────────────────────────────────────────
-      // Keywords — matches hljs .hljs-keyword (#ff7b72)
-      { token: "keyword", foreground: "ff7b72" },
-
-      // Identifiers — default foreground (hljs leaves most identifiers unstyled)
-      { token: "identifier", foreground: "c9d1d9" },
-
-      // Type-position identifiers (after `:`) — default foreground
-      { token: "type.identifier", foreground: "c9d1d9" },
-
-      // Strings — matches hljs .hljs-string (#a5d6ff)
-      { token: "string", foreground: "a5d6ff" },
-
-      // Numbers — matches hljs .hljs-number (#79c0ff)
-      { token: "number", foreground: "79c0ff" },
-      { token: "number.hex", foreground: "79c0ff" },
-      { token: "number.octal", foreground: "79c0ff" },
-      { token: "number.binary", foreground: "79c0ff" },
-      { token: "number.float", foreground: "79c0ff" },
-
-      // Comments — matches hljs .hljs-comment (#8b949e)
-      { token: "comment", foreground: "8b949e" },
-      { token: "comment.doc", foreground: "8b949e" },
-
-      // Operators — default foreground
-      { token: "operator", foreground: "c9d1d9" },
-
-      // Delimiters — default foreground
-      { token: "delimiter", foreground: "c9d1d9" },
-      { token: "delimiter.bracket", foreground: "c9d1d9" },
-      { token: "delimiter.angle", foreground: "c9d1d9" },
-
-      // Regex — matches hljs .hljs-regexp (#a5d6ff)
-      { token: "regexp", foreground: "a5d6ff" },
-
-      // JSX tags — matches hljs .hljs-name (#7ee787)
-      { token: "tag", foreground: "7ee787" },
-
-      // JSX attributes — matches hljs .hljs-attr (#79c0ff)
-      { token: "attribute.name", foreground: "79c0ff" },
-      { token: "attribute.value", foreground: "a5d6ff" },
-
-      // ── Semantic token rules (from TS worker) ──────────────────────────
-      // These override Monarch tokens when semantic highlighting is enabled.
-
-      // Functions & methods — matches hljs .hljs-title.function_ (#d2a8ff)
-      { token: "function", foreground: "d2a8ff" },
-      { token: "method", foreground: "d2a8ff" },
-
-      // Variables — default foreground
-      { token: "variable", foreground: "c9d1d9" },
-
-      // Properties — default foreground
-      { token: "property", foreground: "c9d1d9" },
-
-      // Parameters — default foreground
-      { token: "parameter", foreground: "c9d1d9" },
-
-      // Class/interface/type names — matches hljs .hljs-built_in (#ffa657)
-      { token: "class", foreground: "ffa657" },
-      { token: "interface", foreground: "ffa657" },
-      // "type" rule matches semantic token; "type.identifier" (more specific) matches Monarch
-      { token: "type", foreground: "ffa657" },
-
-      // Enums — matches hljs .hljs-variable (#79c0ff)
-      { token: "enum", foreground: "79c0ff" },
-      { token: "enumMember", foreground: "79c0ff" },
-
-      // Type parameters — default foreground
-      { token: "typeParameter", foreground: "c9d1d9" },
+      {
+        token: "",
+        foreground: tokenForeground(themeVars.color.foreground.primary),
+      },
+      ...hljsThemeRules,
     ],
     colors: {
       "editor.background": resolve(themeVars.color.neutral[100]),

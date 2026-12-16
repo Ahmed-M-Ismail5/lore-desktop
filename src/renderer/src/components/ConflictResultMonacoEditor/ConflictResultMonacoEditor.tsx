@@ -17,7 +17,12 @@ import {
 import { createTrackedRanges } from "./conflictTrackedRanges";
 import { applyViewZones } from "./conflictViewZones";
 import { containerStyle } from "./containerStyle";
+import { disableModelBracketColors } from "./disableModelBracketColors";
 import { findPlaceholderLineNumbers } from "./findPlaceholderLineNumbers";
+import {
+  HLJS_SEMANTIC_TOKENS_LEGEND,
+  createHljsSemanticTokensBuilder,
+} from "./hljsSemanticTokens";
 import {
   EDITOR_OPTIONS,
   SAVE_DEBOUNCE_MS,
@@ -110,6 +115,9 @@ export const ConflictResultMonacoEditor = memo(
     const insertIdToLineRef = useRef<Record<string, number>>({});
     const prevBlockResolutionsRef = useRef<BlockResolutions | null>(null);
     const filePathRef = useRef(filePath);
+    const buildHljsSemanticTokensRef = useRef(
+      createHljsSemanticTokensBuilder()
+    );
     const isScrollingFromExternal = useRef(false);
 
     const conflictBlocksRef = useRef(conflictBlocks);
@@ -459,6 +467,29 @@ export const ConflictResultMonacoEditor = memo(
           getConflictResultTheme()
         );
         monacoInstance.editor.setTheme(CONFLICT_RESULT_THEME);
+        disposablesRef.current.push(disableModelBracketColors(editor));
+
+        // Monaco's grammars tokenize differently from the highlight.js previews,
+        // so every language is colored from highlight.js tokens instead.
+        disposablesRef.current.push(
+          monacoInstance.languages.registerDocumentSemanticTokensProvider("*", {
+            getLegend: () => HLJS_SEMANTIC_TOKENS_LEGEND,
+            provideDocumentSemanticTokens: (model) =>
+              model === editor.getModel()
+                ? {
+                    data: buildHljsSemanticTokensRef.current(
+                      filePathRef.current,
+                      model.getLinesContent(),
+                      nonConflictDeletedIdsRef.current.flatMap((id) => {
+                        const range = model.getDecorationRange(id);
+                        return range ? [range.startLineNumber] : [];
+                      })
+                    ),
+                  }
+                : null,
+            releaseDocumentSemanticTokens: () => {},
+          })
+        );
 
         // Set initial content
         const model = editor.getModel();
@@ -640,6 +671,7 @@ export const ConflictResultMonacoEditor = memo(
 
       if (didReload) {
         unchangedCacheRef.current = createUnchangedCache();
+        buildHljsSemanticTokensRef.current = createHljsSemanticTokensBuilder();
         isProgrammaticEditRef.current = true;
         try {
           const model = editor.getModel();

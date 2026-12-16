@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { SIDECAR_MIN_WALL_MS } from "./inflightSidecar";
+
+import type { SidecarCommand } from "./inflightSidecar";
 import type {
   StuckCommandRecord,
   StuckLevel,
@@ -32,6 +35,7 @@ export interface StuckCommandsDeps {
   now(): number;
   nowIso(): string;
   inFlight(): WatchedCommand[];
+  sidecar?: { write(commands: SidecarCommand[]): void };
   every?(fn: () => void, ms: number): () => void;
 }
 
@@ -115,13 +119,41 @@ export function createStuckCommands(deps: StuckCommandsDeps) {
       : context;
   }
 
+  // Persists every command in flight for at least SIDECAR_MIN_WALL_MS,
+  // including those the watchdog excludes, with only the abandoned-command fields.
+  function writeSidecar(commands: WatchedCommand[]): void {
+    if (!deps.sidecar) return;
+    try {
+      const at = deps.now();
+      const entries: SidecarCommand[] = [];
+      for (const c of commands) {
+        if (c.wallMs < SIDECAR_MIN_WALL_MS) continue;
+        const entry: SidecarCommand = {
+          command: c.command,
+          lane: c.lane,
+          phase: c.phase,
+          ageMs: Math.max(0, c.ageMs - sleptMsOf(c, at)),
+          startedAt: Math.round(at - c.wallMs),
+          lockWaitWarned: !!c.lockWaitWarned,
+        };
+        const highestLevel = levels.get(c.token);
+        if (highestLevel !== undefined) entry.highestLevel = highestLevel;
+        entries.push(entry);
+      }
+      deps.sidecar.write(entries);
+    } catch {
+      // Diagnostics must never break main.
+    }
+  }
+
   function tick() {
+    let commands: WatchedCommand[] = [];
     try {
       // A tick can run on wake before the resume event arrives, when the sleep
       // is not known yet.
       if (suspendedAt !== undefined) return;
       const now = deps.now();
-      const commands = deps.inFlight();
+      commands = deps.inFlight();
       pruneSleeps(commands, now);
       let recorded = 0;
       for (const c of commands) {
@@ -142,6 +174,8 @@ export function createStuckCommands(deps: StuckCommandsDeps) {
     } catch {
       // Diagnostics must never break main.
     }
+    // After the levels above, so the file holds this tick's highest level.
+    writeSidecar(commands);
   }
 
   return {

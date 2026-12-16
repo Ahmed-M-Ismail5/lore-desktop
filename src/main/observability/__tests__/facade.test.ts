@@ -318,6 +318,18 @@ describe("local-only kinds", () => {
     kind: "unfinishedCommand",
     highestLevel: 1,
   };
+  const abandonedCommand: ObservabilityRecord = {
+    kind: "abandonedCommand",
+    schemaVersion: 1,
+    timestamp: "2026-12-12T00:00:00.000Z",
+    command: "sync",
+    lane: "dedicated-worker",
+    phase: "waiting",
+    ageMs: 42_000,
+    startedAt: 1_765_000_000_000,
+    lockWaitWarned: false,
+    previousSessionEndedApproxAt: "2026-12-11T08:00:00.000Z",
+  };
 
   const processGone: ObservabilityRecord = {
     kind: "processGone",
@@ -339,6 +351,7 @@ describe("local-only kinds", () => {
     ["dod2: window responsive", responsive],
     ["stuck: stuck command", stuckCommand],
     ["stuck: unfinished command", unfinishedCommand],
+    ["abandoned: abandoned command", abandonedCommand],
     ["gone: process gone", processGone],
   ])(
     "%s records reach the journal but never the provider, even with consent and a remote provider",

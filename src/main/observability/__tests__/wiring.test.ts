@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   existsSync,
@@ -27,6 +28,7 @@ import { setWindowKind } from "../windowKinds";
 import { createObservabilityRuntime } from "../wiring";
 
 import type * as ConsentStoreModule from "../../database/consentStore";
+import type * as JournalModule from "../journal";
 import type * as ProcessGoneModule from "../processGone";
 import type * as StuckCommandsModule from "../stuckCommands";
 import type { ObservabilityConsentState } from "@shared/observability";
@@ -48,6 +50,27 @@ const fake = vi.hoisted(() => ({
 }));
 
 vi.mock("../installedProvider", () => ({ installedProvider: fake.provider }));
+
+const journalHooks = vi.hoisted(() => ({
+  onClose: undefined as (() => void) | undefined,
+}));
+
+// Pass-through, so a test can look at the disk while the journal closes.
+vi.mock("../journal", async (importActual) => {
+  const actual = await importActual<typeof JournalModule>();
+  return {
+    ...actual,
+    createJournal: (...args: Parameters<typeof actual.createJournal>) => {
+      const journal = actual.createJournal(...args);
+      const close = journal.close.bind(journal);
+      journal.close = () => {
+        journalHooks.onClose?.();
+        close();
+      };
+      return journal;
+    },
+  };
+});
 
 // The real consentStore pulls in better-sqlite3 through database.ts; only its
 // parser is wanted here.
@@ -1497,6 +1520,79 @@ describe("stuck commands", () => {
     const before = journalRecords().length;
     await vi.advanceTimersByTimeAsync(600_000);
     expect(journalRecords()).toHaveLength(before);
+  });
+});
+
+describe("abandoned commands", () => {
+  it("abandoned: journals a dead instance's commands at start, keeps its own file while commands run and removes it at quit", async () => {
+    // A process that has exited, so its pid is not running.
+    const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+    const deadFile = join(logsDir, `inflight-${deadPid}.json`);
+    writeFileSync(
+      deadFile,
+      JSON.stringify({
+        schemaVersion: 1,
+        truncated: 0,
+        commands: [
+          {
+            command: "branchPush",
+            lane: "dedicated-worker",
+            phase: "waiting",
+            ageMs: 42_000,
+            startedAt: 1_765_000_000_000,
+            lockWaitWarned: true,
+          },
+        ],
+      })
+    );
+    vi.useFakeTimers();
+    vi.mocked(loadConsentState).mockReturnValue(consent("granted", false));
+    const { runtime, ipcMain } = setup({ remote: true });
+    init(runtime, ipcMain);
+    expect(existsSync(deadFile)).toBe(false);
+
+    const ownFile = join(logsDir, `inflight-${process.pid}.json`);
+    runtime.timeline.start("running-cmd", {
+      command: "branchList",
+      lane: "shared-worker",
+      correlationId: "corr-running-cmd",
+      repositoryRoot: logsDir,
+      receivedAt: performance.timeOrigin + performance.now(),
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const sidecar = readFileSync(ownFile, "utf8");
+    expect(sidecar).toContain("branchList");
+    expect(sidecar).not.toContain(logsDir);
+    expect(sidecar).not.toContain("running-cmd");
+
+    let presentWhileJournalCloses: boolean | undefined;
+    journalHooks.onClose = () => {
+      presentWhileJournalCloses = existsSync(ownFile);
+    };
+    try {
+      const done = runtime.shutdown(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await done;
+    } finally {
+      journalHooks.onClose = undefined;
+    }
+    expect(presentWhileJournalCloses).toBe(true);
+    expect(existsSync(ownFile)).toBe(false);
+
+    const records = journalRecords();
+    expect(records.filter((r) => r.kind === "abandonedCommand")).toEqual([
+      expect.objectContaining({
+        command: "branchPush",
+        lane: "dedicated-worker",
+        lockWaitWarned: true,
+        previousSessionEndedApproxAt: expect.any(String),
+      }),
+    ]);
+    expect(records.map((r) => r.kind)).toContain("unfinishedCommand");
+    const sentKinds = vi
+      .mocked(fake.provider.record)
+      .mock.calls.map(([r]) => (r as { kind?: string }).kind);
+    expect(sentKinds).not.toContain("abandonedCommand");
   });
 });
 

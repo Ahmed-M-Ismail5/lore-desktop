@@ -10,6 +10,10 @@ import { app, powerMonitor } from "electron";
 import { createCommandTimeline } from "./commandTimeline";
 import { createGrantConfirmer, defaultShowMessageBox } from "./confirmGrant";
 import { createHandleRegistry } from "./handleRegistry";
+import {
+  createInflightSidecar,
+  recordAbandonedCommands,
+} from "./inflightSidecar";
 import { createJournal, journalFileNameFor, pruneJournals } from "./journal";
 import { createMetaChangeCounts } from "./metaChangeCounts";
 import { createObservability } from "./observability";
@@ -233,11 +237,17 @@ export function createObservabilityRuntime(opts: {
       process.env.LORE_DESKTOP_STALL_THRESHOLD_MS
     ),
   });
+  const sidecar = createInflightSidecar({
+    dir: opts.logsDir,
+    pid: process.pid,
+    log,
+  });
   const stuckCommands = createStuckCommands({
     emit: (record) => observability.record(record),
     now,
     nowIso,
     inFlight: () => timeline.watchInFlight(),
+    sidecar,
   });
   const onSuspendForWatchdog = () => stuckCommands.suspend();
   const onResumeForWatchdog = () => stuckCommands.resume();
@@ -274,6 +284,13 @@ export function createObservabilityRuntime(opts: {
   });
   processSampler.start();
   stallDetector.start();
+  recordAbandonedCommands({
+    dir: opts.logsDir,
+    pid: process.pid,
+    emit: (record) => observability.record(record),
+    nowIso,
+    log,
+  });
   stuckCommands.start();
   try {
     app.on("browser-window-created", onWindowCreated);
@@ -602,6 +619,9 @@ export function createObservabilityRuntime(opts: {
       } catch (err) {
         log.warn("[observability] journal close failed", err);
       }
+      // Only once the unfinishedCommand records are on disk, so a kill during
+      // shutdown still leaves the commands for the next launch.
+      sidecar.remove();
       shutdownIPC();
     },
   };

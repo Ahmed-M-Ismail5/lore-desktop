@@ -400,6 +400,29 @@ export interface UnfinishedCommandRecord extends CommandWaitContext {
   highestLevel?: StuckLevel;
 }
 
+// Local only, like stuckCommand. A command an instance that ended without a
+// clean quit still had in flight, found at the next launch.
+export interface AbandonedCommandRecord {
+  kind: "abandonedCommand";
+  schemaVersion: 1;
+  timestamp: string;
+  command: string;
+  lane: Lane;
+  phase: InFlightCommandSnapshot["phase"];
+  // Excludes time a renderer dialog was open and time the machine slept, as of
+  // the last watchdog tick.
+  ageMs: number;
+  // Epoch ms.
+  startedAt: number;
+  lockWaitWarned: boolean;
+  highestLevel?: StuckLevel;
+  // The in-flight file's last write, so up to one watchdog tick early.
+  previousSessionEndedApproxAt: string;
+  // Newer commands left out of the file to keep it under its size cap; on the
+  // first record from that file only.
+  truncated?: number;
+}
+
 export type ObservabilityRecord =
   | CommandRecord
   | RevisionHistoryBurstRecord
@@ -414,6 +437,7 @@ export type ObservabilityRecord =
   | WindowUnresponsiveRecord
   | StuckCommandRecord
   | UnfinishedCommandRecord
+  | AbandonedCommandRecord
   | ProcessGoneRecord;
 
 export interface JournalSink {

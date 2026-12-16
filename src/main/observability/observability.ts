@@ -23,6 +23,7 @@ const KNOWN_KINDS: Record<string, true> = Object.assign(Object.create(null), {
   windowUnresponsive: true,
   stuckCommand: true,
   unfinishedCommand: true,
+  abandonedCommand: true,
   processGone: true,
 });
 
@@ -38,6 +39,7 @@ const LOCAL_ONLY_KINDS: Record<string, true> = Object.assign(
     windowUnresponsive: true,
     stuckCommand: true,
     unfinishedCommand: true,
+    abandonedCommand: true,
     processGone: true,
   }
 );

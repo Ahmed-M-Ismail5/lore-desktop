@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
 import { createSelector } from "@reduxjs/toolkit";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
 import { ConflictResolutionSide } from "@shared/conflicts";
@@ -20,6 +21,21 @@ export interface RepositoryStatusFileIndexes {
   directoryStagingMap: Record<string, boolean>;
   statusByPath: Record<string, LoreRepositoryStatusFileEventData>;
 }
+
+// A file replaced by a same-named folder (or the reverse) is reported as a
+// delete and an add at one path; the delete must not displace the add. A
+// conflict entry wins regardless, so a delete/modify conflict stays resolvable.
+const replacesIndexedStatus = (
+  existing: LoreRepositoryStatusFileEventData,
+  next: LoreRepositoryStatusFileEventData
+): boolean => {
+  if (next.flagConflict) return true;
+  if (existing.flagConflict) return false;
+  return (
+    existing.action === LoreFileAction.DELETE ||
+    next.action !== LoreFileAction.DELETE
+  );
+};
 
 // Pluck inputs (not the full repo) so scanState/scanScopePath flips don't
 // invalidate this selector's memo or the heavy downstream file-tree selector.
@@ -54,7 +70,10 @@ export const selectLastLoadedRepositoryStatusFileIndexes = createSelector(
 
     // Single pass to build all lookup structures
     for (const statusFile of statusFiles) {
-      statusByPath[statusFile.path] = statusFile;
+      const existing = statusByPath[statusFile.path];
+      if (!existing || replacesIndexedStatus(existing, statusFile)) {
+        statusByPath[statusFile.path] = statusFile;
+      }
 
       // Optimistic overrides take precedence over flagStaged
       const optimisticValue = repoOptimisticStaging[statusFile.path];

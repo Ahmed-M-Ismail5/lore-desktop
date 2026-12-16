@@ -143,3 +143,29 @@ describe("lastLoadedRepositoryFileTreeSelectedFileSelector isBinary", () => {
     expect(file?.rowsCount).toBeGreaterThan(0);
   });
 });
+
+describe("lastLoadedRepositoryFileTreeSelectedFileSelector same-named folder", () => {
+  it("shows a file that replaced a same-named folder as added", () => {
+    const content = new TextEncoder().encode("hello\nworld\n").buffer;
+    const state = buildState({
+      path: "text.txt",
+      file: { content, byteLength: content.byteLength, isBinary: false },
+      action: LoreFileAction.ADD,
+    });
+    const repository = state.repositories.list[REPO_HASH];
+    const statusFiles = [
+      { path: "text.txt", action: LoreFileAction.DELETE, flagConflict: false },
+      ...repository.statusFiles,
+    ] as typeof repository.statusFiles;
+    const file = select({
+      ...state,
+      repositories: {
+        ...state.repositories,
+        list: { [REPO_HASH]: { ...repository, statusFiles } },
+      },
+    } as RootState);
+
+    expect(file?.rows.length).toBeGreaterThan(0);
+    expect(file?.rows.every((r) => r.kind === "line" && r.isInsert)).toBe(true);
+  });
+});

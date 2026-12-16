@@ -290,9 +290,18 @@ export const lastLoadedRepositoryFileTreeSelector = createSelector(
             statusFile.path.match(/\//g)?.length ?? 0;
       }
     }
+    // A delete sharing its path with a surviving entry is a file replaced by a
+    // same-named folder (or the reverse); grafting it would displace that node.
+    const isReplacedDeletion = (
+      statusFile: LoreRepositoryStatusFileEventData
+    ): boolean =>
+      statusFile.action === LoreFileAction.DELETE &&
+      statusByPath[statusFile.path]?.action !== LoreFileAction.DELETE;
     const deletedStatusFiles = hasDeletions
       ? statusFiles
-          .filter((s) => s.action === LoreFileAction.DELETE)
+          .filter(
+            (s) => s.action === LoreFileAction.DELETE && !isReplacedDeletion(s)
+          )
           .sort((a, b) => slashCount[a.path] - slashCount[b.path])
       : [];
 
@@ -513,7 +522,8 @@ export const lastLoadedRepositoryFileTreeSelector = createSelector(
         (s) =>
           s.action === LoreFileAction.DELETE &&
           s.type !== LoreNodeType.DIRECTORY &&
-          s.path.indexOf("/") === -1
+          s.path.indexOf("/") === -1 &&
+          !isReplacedDeletion(s)
       )
       .map<FsNode>((statusFile) => ({
         name: statusFile.path,

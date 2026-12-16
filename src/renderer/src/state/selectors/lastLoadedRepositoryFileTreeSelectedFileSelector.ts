@@ -206,12 +206,8 @@ export const selectedFileDiffIsLoadingSelector = createSelector(
 );
 
 const selectedFileActionSelector = createSelector(
-  [lastLoadedRepositorySelector, fileTreeSelectedPathSelector],
-  (repo, path) => {
-    return (
-      repo?.statusFiles?.find((f) => `/${f.path}` === path)?.action ?? null
-    );
-  }
+  [lastLoadedRepositorySelectedFileStatusSelector],
+  (status) => status?.action ?? null
 );
 
 const highlightedLinesSelector = createSelector(

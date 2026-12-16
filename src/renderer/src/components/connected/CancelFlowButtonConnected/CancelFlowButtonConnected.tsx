@@ -18,7 +18,10 @@ import { criticalDialogTextStyle } from "@renderer/theme/styles";
 import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
 import { memo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { useStore } from "react-redux";
 import { push } from "redux-first-history";
+
+import type { RootState } from "@renderer/state/store";
 
 export const CancelFlowButtonConnected = memo(() => {
   const dispatch = useAppDispatch();
@@ -29,9 +32,13 @@ export const CancelFlowButtonConnected = memo(() => {
   );
   const branchName = useAppSelector(lastLoadedRepositoryBranchNameSelector);
   const hasConflicts = useAppSelector(lastLoadedRepositoryHasConflictsSelector);
+  // Aborting a merge mid-commit would pull state out from under the commit.
+  const isCommitting = useAppSelector((state) => state.revisions.isCommitting);
+  const store = useStore<RootState>();
 
   const handleCancel = useCallback(async () => {
     if (!repositoryId || !repositoryPath) return;
+    if (store.getState().revisions.isCommitting) return;
 
     if (hasConflicts) {
       const dialogResult = await dispatch(
@@ -52,7 +59,10 @@ export const CancelFlowButtonConnected = memo(() => {
         })
       ).unwrap();
 
-      if (dialogResult.response !== ConfirmationDialogResponse.CONFIRM) {
+      if (
+        dialogResult.response !== ConfirmationDialogResponse.CONFIRM ||
+        store.getState().revisions.isCommitting
+      ) {
         return;
       }
 
@@ -77,10 +87,23 @@ export const CancelFlowButtonConnected = memo(() => {
     if (branchName) {
       dispatch(push(buildFileBrowserUrl(repositoryId, branchName)));
     }
-  }, [dispatch, repositoryId, repositoryPath, branchName, hasConflicts, t]);
+  }, [
+    dispatch,
+    repositoryId,
+    repositoryPath,
+    branchName,
+    hasConflicts,
+    store,
+    t,
+  ]);
 
   return (
-    <Button fullWidth variant="solid" onClick={handleCancel}>
+    <Button
+      fullWidth
+      variant="solid"
+      disabled={isCommitting}
+      onClick={handleCancel}
+    >
       {t("cancel")}
     </Button>
   );

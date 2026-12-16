@@ -145,6 +145,7 @@ export const SubmitFlowHeaderMenuConnected = () => {
       }
 
       const { allFiles, stagedFiles } = getFiles();
+      if (store.getState().revisions.isCommitting) return;
       if (key === "unstage-all") {
         if (stagedFiles.length === 0) return;
 
@@ -181,7 +182,10 @@ export const SubmitFlowHeaderMenuConnected = () => {
           })
         ).unwrap();
 
-        if (dialogResult.response === ConfirmationDialogResponse.CONFIRM) {
+        if (
+          dialogResult.response === ConfirmationDialogResponse.CONFIRM &&
+          !store.getState().revisions.isCommitting
+        ) {
           try {
             await dispatch(
               loreFileReset({
@@ -197,7 +201,7 @@ export const SubmitFlowHeaderMenuConnected = () => {
         }
       }
     },
-    [dispatch, repositoryId, repositoryPath, getFiles, t]
+    [dispatch, repositoryId, repositoryPath, getFiles, store, t]
   );
 
   return (
@@ -217,7 +221,7 @@ export const SubmitFlowHeaderMenuConnected = () => {
         <MenuSection>
           <MenuItem
             id="revert-all"
-            disabled={!allCount}
+            disabled={!allCount || isCommitting}
             icon={<ArrowTurnUpLeftIcon css={iconStyle} />}
             css={menuItemStyle}
           >

@@ -63,10 +63,12 @@ import config from "@shared/config";
 import { isRepositoryMetadataPath } from "@shared/fs";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useStore } from "react-redux";
 import { generatePath } from "react-router-dom";
 import { push } from "redux-first-history";
 
 import type { LoreRepositoryStatusFileEventData } from "@lore-vcs/sdk/types/events";
+import type { RootState } from "@renderer/state/store";
 
 const contextMenuWrapperStyle: CssProps = {
   position: "fixed",
@@ -134,6 +136,9 @@ export const FilesTreeContextMenuConnected = () => {
   // A staging change made mid-commit never reaches the commit and is then
   // discarded with optimisticStaging, so staging is locked until it settles.
   const isCommitting = useAppSelector((state) => state.revisions.isCommitting);
+  // Revert unstages before it resets, so it is locked too; the store is read on
+  // click and after the dialog because a dialog can outlive the commit start.
+  const store = useStore<RootState>();
   // Same lookup the tree draws its staged markers from, so the menu cannot
   // contradict them; a local pass over statusFiles would miss optimisticStaging.
   const statusFileIndexes = useAppSelector(
@@ -257,6 +262,8 @@ export const FilesTreeContextMenuConnected = () => {
 
   const onRevertClick = useCallback(
     async (path: string, cb: () => void) => {
+      if (store.getState().revisions.isCommitting) return;
+
       const dialogResult = await dispatch(
         confirmationDialog({
           title: t("filesTree.dialog.reset.title"),
@@ -273,7 +280,10 @@ export const FilesTreeContextMenuConnected = () => {
         })
       ).unwrap();
 
-      if (dialogResult.response === ConfirmationDialogResponse.CONFIRM) {
+      if (
+        dialogResult.response === ConfirmationDialogResponse.CONFIRM &&
+        !store.getState().revisions.isCommitting
+      ) {
         await dispatch(
           loreFileReset({
             paths: [path],
@@ -286,7 +296,7 @@ export const FilesTreeContextMenuConnected = () => {
         cb();
       }
     },
-    [dispatch, repositoryId, repositoryPath, t]
+    [dispatch, repositoryId, repositoryPath, store, t]
   );
 
   const onUnstageClick = useCallback(
@@ -542,7 +552,7 @@ export const FilesTreeContextMenuConnected = () => {
                   css={contextMenuItemStyle}
                   icon={<ArrowTurnUpLeftIcon css={contextMenuIconStyle} />}
                   variant="ghost"
-                  disabled={!hasChanges || isConflict}
+                  disabled={!hasChanges || isConflict || isCommitting}
                   onClick={() => onRevertClick(fullPath, hide)}
                 >
                   {t("revert.changes")}

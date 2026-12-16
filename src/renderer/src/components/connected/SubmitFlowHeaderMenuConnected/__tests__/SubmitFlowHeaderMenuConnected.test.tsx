@@ -17,12 +17,47 @@ import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { Provider } from "react-redux";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SubmitFlowHeaderMenuConnected } from "../SubmitFlowHeaderMenuConnected";
 
 import type { UnknownAction } from "@reduxjs/toolkit";
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
+
+let resolveDialog: (response: number) => void = () => {};
+const resetCalls: unknown[] = [];
+
+vi.mock("@renderer/state/actions/confirmationDialog", () => ({
+  ConfirmationDialogResponse: { CANCEL: 0, CONFIRM: 1 },
+  confirmationDialog: vi.fn(() => () => {
+    const promise = new Promise((resolve) => {
+      resolveDialog = (response) => resolve({ response });
+    });
+    return Object.assign(promise, { unwrap: () => promise });
+  }),
+}));
+
+vi.mock("@renderer/state/actions/loreFileReset", async (importOriginal) => {
+  const original =
+    await importOriginal<Record<string, Record<string, unknown>>>();
+  return {
+    ...original,
+    loreFileReset: Object.assign(
+      vi.fn((arg) => {
+        resetCalls.push(arg);
+        return () => {
+          const promise = Promise.resolve();
+          return Object.assign(promise, { unwrap: () => promise });
+        };
+      }),
+      {
+        pending: original.loreFileReset.pending,
+        fulfilled: original.loreFileReset.fulfilled,
+        rejected: original.loreFileReset.rejected,
+      }
+    ),
+  };
+});
 
 const REPO_PATH = "/repos/submit-flow";
 const REPO_ID = "repo-submit-flow";
@@ -234,5 +269,88 @@ describe("SubmitFlowHeaderMenuConnected commit lock", () => {
     const item = await unstageAllItem();
     expect(item).toBeDefined();
     expect(item?.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  const menuItem = async (key: string) => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "submit-flow-menu-trigger" })
+    );
+    return screen
+      .getAllByRole("menuitem")
+      .find((item) => item.getAttribute("data-key") === key);
+  };
+
+  it("disables Revert all while a commit is running", async () => {
+    const store = mountWithStagedFile();
+    act(() => {
+      store.dispatch(loreRevisionCommit.pending("commit", commitArgs));
+    });
+
+    expect((await menuItem("revert-all"))?.getAttribute("aria-disabled")).toBe(
+      "true"
+    );
+  });
+
+  it("re-enables Revert all after the commit succeeds", async () => {
+    const store = mountWithStagedFile();
+    act(() => {
+      store.dispatch(loreRevisionCommit.pending("commit", commitArgs));
+    });
+    act(() => {
+      store.dispatch(
+        loreRevisionCommit.fulfilled(undefined, "commit", commitArgs)
+      );
+    });
+
+    const item = await menuItem("revert-all");
+    expect(item).toBeDefined();
+    expect(item?.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("re-enables Revert all after the commit fails", async () => {
+    const store = mountWithStagedFile();
+    act(() => {
+      store.dispatch(loreRevisionCommit.pending("commit", commitArgs));
+    });
+    act(() => {
+      store.dispatch(
+        loreRevisionCommit.rejected(new Error("boom"), "commit", commitArgs)
+      );
+    });
+
+    const item = await menuItem("revert-all");
+    expect(item).toBeDefined();
+    expect(item?.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("does not reset when a pre-opened dialog is confirmed mid-commit", async () => {
+    resetCalls.length = 0;
+    const store = mountWithStagedFile();
+    fireEvent.click((await menuItem("revert-all"))!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      store.dispatch(loreRevisionCommit.pending("commit", commitArgs));
+    });
+    await act(async () => {
+      resolveDialog(1);
+    });
+
+    expect(resetCalls).toHaveLength(0);
+  });
+
+  it("resets when the dialog is confirmed with no commit running", async () => {
+    resetCalls.length = 0;
+    mountWithStagedFile();
+    fireEvent.click((await menuItem("revert-all"))!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveDialog(1);
+    });
+
+    expect(resetCalls).toHaveLength(1);
   });
 });

@@ -62,6 +62,14 @@ vi.mock(
   })
 );
 
+vi.mock("react-redux", () => ({
+  useStore: () => ({
+    getState: () => ({
+      revisions: { isCommitting: selectorValues.isCommitting ?? false },
+    }),
+  }),
+}));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));

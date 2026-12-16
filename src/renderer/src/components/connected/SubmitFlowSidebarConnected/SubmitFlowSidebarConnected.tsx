@@ -7,12 +7,13 @@ import { SubmitChangesFormConnected } from "@renderer/components/connected/Submi
 import { SubmitFlowFilesTreeConnected } from "@renderer/components/connected/SubmitFlowFilesTreeConnected";
 import { SubmitFlowHeaderMenuConnected } from "@renderer/components/connected/SubmitFlowHeaderMenuConnected";
 import { FilesTreeSkeleton } from "@renderer/components/FilesTreeSkeleton";
+import { useResizable } from "@renderer/hooks/useResizable";
 import { useAppSelector } from "@renderer/state/hooks";
 import { lastLoadedRepositoryChangesCountSelector } from "@renderer/state/selectors/lastLoadedRepositoryChangesCountSelector";
 import { lastLoadedRepositoryIdSelector } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
 import { resizeHandleStyle } from "@renderer/theme/styles";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CssProps } from "@renderer/theme/styles";
@@ -88,45 +89,14 @@ export const SubmitFlowSidebarConnected = () => {
   const { t } = useTranslation();
   const changesCount = useAppSelector(lastLoadedRepositoryChangesCountSelector);
   const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
-  const handleRef = useRef<HTMLDivElement>(null);
-  const submitFormRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
+  const { targetRef: submitFormRef, handleProps } = useResizable({
+    axis: "vertical",
+    edge: "start",
+    min: SUBMIT_FORM_MIN_HEIGHT,
+    max: SUBMIT_FORM_MAX_HEIGHT,
+  });
   const [treeScrollElement, setTreeScrollElement] =
     useState<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    function onPointerMove(e: PointerEvent) {
-      if (!dragging || !submitFormRef.current) return;
-      if (submitFormRef.current) {
-        const rect = submitFormRef.current.getBoundingClientRect();
-        if (!rect) return;
-        const next = rect.bottom - e.clientY;
-
-        const sidebarHeight = Math.min(
-          Math.max(SUBMIT_FORM_MIN_HEIGHT, next),
-          SUBMIT_FORM_MAX_HEIGHT
-        );
-        submitFormRef.current.style = `height: ${sidebarHeight}px`;
-      }
-    }
-    async function onPointerUp(e: PointerEvent) {
-      if (!dragging) return;
-      setDragging(false);
-      handleRef.current?.releasePointerCapture(e.pointerId);
-    }
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-    };
-  }, [dragging]);
-
-  const onPointerDown = useCallback((e: React.PointerEvent) => {
-    setDragging(true);
-    handleRef.current?.setPointerCapture(e.pointerId);
-  }, []);
 
   return (
     <>
@@ -149,9 +119,9 @@ export const SubmitFlowSidebarConnected = () => {
         <div ref={submitFormRef}>
           <div css={handleWrapperStyle}>
             <div
-              ref={handleRef}
+              {...handleProps}
               css={[resizeHandleStyle, horizontalHandleStyle]}
-              onPointerDown={onPointerDown}
+              aria-label={t("submit.resizeAriaLabel")}
             />
           </div>
           <div css={filesTreeCtasWrapperStyle}>

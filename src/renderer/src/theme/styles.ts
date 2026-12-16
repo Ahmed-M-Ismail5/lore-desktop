@@ -46,6 +46,10 @@ export const resizeHandleStyle: CssProps = {
   "&:hover": {
     background: themeVars.color.transparent.light["035"],
   },
+  "&:focus-visible": {
+    outline: `2px solid ${themeVars.color.border.focus.default}`,
+    outlineOffset: 1,
+  },
 };
 export const alignedItemsWithSpacingStyle: CssProps = {
   display: "flex",

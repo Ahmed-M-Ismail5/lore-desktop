@@ -21,6 +21,10 @@ import {
 } from "@epicgames/eds-react";
 import { PluginListItem } from "@renderer/components/PluginListItem";
 import { useFocusOnClear } from "@renderer/hooks/useFocusOnClear";
+import {
+  preloadResizableSize,
+  useResizable,
+} from "@renderer/hooks/useResizable";
 import { useSetTimeout } from "@renderer/hooks/useSetTimeout";
 import {
   disablePlugin,
@@ -50,6 +54,7 @@ import {
   toggleHideDisabled,
 } from "@renderer/state/slices/pluginsScreenSlice";
 import { spacing } from "@renderer/theme/spacing";
+import { resizeHandleStyle } from "@renderer/theme/styles";
 import { filterPluginsByQuery } from "@renderer/utils/filterPluginsByQuery";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -91,7 +96,11 @@ const bodyStyle: CssProps = {
   minHeight: 0,
 };
 
+const LIST_COLUMN_MIN_WIDTH = 360;
+const LIST_COLUMN_MAX_WIDTH = { windowFraction: 0.5 };
+
 const listColumnStyle: CssProps = {
+  position: "relative",
   display: "flex",
   flexDirection: "column",
   width: "382px",
@@ -219,6 +228,14 @@ const PluginsScreen = () => {
   const dispatch = useAppDispatch();
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const { targetRef: listColumnRef, handleProps: listResizeHandleProps } =
+    useResizable({
+      axis: "horizontal",
+      edge: "end",
+      min: LIST_COLUMN_MIN_WIDTH,
+      max: LIST_COLUMN_MAX_WIDTH,
+      settingKey: "pluginsScreenSidebarWidth",
+    });
 
   const visible = useAppSelector(selectVisiblePlugins);
   const selectedId = useAppSelector(selectSelectedPluginId);
@@ -475,7 +492,7 @@ const PluginsScreen = () => {
         </header>
       </EDSProvider>
       <div css={bodyStyle}>
-        <div css={listColumnStyle}>
+        <div ref={listColumnRef} css={listColumnStyle}>
           {count > 0 && (
             <SearchInput
               variant="lowEmphasis"
@@ -529,6 +546,11 @@ const PluginsScreen = () => {
           <div role="list" aria-label={t("plugins.aria.list")} css={listStyle}>
             {listContent}
           </div>
+          <div
+            {...listResizeHandleProps}
+            css={resizeHandleStyle}
+            aria-label={t("plugins.aria.resizeList")}
+          />
         </div>
         <PluginDetailPaneConnected />
       </div>
@@ -538,6 +560,7 @@ const PluginsScreen = () => {
 
 export const PluginsScreenConnected = () => {
   const open = useAppSelector(selectPluginsScreenOpen);
+  useEffect(() => preloadResizableSize("pluginsScreenSidebarWidth"), []);
   // Mounting fresh on every open is what makes the focus effect run each time.
   return open ? <PluginsScreen /> : null;
 };

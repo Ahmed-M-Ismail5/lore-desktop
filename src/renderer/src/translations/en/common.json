@@ -91,6 +91,7 @@
 
   "global.error": "Something went wrong",
 
+  "sidebar.resizeAriaLabel": "Resize sidebar",
   "sidebar.loading": "Loading sidebar...",
 
   "download": "Download",
@@ -402,6 +403,7 @@
   "submit.unstage.all": "Unstage all",
   "submit.revert.all": "Revert all",
   "submit.filesTree.header": "Changes",
+  "submit.resizeAriaLabel": "Resize submit form",
   "submit.filesTree.incomplete_one": "{{count}} folder could not be read — the list of changes may be incomplete",
   "submit.filesTree.incomplete_other": "{{count}} folders could not be read — the list of changes may be incomplete",
   "submit.filesTree.incomplete.retry": "Reload changes",
@@ -730,6 +732,7 @@
 
   "plugins.aria.screen": "Plugins",
   "plugins.aria.list": "Installed plugins",
+  "plugins.aria.resizeList": "Resize plugin list",
   "plugins.aria.loading": "Loading plugins",
   "plugins.aria.installedCount": "Installed plugin count",
   "plugins.aria.installModal": "Install plugin",

@@ -5,6 +5,7 @@
 
 import { buttonClasses } from "@epicgames/eds-react";
 import { configureStore } from "@reduxjs/toolkit";
+import { resetResizableSessionSizes } from "@renderer/hooks/useResizable";
 import confirmationDialogReducer from "@renderer/state/slices/confirmationDialogSlice";
 import observabilityReducer from "@renderer/state/slices/observabilitySlice";
 import pluginsScreenReducer, {
@@ -95,6 +96,8 @@ let api: {
   pluginMgmtUninstall: ReturnType<typeof vi.fn>;
   pluginMgmtUnlinkDev: ReturnType<typeof vi.fn>;
   pluginMgmtReveal: ReturnType<typeof vi.fn>;
+  loadAppSettings: ReturnType<typeof vi.fn>;
+  saveAppSettings: ReturnType<typeof vi.fn>;
 };
 let originalApi: typeof window.api;
 
@@ -127,6 +130,8 @@ beforeEach(() => {
     pluginMgmtUninstall: vi.fn(() => Promise.resolve()),
     pluginMgmtUnlinkDev: vi.fn(() => Promise.resolve()),
     pluginMgmtReveal: vi.fn(() => Promise.resolve()),
+    loadAppSettings: vi.fn(() => Promise.resolve({})),
+    saveAppSettings: vi.fn(() => Promise.resolve()),
   };
   originalApi = window.api;
   window.api = api as unknown as typeof window.api;
@@ -1054,17 +1059,88 @@ const tabbableInDialog = (root: HTMLElement = screen.getByRole("dialog")) =>
 const findRowMenuButton = (id: string) =>
   within(getRow(id)).findByRole("button", { name: i18n.t("plugins.actions") });
 
+describe("PluginsScreenConnected — list column resize", () => {
+  const getHandle = () =>
+    screen.getByRole("separator", {
+      name: i18n.t("plugins.aria.resizeList"),
+    });
+
+  const getListColumn = () => {
+    const column = getHandle().parentElement!;
+    column.getBoundingClientRect = () =>
+      ({ left: 0, width: parseFloat(column.style.width) || 382 }) as DOMRect;
+    return column;
+  };
+
+  beforeEach(() => {
+    resetResizableSessionSizes();
+    window.innerWidth = 1200;
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
+  });
+
+  it("restores the saved list width when the screen opens", async () => {
+    api.loadAppSettings.mockResolvedValue({ pluginsScreenSidebarWidth: 450 });
+    renderScreen(makeStore());
+
+    await waitFor(() => expect(getListColumn().style.width).toBe("450px"));
+  });
+
+  it("drags the list column within its bounds and saves the width on release", async () => {
+    api.loadAppSettings.mockResolvedValue({ theme: "dark" });
+    renderScreen(makeStore());
+    await flushMutations();
+    const column = getListColumn();
+    const handle = getHandle();
+
+    fireEvent.pointerDown(handle, { pointerId: 1 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 100 });
+    expect(column.style.width).toBe("360px");
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 1100 });
+    expect(column.style.width).toBe("600px");
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 });
+    expect(api.saveAppSettings).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.pointerUp(window, { pointerId: 1 });
+    });
+
+    expect(api.saveAppSettings).toHaveBeenCalledWith({
+      pluginsScreenSidebarWidth: 500,
+    });
+  });
+
+  it("keeps the width chosen this session when the screen is reopened", async () => {
+    const view = renderScreen(makeStore());
+    await flushMutations();
+    getListColumn();
+    const handle = getHandle();
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    await act(async () => {
+      fireEvent.keyUp(handle, { key: "ArrowRight" });
+    });
+    view.unmount();
+
+    api.loadAppSettings.mockResolvedValue({});
+    renderScreen(makeStore());
+
+    expect(getListColumn().style.width).toBe("398px");
+  });
+});
+
 describe("PluginsScreenConnected — focus wrap", () => {
   it("wraps Tab on the last control round to the first", async () => {
     renderScreen(makeStore());
     const lastRowMenu = await findRowMenuButton("devtool");
     const tabbable = tabbableInDialog();
     const first = tabbable[0];
+    const resizeHandle = screen.getByRole("separator", {
+      name: i18n.t("plugins.aria.resizeList"),
+    });
 
     expect(first).toBe(screen.getByTestId("plugins-add-button"));
-    expect(tabbable[tabbable.length - 1]).toBe(lastRowMenu);
+    expect(tabbable.slice(-2)).toEqual([lastRowMenu, resizeHandle]);
 
-    const notPrevented = fireEvent.keyDown(lastRowMenu, { key: "Tab" });
+    const notPrevented = fireEvent.keyDown(resizeHandle, { key: "Tab" });
 
     expect(notPrevented).toBe(false);
     expect(document.activeElement).toBe(first);
@@ -1206,9 +1282,12 @@ describe("PluginsScreenConnected — focus wrap", () => {
     const last = tabbable[tabbable.length - 1];
 
     expect(first).toBe(screen.getByTestId("plugins-add-button"));
-    expect(last).toBe(
-      screen.getByRole("button", { name: i18n.t("plugins.hideDisabled") })
-    );
+    expect(tabbable.slice(-2)).toEqual([
+      screen.getByRole("button", { name: i18n.t("plugins.hideDisabled") }),
+      screen.getByRole("separator", {
+        name: i18n.t("plugins.aria.resizeList"),
+      }),
+    ]);
 
     expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
 

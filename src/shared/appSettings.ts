@@ -8,6 +8,7 @@ export type AppSettings = {
   height?: number;
   isMaximized?: boolean;
   fileBrowserSidebarWidth?: number;
+  pluginsScreenSidebarWidth?: number;
   pendingUpdateVersion?: string;
   observabilityConsent?: ObservabilityConsentChoice;
   observabilityDataListVersion?: number;

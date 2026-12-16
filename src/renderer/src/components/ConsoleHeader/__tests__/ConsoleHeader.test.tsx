@@ -100,6 +100,35 @@ describe("ConsoleHeader in the main window", () => {
     );
   });
 
+  it("sends the height measured from the window bottom once per frame while dragging", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
+    window.innerHeight = 800;
+    const { container } = render(<ConsoleHeader />);
+    const handle = container.firstElementChild
+      ?.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(handle, { pointerId: 1 });
+    expect(handle.hasAttribute("data-resizing")).toBe(true);
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 600 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 500.4 });
+    expect(frames).toHaveLength(1);
+    frames[0](0);
+    expect(setConsoleHeight).toHaveBeenCalledTimes(1);
+    expect(setConsoleHeight).toHaveBeenCalledWith(300);
+
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    expect(handle.hasAttribute("data-resizing")).toBe(false);
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 100 });
+    expect(frames).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
   it("renders the process monitor", () => {
     const { getByLabelText } = render(<ConsoleHeader />);
     act(() => stateCb?.({}, { isExpanded: true, processes: [{ id: "p" }] }));

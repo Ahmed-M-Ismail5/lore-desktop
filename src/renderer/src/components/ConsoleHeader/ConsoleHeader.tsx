@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { TerminalIcon, themeVars } from "@epicgames/eds-react";
+import { useResizable } from "@renderer/hooks/useResizable";
 import { spacing } from "@renderer/theme/spacing";
 import config from "@shared/config";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -31,6 +32,10 @@ const consoleHeaderStyle: CssProps = {
   display: "flex",
   alignItems: "center",
   flex: 1,
+  cursor: "grab",
+  "&[data-resizing]": {
+    cursor: "grabbing",
+  },
 };
 
 const terminalIconStyle: CssProps = {
@@ -38,8 +43,6 @@ const terminalIconStyle: CssProps = {
 };
 
 export const ConsoleHeader = () => {
-  const consoleRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
   const [inset, setInset] = useState<number>(config.consoleHeightMinimized);
 
   useEffect(() => {
@@ -61,38 +64,37 @@ export const ConsoleHeader = () => {
     };
   }, []);
 
-  useEffect(() => {
-    let frame: number | null = null;
-    let pendingHeight: number | null = null;
+  const frameRef = useRef<number | null>(null);
+  const pendingHeightRef = useRef<number | null>(null);
 
-    function flush() {
-      frame = null;
-      if (pendingHeight === null) return;
-      window.api.setConsoleHeight(pendingHeight);
-      pendingHeight = null;
-    }
-
-    function onPointerMove(e: PointerEvent) {
-      if (!dragging) return;
-      pendingHeight = Math.round(window.innerHeight - e.clientY);
-      if (frame === null) {
-        frame = window.requestAnimationFrame(flush);
+  useEffect(
+    () => () => {
+      if (frameRef.current !== null) {
+        window.cancelAnimationFrame(frameRef.current);
       }
-    }
-    function onPointerUp(e: PointerEvent) {
-      if (!dragging) return;
-      setDragging(false);
-      consoleRef.current?.releasePointerCapture(e.pointerId);
-    }
+    },
+    []
+  );
 
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      if (frame !== null) window.cancelAnimationFrame(frame);
-    };
-  }, [dragging]);
+  // Main clamps the height and lays out the console view; send at most one
+  // height per frame.
+  const onResize = useCallback((height: number) => {
+    pendingHeightRef.current = Math.round(height);
+    if (frameRef.current !== null) return;
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = null;
+      if (pendingHeightRef.current === null) return;
+      window.api.setConsoleHeight(pendingHeightRef.current);
+      pendingHeightRef.current = null;
+    });
+  }, []);
+
+  const { handleRef: consoleRef, onPointerDown } = useResizable({
+    axis: "vertical",
+    edge: "start",
+    measureFrom: "window",
+    onResize,
+  });
 
   const onDoubleClick = useCallback(() => {
     const isExpanded = inset > config.consoleHeightMinimized + 1;
@@ -100,11 +102,6 @@ export const ConsoleHeader = () => {
       isExpanded ? config.consoleHeightMinimized : config.consoleHeightMaximized
     );
   }, [inset]);
-
-  const onPointerDown = useCallback((e: React.PointerEvent) => {
-    setDragging(true);
-    consoleRef.current?.setPointerCapture(e.pointerId);
-  }, []);
 
   return (
     <div
@@ -114,7 +111,6 @@ export const ConsoleHeader = () => {
       <div
         ref={consoleRef}
         css={consoleHeaderStyle}
-        style={{ cursor: dragging ? "grabbing" : "grab" }}
         onDoubleClick={onDoubleClick}
         onPointerDown={onPointerDown}
       >

@@ -3,17 +3,10 @@
 
 import { Text, themeVars } from "@epicgames/eds-react";
 import { OverridableSlot } from "@renderer/components/plugins/OverridableSlot";
+import { useResizable } from "@renderer/hooks/useResizable";
 import { centeredBoxStyle, resizeHandleStyle } from "@renderer/theme/styles";
 import { initialSettings } from "@renderer/utils/appSettings";
-import {
-  Suspense,
-  use,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { Suspense, use } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CssProps } from "@renderer/theme/styles";
@@ -30,7 +23,11 @@ const sidebarStyle: CssProps = {
   height: "100%",
   display: "flex",
   flexDirection: "column",
+  flexShrink: 0,
 };
+
+const SIDEBAR_MIN_WIDTH = { windowFraction: 0.15 };
+const SIDEBAR_MAX_WIDTH = { windowFraction: 0.4 };
 
 const contentWrapperStyle: CssProps = {
   position: "relative",
@@ -42,8 +39,8 @@ const contentWrapperStyle: CssProps = {
 // Flex column: optional header at natural height + scroll region beneath.
 // Column itself does not scroll — only contentScrollStyle does.
 const contentStyle: CssProps = {
-  width: "80%",
-  flexGrow: 1,
+  flex: "1 1 0",
+  minWidth: 0,
   display: "flex",
   flexDirection: "column",
   minHeight: 0,
@@ -66,66 +63,15 @@ export const SidebarLayout = ({
   contentHeader,
 }: PropsWithChildren<ISidebarLayoutProps>) => {
   const { t } = useTranslation();
-  const handleRef = useRef<HTMLDivElement>(null);
-  const sidebarRef = useRef<HTMLDivElement>(null);
-  const sidebarMinMax = useRef<{ min: number; max: number }>({
-    min: 0,
-    max: 0,
-  });
-  const [dragging, setDragging] = useState(false);
   const appSettings = use(initialSettings);
-
-  useLayoutEffect(() => {
-    if (sidebarRef.current && appSettings.fileBrowserSidebarWidth) {
-      sidebarRef.current.style = `width: ${appSettings.fileBrowserSidebarWidth}px`;
-    }
-  }, [appSettings.fileBrowserSidebarWidth]);
-
-  useEffect(() => {
-    function onPointerMove(e: PointerEvent) {
-      if (!dragging) return;
-      if (sidebarRef.current && sidebarMinMax.current) {
-        const sidebarWidth = Math.min(
-          Math.max(sidebarMinMax.current.min, e.clientX),
-          sidebarMinMax.current.max
-        );
-        sidebarRef.current.style = `width: ${sidebarWidth}px`;
-      }
-    }
-    async function onPointerUp(e: PointerEvent) {
-      if (!dragging) return;
-      setDragging(false);
-      handleRef.current?.releasePointerCapture(e.pointerId);
-
-      if (sidebarRef.current) {
-        const currentSettings = await window.api.loadAppSettings();
-        await window.api.saveAppSettings({
-          ...currentSettings,
-          fileBrowserSidebarWidth:
-            sidebarRef.current.getBoundingClientRect().width,
-        });
-      }
-    }
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-    };
-  }, [dragging]);
-
-  const onPointerDown = useCallback((e: React.PointerEvent) => {
-    setDragging(true);
-    handleRef.current?.setPointerCapture(e.pointerId);
-
-    // Use the current window size to determine min/max sidebar sizes
-    const windowWidth = window.innerWidth;
-    sidebarMinMax.current = {
-      min: Math.ceil(windowWidth * 0.15),
-      max: Math.ceil(windowWidth * 0.4),
-    };
-  }, []);
+  const { targetRef: sidebarRef, handleProps } = useResizable({
+    axis: "horizontal",
+    edge: "end",
+    min: SIDEBAR_MIN_WIDTH,
+    max: SIDEBAR_MAX_WIDTH,
+    settingKey: "fileBrowserSidebarWidth",
+    initialSize: appSettings.fileBrowserSidebarWidth,
+  });
 
   return (
     <>
@@ -134,9 +80,9 @@ export const SidebarLayout = ({
       </div>
       <div css={contentWrapperStyle}>
         <div
-          ref={handleRef}
+          {...handleProps}
           css={resizeHandleStyle}
-          onPointerDown={onPointerDown}
+          aria-label={t("sidebar.resizeAriaLabel")}
         />
       </div>
       <div css={contentStyle} data-testid="sidebar-layout-content">

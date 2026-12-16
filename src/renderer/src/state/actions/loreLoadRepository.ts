@@ -25,6 +25,7 @@ import {
   registerCancellableRead,
 } from "@renderer/utils/loreReadCancellation";
 import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
+import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import {
   isGrpcTransportLog,
   isNotAuthenticatedLog,
@@ -38,6 +39,7 @@ import {
   needsReauth,
 } from "./authResult";
 import { clearAuthIdentity } from "./clearAuthIdentity";
+import { repositoryLoadReadsDone } from "./repositoryLoadReadsDone";
 import { adoptRepositoryScopedState } from "../adoptRepositoryScopedState";
 
 import type { SliceRepository } from "../slices/repositoriesSlice";
@@ -943,6 +945,21 @@ export const loreLoadRepository = createAsyncThunk<
       }
       // An aborted load must not reopen the repository.
       if (thunkAPI.signal.aborted) throw createAbortError();
+      const statusFileData = statusFiles.map((e) => e.data);
+      // No Lore call follows, so the open scan can overlap the rest of the load
+      // without its exclusive lock blocking this load's reads. A reauth parent
+      // never gets here: it returns its re-dispatch's result above.
+      if (activate !== false && !statusArgs) {
+        thunkAPI.dispatch(
+          repositoryLoadReadsDone({
+            requestId: effectiveRequestId,
+            repositoryPath,
+            repositoryId: (statusRevision as LoreRepositoryStatusRevisionEvent)
+              .data.repository,
+            hasConflict: getStatusFilesSummary(statusFileData).hasConflict,
+          })
+        );
+      }
       // Skip the FS-watcher switch for non-activating loads (import).
       let activeViewRules: SliceRepository["activeViewRules"];
       let isVirtualized: SliceRepository["isVirtualized"];
@@ -977,7 +994,7 @@ export const loreLoadRepository = createAsyncThunk<
         repositoryName,
         statusRevision: (statusRevision as LoreRepositoryStatusRevisionEvent)
           .data,
-        statusFiles: statusFiles.map((e) => e.data),
+        statusFiles: statusFileData,
         ignoredPaths,
         outOfViewPaths,
         activeViewRules,

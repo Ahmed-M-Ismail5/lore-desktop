@@ -57,6 +57,21 @@ describe("selectPersistableState", () => {
     expect(repo).not.toHaveProperty("scanCommandId");
   });
 
+  it("[open-scan] never persists openScanLoadRequestId", () => {
+    const persisted = selectPersistableState(
+      stateWithRepo({
+        repositoryPath: "/repo",
+        scanState: "scanned",
+        openScanLoadRequestId: "req-1",
+        statusFiles: [],
+        ignoredPaths: [],
+      })
+    );
+
+    const repo = persisted.repositories.list[REPO_KEY];
+    expect(repo).not.toHaveProperty("openScanLoadRequestId");
+  });
+
   it("still persists the durable scan fields and strips scanStartedAt and scanEstimatedDurationMs", () => {
     const persisted = selectPersistableState(
       stateWithRepo({

@@ -123,7 +123,8 @@ const stripBranchRepo = memoisePerEntry((repo: BranchRepo) => {
 // Recomputed each load/scan; don't persist (wasteful + risks staleness).
 // scanCommandId points at this session's worker, so a restored one is
 // dead and would give the banner a Stop that cancels nothing.
-// currentUserRequestId likewise names this session's lookup.
+// currentUserRequestId likewise names this session's lookup, and
+// openScanLoadRequestId this session's load.
 // activeViewRules is re-read on every activating load, and the CLI
 // can change the view between sessions.
 const stripRepository = memoisePerEntry((repo: SliceRepository) => {
@@ -136,6 +137,7 @@ const stripRepository = memoisePerEntry((repo: SliceRepository) => {
     scanStartedAt: _ss,
     scanEstimatedDurationMs: _sed,
     currentUserRequestId: _cur,
+    openScanLoadRequestId: _oslr,
     ...coreRepo
   } = repo;
   return {

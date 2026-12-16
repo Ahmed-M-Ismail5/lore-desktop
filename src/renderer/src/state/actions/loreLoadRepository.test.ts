@@ -2200,3 +2200,258 @@ describe("repository saved state", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("repositoryLoadReadsDone", () => {
+  const READS_DONE = "repository/loadReadsDone";
+  const statusRevisionEvent = {
+    tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+    data: { repository: "repo-id", revisionLocal: "r1" },
+  } as unknown as LoreEvent;
+  const conflictFileEvent = {
+    tag: LoreEventTag.REPOSITORY_STATUS_FILE,
+    data: { path: "a.txt", flagConflict: true },
+  } as unknown as LoreEvent;
+
+  const setup = (statusEvents: LoreEvent[] = []) => {
+    const calls: string[] = [];
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => {
+        calls.push("loadRepository");
+        return Promise.resolve(true);
+      },
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          calls.push("repositoryStatus");
+          options.onEvent?.(statusRevisionEvent);
+          statusEvents.forEach((event) => options.onEvent?.(event));
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const dispatch = vi.fn((action: { type: string }) => {
+      calls.push(action.type);
+      return action;
+    });
+    return { calls, dispatch };
+  };
+  const getState = () => ({ repositories: { list: {} } }) as never;
+  const readsDoneOf = (dispatch: ReturnType<typeof vi.fn>) =>
+    dispatch.mock.calls
+      .map(([action]) => action as { type: string; payload: unknown })
+      .filter((action) => action.type === READS_DONE);
+
+  it("[open-scan] is dispatched after the status read, before main loads the repository and before fulfilled", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { calls, dispatch } = setup();
+
+    const result = await loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+    })(dispatch as never, getState, undefined);
+
+    expect(calls.filter((c) => c !== "lore/loadRepository/pending")).toEqual([
+      "repositoryStatus",
+      READS_DONE,
+      "loadRepository",
+      "lore/loadRepository/fulfilled",
+    ]);
+    expect(readsDoneOf(dispatch)).toEqual([
+      {
+        type: READS_DONE,
+        payload: {
+          requestId: result.meta.requestId,
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-id",
+          hasConflict: false,
+        },
+      },
+    ]);
+  });
+
+  it("[open-scan] reports a conflict from the load's status read", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { dispatch } = setup([conflictFileEvent]);
+
+    await loreLoadRepository({ path: REPO_PATH, localOnly: true })(
+      dispatch as never,
+      getState,
+      undefined
+    );
+
+    expect(readsDoneOf(dispatch)[0].payload).toMatchObject({
+      hasConflict: true,
+    });
+  });
+
+  it("[open-scan] is not dispatched for a refresh load", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { dispatch } = setup();
+
+    await loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      statusArgs: { staged: true, checkDirty: true },
+    })(dispatch as never, getState, undefined);
+
+    expect(readsDoneOf(dispatch)).toEqual([]);
+  });
+
+  it("[open-scan] is not dispatched for a non-activating load", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { dispatch } = setup();
+
+    await loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      activate: false,
+    })(dispatch as never, getState, undefined);
+
+    expect(readsDoneOf(dispatch)).toEqual([]);
+  });
+
+  it("[open-scan] is not dispatched for a load superseded during its status read", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { dispatch } = setup();
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let statusCalls = 0;
+    awaitLoreInvokeMock.mockImplementation(
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          statusCalls += 1;
+          if (statusCalls === 1) await firstHeld;
+          options.onEvent?.(statusRevisionEvent);
+        }
+        return { status: 0 };
+      }
+    );
+
+    const first = loreLoadRepository({ path: "/repoA", localOnly: true })(
+      dispatch as never,
+      getState,
+      undefined
+    );
+    await vi.waitFor(() => expect(statusCalls).toBe(1));
+    const second = await loreLoadRepository({
+      path: "/repoB",
+      localOnly: true,
+    })(dispatch as never, getState, undefined);
+    releaseFirst();
+    const firstResult = await first;
+
+    expect(firstResult.payload).toBe("superseded");
+    expect(readsDoneOf(dispatch)).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          requestId: second.meta.requestId,
+          repositoryPath: "/repoB",
+        }),
+      }),
+    ]);
+  });
+
+  it("[open-scan] is dispatched once for a load that reauthenticates, with the parent's request id", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    let loggedIn = false;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            return Promise.resolve({ status: 0 });
+          case "authLocalUserInfo":
+            options.onEvent?.({
+              tag: LoreEventTag.COMPLETE,
+              data: { status: 16 },
+            } as unknown as LoreEvent);
+            return Promise.reject(new Error("Not authenticated"));
+          case "authLoginInteractive":
+            loggedIn = true;
+            return Promise.resolve({ status: 0 });
+          case "repositoryStatus":
+            if (!loggedIn) {
+              options.onEvent?.({
+                tag: LoreEventTag.LOG,
+                data: {
+                  location: "lorecore::error",
+                  message: "Not authenticated",
+                },
+              } as unknown as LoreEvent);
+              return Promise.reject(new Error("Not authenticated"));
+            }
+            options.onEvent?.(statusRevisionEvent);
+            return Promise.resolve({ status: 0 });
+          default:
+            return Promise.resolve({ status: 0 });
+        }
+      }
+    );
+    const actions: { type: string; payload?: unknown }[] = [];
+    const dispatch = ((action: unknown) => {
+      if (typeof action === "function") {
+        return action(dispatch, getState, undefined);
+      }
+      actions.push(action as { type: string });
+      return action;
+    }) as never;
+
+    const result = await loreLoadRepository({ path: REPO_PATH })(
+      dispatch,
+      getState,
+      undefined
+    );
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    const readsDone = actions.filter((a) => a.type === READS_DONE);
+    expect(readsDone).toHaveLength(1);
+    expect(readsDone[0].payload).toMatchObject({
+      requestId: result.meta.requestId,
+    });
+  });
+
+  it("[open-scan] the Custom view pill shows straight after a view-filtered fresh open, before any scan", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { default: reducer, initialState } =
+      await import("../slices/repositoriesSlice");
+    const { lastLoadedRepositoryHasActiveViewSelector } =
+      await import("../selectors/lastLoadedRepositorySelector");
+    const { dispatch } = setup();
+    (
+      window as unknown as { api: Record<string, unknown> }
+    ).api.getActiveViewRules = () =>
+      Promise.resolve({
+        repositoryPath: REPO_PATH,
+        status: "read",
+        rules: ["/Audio/"],
+      });
+
+    const result = await loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+    })(dispatch as never, getState, undefined);
+    const repositories = reducer(initialState, result as never);
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(Object.values(repositories.list)[0].scanState).toBeUndefined();
+    expect(
+      lastLoadedRepositoryHasActiveViewSelector({ repositories } as never)
+    ).toBe(true);
+  });
+});

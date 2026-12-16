@@ -59,6 +59,9 @@ export interface LoreRepositoryScanRequest {
   showProgress?: boolean;
   // Ref of the operation this scan runs for (toOperationRef).
   operation?: string;
+  // Logical request id of the load whose open scan this is. That load's
+  // fulfilled keeps this scan's results instead of its own older read.
+  loadRequestId?: string;
 }
 
 export interface LoreRepositoryScanResult {

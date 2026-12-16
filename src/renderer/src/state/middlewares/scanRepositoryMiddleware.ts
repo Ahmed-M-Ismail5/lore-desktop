@@ -6,6 +6,7 @@ import {
   fromOperationRef,
   toOperationRef,
 } from "@renderer/observability/operationRefs";
+import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import {
   scansStartedCount,
   trackRunningScan,
@@ -16,6 +17,7 @@ import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRepositoryCount } from "../actions/loreRepositoryCount";
 import { loreRepositoryScan } from "../actions/loreRepositoryScan";
+import { repositoryLoadReadsDone } from "../actions/repositoryLoadReadsDone";
 import { isLoadOfOpenRepository } from "../selectors/isLoadOfOpenRepository";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import {
@@ -43,6 +45,40 @@ export const scanRepositoryMiddleware: Middleware = (
   // The value is the scan total when the count began.
   const countingRepositories: Record<string, number> = Object.create(null);
   const endScanTracking: Record<string, () => void> = Object.create(null);
+  // Logical load request ids whose open scan already started on
+  // repositoryLoadReadsDone, so their fulfilled must not start another.
+  const openScanStarted: Record<string, true> = Object.create(null);
+
+  // The scan inherits the trigger of the load that caused it, and falls back
+  // to "user" when there's no load operation.
+  const openRefreshOperation = (
+    loadOperation: OperationHandle | undefined
+  ): OperationHandle =>
+    openOperation("backgroundRefresh", loadOperation?.trigger ?? "user", {
+      cause: loadOperation,
+    });
+  const dispatchScan = (
+    operation: OperationHandle,
+    reason: ScanReason,
+    repositoryPath: string,
+    repositoryId: string,
+    loadRequestId?: string
+  ): void => {
+    const scan = storeApi.dispatch(
+      loreRepositoryScan({
+        reason,
+        repositoryPath,
+        repositoryId,
+        operation: toOperationRef(operation),
+        ...(loadRequestId && { loadRequestId }),
+      })
+    );
+    // Promise.resolve: a mocked dispatch may return a plain action.
+    void Promise.resolve(scan).then(
+      (result) => operation.settle(scanOutcome(result)),
+      () => operation.settle("error")
+    );
+  };
 
   return (next) => async (unknownAction) => {
     const action = unknownAction as { type: string; payload: unknown };
@@ -71,9 +107,41 @@ export const scanRepositoryMiddleware: Middleware = (
       if (operation) loadOperations[pending.meta.requestId] = operation;
       return;
     }
+    if (repositoryLoadReadsDone.match(action)) {
+      const { requestId, repositoryPath, repositoryId, hasConflict } =
+        action.payload;
+      // Same rules as the fresh-open branch on fulfilled below. The conflict
+      // comes from the load's own read: the stored statusFiles are older.
+      const repository =
+        storeApi.getState().repositories.list[
+          hashRepositoryPath(repositoryPath)
+        ];
+      if (
+        !repository ||
+        repository.fileCount === undefined ||
+        repository.fileCount > SCAN_AUTO_THRESHOLD ||
+        hasConflict ||
+        repository.scanCommandId !== undefined
+      ) {
+        return;
+      }
+      openScanStarted[requestId] = true;
+      dispatchScan(
+        openRefreshOperation(loadOperations[requestId]),
+        "repository-open",
+        repositoryPath,
+        repositoryId,
+        requestId
+      );
+      return;
+    }
+
     if (loreLoadRepository.rejected.match(action)) {
       const rejected = action as ReturnType<typeof loreLoadRepository.rejected>;
       delete loadOperations[rejected.meta.requestId];
+      if (!rejected.meta.arg._parentRequestId) {
+        delete openScanStarted[rejected.meta.requestId];
+      }
       return;
     }
 
@@ -86,6 +154,12 @@ export const scanRepositoryMiddleware: Middleware = (
       loadOperations[fulfilled.meta.requestId] ??
       fromOperationRef(fulfilled.meta.arg.operation);
     delete loadOperations[fulfilled.meta.requestId];
+    // A reauth re-dispatch and its parent both fulfill for one logical load;
+    // the parent settles last.
+    const parentRequestId = fulfilled.meta.arg._parentRequestId;
+    const logicalRequestId = parentRequestId ?? fulfilled.meta.requestId;
+    const startedOpenScan = !!openScanStarted[logicalRequestId];
+    if (!parentRequestId) delete openScanStarted[logicalRequestId];
 
     // A load of another repository (import, clone) would count or scan the
     // open one: lastLoadedRepository still resolves to it.
@@ -102,36 +176,14 @@ export const scanRepositoryMiddleware: Middleware = (
       return;
     }
 
-    // Opened only once a count or scan is dispatched. The scan inherits the
-    // trigger of the load that caused it, and falls back to "user" when there's
-    // no load operation.
+    // Opened only once a count or scan is dispatched.
     let refresh: OperationHandle | undefined;
     const refreshOperation = (): OperationHandle => {
-      refresh ??= openOperation(
-        "backgroundRefresh",
-        loadOperation?.trigger ?? "user",
-        {
-          cause: loadOperation,
-        }
-      );
+      refresh ??= openRefreshOperation(loadOperation);
       return refresh;
     };
-    const dispatchScan = (reason: ScanReason): void => {
-      const operation = refreshOperation();
-      const scan = storeApi.dispatch(
-        loreRepositoryScan({
-          reason,
-          repositoryPath,
-          repositoryId,
-          operation: toOperationRef(operation),
-        })
-      );
-      // Promise.resolve: a mocked dispatch may return a plain action.
-      void Promise.resolve(scan).then(
-        (result) => operation.settle(scanOutcome(result)),
-        () => operation.settle("error")
-      );
-    };
+    const dispatchLoadScan = (reason: ScanReason): void =>
+      dispatchScan(refreshOperation(), reason, repositoryPath, repositoryId);
 
     // Gate ONLY the FS scan during conflict: loreRepositoryScan overwrites
     // statusFiles and reconciliation strips flagConflict, losing it on reopen.
@@ -167,6 +219,7 @@ export const scanRepositoryMiddleware: Middleware = (
       } else if (
         !hasConflict &&
         !scanInFlight &&
+        !(isFreshOpen && startedOpenScan) &&
         (isFreshOpen || repository.scanState !== "scanned")
       ) {
         // Small repo: scan on a fresh open to pick up edits/new files made while
@@ -175,7 +228,7 @@ export const scanRepositoryMiddleware: Middleware = (
         // refresh covers live edits.
         // Skipped while a conflict is present (scan would strip flagConflict);
         // a later conflict-free open picks up the auto-scan.
-        dispatchScan(
+        dispatchLoadScan(
           isFreshOpen
             ? "repository-open"
             : `repository-refresh (was ${repository.scanState ?? "unset"})`
@@ -257,7 +310,7 @@ export const scanRepositoryMiddleware: Middleware = (
     } else if (!hasConflict) {
       // Small repo: auto-scan unless a conflict is present (scan would strip
       // flagConflict); a later conflict-free open picks up the auto-scan.
-      dispatchScan("after-count");
+      dispatchLoadScan("after-count");
     } else {
       countOperation.settle("ok");
     }

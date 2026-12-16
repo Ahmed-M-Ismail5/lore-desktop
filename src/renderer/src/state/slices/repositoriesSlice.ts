@@ -100,6 +100,10 @@ export interface SliceRepository {
   // In-flight scan's commandId, so any mount of the banner can stop a scan it
   // didn't start (a local ref dies on remount). Cleared when the scan settles.
   scanCommandId?: string;
+  // Logical request id of the load whose open scan settled as a full scan.
+  // That load's fulfilled keeps the scan's results over its own older
+  // scan: false read. Session-only, like scanCommandId.
+  openScanLoadRequestId?: string;
   // When the in-flight scan started (ms epoch); session-only, drives elapsed/ETA.
   scanStartedAt?: number;
   scanEstimatedDurationMs?: number;
@@ -578,9 +582,25 @@ const repositoriesSlice = createSlice({
         // newly-ignored paths. Merge instead (see mergeIncrementalExcludedPaths).
         // Full walks (no statusArgs) are authoritative and take the payload.
         const isIncrementalRead = Boolean(action.meta.arg.statusArgs);
+        // This load's open scan can settle before the load does; its fresh
+        // open's scan: false read is then older than the scan's results.
+        const loadRequestId =
+          action.meta.arg._parentRequestId ?? action.meta.requestId;
+        const keepsNewerScan =
+          !isIncrementalRead &&
+          !!previous &&
+          previous.openScanLoadRequestId === loadRequestId;
+        // A reauth child fulfils first; its parent then fulfils with the same
+        // stale payload, so only the parent may drop the marker. Any other
+        // fresh open finds an obsolete marker.
+        const openScanLoadRequestId =
+          !action.meta.arg._parentRequestId && !isIncrementalRead
+            ? undefined
+            : previous?.openScanLoadRequestId;
         const payloadOutOfViewPaths = action.payload.outOfViewPaths;
-        const ignoredPaths =
-          isIncrementalRead && previous
+        const ignoredPaths = keepsNewerScan
+          ? previous.ignoredPaths
+          : isIncrementalRead && previous
             ? mergeIncrementalExcludedPaths(
                 previous.ignoredPaths,
                 action.payload.ignoredPaths,
@@ -588,8 +608,9 @@ const repositoriesSlice = createSlice({
                 payloadOutOfViewPaths
               )
             : action.payload.ignoredPaths;
-        const outOfViewPaths =
-          isIncrementalRead && previous
+        const outOfViewPaths = keepsNewerScan
+          ? (previous.outOfViewPaths ?? [])
+          : isIncrementalRead && previous
             ? mergeIncrementalExcludedPaths(
                 // outOfViewPaths didn't exist on older persisted/hydrated
                 // entries; treat an absent array the same as an empty one.
@@ -602,8 +623,9 @@ const repositoriesSlice = createSlice({
         // A path-scoped read (post-write refresh) reports only the paths it was
         // asked about; the rest of the tree keeps its previous status.
         const scopePaths = action.meta.arg.statusArgs?.paths;
-        const statusFiles =
-          scopePaths?.length && previous
+        const statusFiles = keepsNewerScan
+          ? previous.statusFiles
+          : scopePaths?.length && previous
             ? mergeScopedStatusFiles(
                 previous.statusFiles,
                 action.payload.statusFiles,
@@ -655,6 +677,7 @@ const repositoriesSlice = createSlice({
           lastFolderScanDuration: previous?.lastFolderScanDuration,
           scanState: carriedScanState,
           scanCommandId: previous?.scanCommandId,
+          openScanLoadRequestId,
           scanStartedAt: scanInFlight ? previous.scanStartedAt : undefined,
           scanEstimatedDurationMs: scanInFlight
             ? previous.scanEstimatedDurationMs
@@ -945,6 +968,9 @@ const repositoriesSlice = createSlice({
         repo.lastScannedAt = finishedAt;
         repo.unscannedChanges = undefined;
         repo.scanCoveredPaths = undefined;
+        if (action.meta.arg.loadRequestId) {
+          repo.openScanLoadRequestId = action.meta.arg.loadRequestId;
+        }
       }
     });
     builder.addMatcher(loreRepositoryScan.rejected.match, (state, action) => {

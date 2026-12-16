@@ -3398,3 +3398,125 @@ describe("repositoriesSlice repositoryLoadError", () => {
     );
   });
 });
+
+describe("loreLoadRepository.fulfilled after the load's open scan", () => {
+  const scanned = {
+    id: "repo-1",
+    repositoryPath: REPO_PATH,
+    statusRevision: { branch: "main" },
+    statusFiles: [{ path: "added.txt" }],
+    ignoredPaths: ["ignored.log"],
+    outOfViewPaths: ["Art"],
+    fileCount: 10,
+    scanState: "scanned",
+    lastScannedAt: 1_000,
+  } as unknown as SliceRepository;
+  const stale = {
+    id: "repo-1",
+    repositoryPath: REPO_PATH,
+    statusRevision: { branch: "main" },
+    statusFiles: [],
+    ignoredPaths: [],
+    outOfViewPaths: [],
+  } as SliceRepository;
+  const stateAfterScan = (openScanLoadRequestId?: string) => ({
+    ...initialState,
+    list: { [REPO_KEY]: { ...scanned, openScanLoadRequestId } },
+  });
+  const fulfil = (requestId: string, arg: Record<string, unknown> = {}) =>
+    loreLoadRepository.fulfilled(stale, requestId, {
+      path: REPO_PATH,
+      ...arg,
+    });
+  const expectScanResults = (entry: SliceRepository) => {
+    expect(entry.statusFiles).toEqual(scanned.statusFiles);
+    expect(entry.ignoredPaths).toEqual(scanned.ignoredPaths);
+    expect(entry.outOfViewPaths).toEqual(scanned.outOfViewPaths);
+  };
+  const expectLoadResults = (entry: SliceRepository) => {
+    expect(entry.statusFiles).toEqual([]);
+    expect(entry.ignoredPaths).toEqual([]);
+    expect(entry.outOfViewPaths).toEqual([]);
+  };
+
+  it("[open-scan] a matching marker keeps the scan's results and clears the marker", () => {
+    const entry = reducer(stateAfterScan("req-1"), fulfil("req-1")).list[
+      REPO_KEY
+    ];
+
+    expectScanResults(entry);
+    expect(entry.scanState).toBe("scanned");
+    expect(entry.openScanLoadRequestId).toBeUndefined();
+  });
+
+  it("[open-scan] a different marker is overwritten by the load", () => {
+    const entry = reducer(stateAfterScan("req-0"), fulfil("req-1")).list[
+      REPO_KEY
+    ];
+
+    expectLoadResults(entry);
+    expect(entry.openScanLoadRequestId).toBeUndefined();
+  });
+
+  it("[open-scan] a reauth child keeps the results and the marker; its parent keeps the results and clears it", () => {
+    const afterChild = reducer(
+      stateAfterScan("req-1"),
+      fulfil("req-child", { _parentRequestId: "req-1" })
+    );
+    expectScanResults(afterChild.list[REPO_KEY]);
+    expect(afterChild.list[REPO_KEY].openScanLoadRequestId).toBe("req-1");
+
+    const afterParent = reducer(afterChild, fulfil("req-1"));
+    expectScanResults(afterParent.list[REPO_KEY]);
+    expect(afterParent.list[REPO_KEY].openScanLoadRequestId).toBeUndefined();
+  });
+
+  it("[open-scan] an absent marker lets the load's payload win, as before", () => {
+    expectLoadResults(
+      reducer(stateAfterScan(), fulfil("req-1")).list[REPO_KEY]
+    );
+  });
+
+  it("[open-scan] a refresh load ignores and keeps the marker", () => {
+    const entry = reducer(
+      stateAfterScan("req-1"),
+      fulfil("req-1", { statusArgs: { staged: true } })
+    ).list[REPO_KEY];
+
+    expect(entry.statusFiles).toEqual([]);
+    expect(entry.openScanLoadRequestId).toBe("req-1");
+  });
+
+  it("[open-scan] a full scan stores its load's request id; a scan without one leaves the marker alone", () => {
+    const scanArg = {
+      reason: "repository-open" as const,
+      repositoryPath: REPO_PATH,
+      repositoryId: "repo-1",
+    };
+    const result = {
+      repositoryPath: REPO_PATH,
+      repositoryId: "repo-1",
+      statusFiles: [],
+      ignoredPaths: [],
+      outOfViewPaths: [],
+    };
+    const settle = (
+      state: ReturnType<typeof reducer>,
+      requestId: string,
+      arg: typeof scanArg & { loadRequestId?: string }
+    ) =>
+      reducer(
+        reducer(state, loreRepositoryScan.pending(requestId, arg)),
+        loreRepositoryScan.fulfilled(result, requestId, arg)
+      );
+
+    const opened = settle(stateAfterScan(), "scan-1", {
+      ...scanArg,
+      loadRequestId: "req-1",
+    });
+    expect(opened.list[REPO_KEY].openScanLoadRequestId).toBe("req-1");
+
+    const rescanned = settle(opened, "scan-2", scanArg);
+    expect(rescanned.list[REPO_KEY].openScanLoadRequestId).toBe("req-1");
+  });
+});

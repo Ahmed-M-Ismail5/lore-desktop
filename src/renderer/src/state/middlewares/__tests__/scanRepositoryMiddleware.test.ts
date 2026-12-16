@@ -11,6 +11,7 @@
 
 import { openOperation } from "@renderer/observability/operation";
 import { toOperationRef } from "@renderer/observability/operationRefs";
+import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { trackRunningScan } from "@renderer/utils/runningScans";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
 import { loreRepositoryCount } from "../../actions/loreRepositoryCount";
 import { loreRepositoryScan } from "../../actions/loreRepositoryScan";
+import { repositoryLoadReadsDone } from "../../actions/repositoryLoadReadsDone";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import {
   setRepositoryFileCount,
@@ -667,5 +669,192 @@ describe("scanRepositoryMiddleware while a scan or count is running", () => {
       repositoryPath: REPO_PATH,
       scanState: "unscanned",
     });
+  });
+});
+
+describe("scanRepositoryMiddleware open scan once the load's reads are done", () => {
+  const openRepository = (repo: Partial<SliceRepository>) => {
+    const entry = {
+      id: REPO_ID,
+      repositoryPath: REPO_PATH,
+      statusFiles: [],
+      fileCount: 5,
+      ...repo,
+    } as unknown as SliceRepository;
+    setSelectedRepository(entry);
+    const { storeApi, dispatch } = makeStoreApi();
+    vi.mocked(storeApi.getState).mockReturnValue({
+      router: { location: { pathname: `/repository/${REPO_ID}` } },
+      repositories: { list: { [hashRepositoryPath(REPO_PATH)]: entry } },
+    } as unknown as RootState);
+    const next = vi.fn((a) => a);
+    return { handle: scanRepositoryMiddleware(storeApi)(next), dispatch };
+  };
+  const readsDone = (hasConflict = false, requestId = "req-1") =>
+    repositoryLoadReadsDone({
+      requestId,
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      hasConflict,
+    });
+  const openScanCalls = () =>
+    vi
+      .mocked(loreRepositoryScan)
+      .mock.calls.filter(([arg]) => arg.reason === "repository-open");
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    openCalls = [];
+    installApi();
+  });
+
+  it("[open-scan] starts the open scan on the action, before the load is fulfilled", async () => {
+    const { handle } = openRepository({});
+
+    await handle(readsDone());
+
+    expect(loreRepositoryScan).toHaveBeenCalledWith({
+      reason: "repository-open",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      operation: expect.any(String),
+      loadRequestId: "req-1",
+    });
+  });
+
+  it("[open-scan] scans started on fulfilled carry no load request id", async () => {
+    const { handle } = openRepository({});
+
+    await handle(loadAction());
+
+    expect(openScanCalls()).toHaveLength(1);
+    expect(openScanCalls()[0][0]).not.toHaveProperty("loadRequestId");
+  });
+
+  it("[open-scan] a conflict in the load's read starts no open scan, early or on fulfilled", async () => {
+    const { handle } = openRepository({});
+
+    await handle(readsDone(true));
+    // The store now holds the conflicting payload the load fulfilled with.
+    setSelectedRepository({
+      fileCount: 5,
+      statusFiles: [{ flagConflict: true }] as never,
+    });
+    await handle(loadAction());
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("[open-scan] a reauth whose child and parent both reject leaves no record behind", async () => {
+    const { handle } = openRepository({});
+    const error = new Error("Not authenticated");
+
+    await handle(readsDone());
+    await handle(
+      loreLoadRepository.rejected(error, "req-child", {
+        path: REPO_PATH,
+        _parentRequestId: "req-1",
+      })
+    );
+    await handle(
+      loreLoadRepository.rejected(error, "req-1", { path: REPO_PATH })
+    );
+    // A later, unrelated load reusing the id must still scan.
+    await handle(loadAction());
+
+    expect(openScanCalls()).toHaveLength(2);
+  });
+
+  it("[open-scan] does not start a second scan on that load's fulfilled", async () => {
+    const { handle } = openRepository({});
+
+    await handle(readsDone());
+    await handle(loadAction());
+
+    expect(openScanCalls()).toHaveLength(1);
+  });
+
+  it("[open-scan] a later load of the same repository still scans on fulfilled", async () => {
+    const { handle } = openRepository({});
+
+    await handle(readsDone());
+    await handle(loadAction());
+    await handle(
+      loreLoadRepository.fulfilled({} as never, "req-2", { path: REPO_PATH })
+    );
+
+    expect(openScanCalls()).toHaveLength(2);
+  });
+
+  it("[open-scan] neither a reauth re-dispatch's fulfilled nor its parent's scans again", async () => {
+    const { handle } = openRepository({});
+
+    await handle(readsDone());
+    await handle(
+      loreLoadRepository.fulfilled({} as never, "req-inner", {
+        path: REPO_PATH,
+        _parentRequestId: "req-1",
+      })
+    );
+    await handle(loadAction());
+
+    expect(openScanCalls()).toHaveLength(1);
+  });
+
+  it("[open-scan] the scan's operation is caused by the load's operation", async () => {
+    const { handle } = openRepository({});
+    const load = openOperation("openRepository", "user");
+    const arg = { path: REPO_PATH, operation: toOperationRef(load) };
+
+    await handle(loreLoadRepository.pending("req-1", arg));
+    await handle(readsDone());
+    await Promise.resolve();
+
+    const scanCall = openCalls.find(
+      (call) => call.kind === "backgroundRefresh" && call.cause
+    );
+    expect(scanCall?.cause).toBe(openCalls[0].key);
+  });
+
+  it.each([
+    ["an unknown fileCount", { fileCount: undefined }, false],
+    ["a repository over the threshold", { fileCount: THRESHOLD + 1 }, false],
+    ["a conflict in the load's status read", {}, true],
+    ["a scan already in flight", { scanCommandId: "scan-1" }, false],
+  ])(
+    "[open-scan] does not start early for %s",
+    async (_name, repo, hasConflict) => {
+      const { handle } = openRepository(repo as Partial<SliceRepository>);
+
+      await handle(readsDone(hasConflict));
+
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+    }
+  );
+
+  it("[open-scan] does not start early when the repository has no entry", async () => {
+    const { handle } = openRepository({});
+    const other = repositoryLoadReadsDone({
+      requestId: "req-1",
+      repositoryPath: "/other",
+      repositoryId: "other",
+      hasConflict: false,
+    });
+
+    await handle(other);
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("[open-scan] fulfilled still scans when the early scan did not start", async () => {
+    const { handle } = openRepository({ scanCommandId: "scan-1" });
+
+    await handle(readsDone());
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+    // The store entry, not the early decision, gates fulfilled.
+    setSelectedRepository({ fileCount: 5 });
+    await handle(loadAction());
+    expect(openScanCalls()).toHaveLength(1);
   });
 });

@@ -6,6 +6,7 @@ import { isWouldBlockError } from "@renderer/utils/wouldBlockError";
 
 import { dispatchBranchListRefresh } from "./branchListRefreshRules";
 import {
+  DEFAULT_REVISIONS_LIST,
   MAX_GAP_FILL_REVISIONS,
   loreRevisionHistory,
 } from "../actions/loreRevisionHistory";
@@ -109,6 +110,18 @@ export function createBranchPushHandler(
     readNewRevisions(repository, next, 0);
   };
 
+  const enqueueHistoryRead = (
+    repository: Repository,
+    push: BranchPush
+  ): void => {
+    const key = `${repository.id}\0${push.branch}`;
+    if (inFlight[key]) {
+      if (push.revisionNumber > 0 || !queued[key]) queued[key] = push;
+      return;
+    }
+    readNewRevisions(repository, push, 0);
+  };
+
   const readNewRevisions = (
     repository: Repository,
     push: BranchPush,
@@ -126,6 +139,10 @@ export function createBranchPushHandler(
       return;
     }
     inFlight[key] = true;
+    const length =
+      push.revisionNumber > 0
+        ? newRevisionsLength(push, newestKnown)
+        : DEFAULT_REVISIONS_LIST;
     void Promise.resolve(
       storeApi.dispatch(
         loreRevisionHistory({
@@ -136,7 +153,7 @@ export function createBranchPushHandler(
           path: repository.repositoryPath,
           fromRevision: push.revision,
           branchKey: push.branch,
-          length: newRevisionsLength(push, newestKnown),
+          length,
           onlyBranch: true,
           force: true,
         })
@@ -160,6 +177,21 @@ export function createBranchPushHandler(
     });
   };
 
+  const reconcileViewedBranch = (repository: Repository): void => {
+    if (disposed || !isLoaded(repository)) return;
+    const state = storeApi.getState();
+    const branchId = revisionsHistorySelectedBranchIdSelector(state);
+    if (!branchId) return;
+    const remoteTip =
+      state.branches.list[repository.id]?.remote?.[branchId]?.latest;
+    if (!remoteTip) return;
+    enqueueHistoryRead(repository, {
+      branch: branchId,
+      revision: remoteTip,
+      revisionNumber: 0,
+    });
+  };
+
   const reconcile = (repository: Repository): void => {
     if (disposed || !isLoaded(repository)) return;
     lastReconcileAt = Date.now();
@@ -168,7 +200,7 @@ export function createBranchPushHandler(
       repository,
       { local: "none", remote: "force" },
       { background: true }
-    );
+    ).then(() => reconcileViewedBranch(repository));
   };
 
   const requestReconcile = (repository: Repository): void => {
@@ -217,12 +249,7 @@ export function createBranchPushHandler(
     const shown = shownBranchIds(storeApi.getState(), repository.id);
     for (const push of pushes) {
       if (!shown[push.branch]) continue;
-      const key = `${repository.id}\0${push.branch}`;
-      if (inFlight[key]) {
-        queued[key] = push;
-        continue;
-      }
-      readNewRevisions(repository, push, 0);
+      enqueueHistoryRead(repository, push);
     }
   };
 

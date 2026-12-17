@@ -5,6 +5,9 @@ import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 
 import {
   BRANCH_PUSH_COALESCE_MS,
+  IDLE_RECONCILE_MIN_MS,
+  IDLE_RESUBSCRIBE_MS,
+  UNSUBSCRIBE_TIMEOUT_MS,
   MAX_PENDING_BRANCH_PUSHES,
   QUIT_CLOSE_CAP_MS,
   RESUBSCRIBE_DELAYS_MS,
@@ -282,6 +285,329 @@ describe("createBranchPushSubscription", () => {
       RESUBSCRIBE_DELAYS_MS[RESUBSCRIBE_DELAYS_MS.length - 1]
     );
     expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  describe("idle stream", () => {
+    it("resubscribes a stream that stays silent, so a later push still arrives", async () => {
+      const { subscription, subscribe, unsubscribe, streams, sent } = setup();
+      subscription.open("/repo");
+      streams[0].push(subscribed());
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS - 1);
+      expect(subscribe).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(unsubscribe).toHaveBeenCalledWith("/repo");
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(subscribe).toHaveBeenLastCalledWith("/repo");
+
+      streams[1].push(subscribed());
+      streams[1].push(pushed("main", "h2", 2));
+      await vi.advanceTimersByTimeAsync(BRANCH_PUSH_COALESCE_MS);
+      expect(sent).toEqual([
+        { repositoryPath: "/repo", pushes: [], overflowed: true },
+        {
+          repositoryPath: "/repo",
+          pushes: [{ branch: "main", revision: "h2", revisionNumber: 2 }],
+        },
+      ]);
+    });
+
+    it("asks for a branch tip refresh once the replacement stream connects", async () => {
+      const { subscription, streams, sent } = setup();
+      subscription.open("/repo");
+      streams[0].push(subscribed());
+      expect(sent).toEqual([]);
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      expect(sent).toEqual([]);
+
+      streams[1].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([
+        { repositoryPath: "/repo", pushes: [], overflowed: true },
+      ]);
+    });
+
+    it("rate limits the branch tip refresh across repeated idle recycles", async () => {
+      const { subscription, streams, sent } = setup();
+      subscription.open("/repo");
+      const cycle = async (index: number) => {
+        await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+        streams[index].push(subscribed());
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const refreshes = () => sent.filter((b) => b.overflowed).length;
+
+      streams[0].push(subscribed());
+      await cycle(1);
+      expect(refreshes()).toBe(1);
+
+      // A recycle runs every IDLE_RESUBSCRIBE_MS, but the refresh may only repeat
+      // once IDLE_RECONCILE_MIN_MS has elapsed since the previous one.
+      let index = 2;
+      for (
+        let sinceRefresh = IDLE_RESUBSCRIBE_MS;
+        sinceRefresh < IDLE_RECONCILE_MIN_MS;
+        sinceRefresh += IDLE_RESUBSCRIBE_MS
+      ) {
+        await cycle(index++);
+        expect(refreshes()).toBe(1);
+      }
+
+      await cycle(index);
+      expect(refreshes()).toBe(2);
+    });
+
+    it("defers a cooldown-suppressed refresh until the cooldown expires on an active replacement", async () => {
+      const { subscription, streams, sent } = setup();
+      subscription.open("/repo");
+      streams[0].push(subscribed());
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      streams[1].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      const refreshes = () => sent.filter((b) => b.overflowed).length;
+      expect(refreshes()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      streams[2].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refreshes()).toBe(1);
+
+      const step = IDLE_RESUBSCRIBE_MS / 2;
+      for (let t = 0; t < IDLE_RECONCILE_MIN_MS; t += step) {
+        streams[2].push({
+          tag: LoreEventTag.NOTIFICATION_BRANCH_PUSHED,
+          data: { branch: "b", revision: "r", revisionNumber: 1 },
+        } as never);
+        await vi.advanceTimersByTimeAsync(step);
+      }
+      expect(refreshes()).toBe(2);
+    });
+
+    it("does not consume the refresh cooldown when a replacement never acknowledges", async () => {
+      const { subscription, streams, sent } = setup();
+      subscription.open("/repo");
+      streams[0].push(subscribed());
+
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      expect(sent).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      streams[2].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([
+        { repositoryPath: "/repo", pushes: [], overflowed: true },
+      ]);
+    });
+
+    it("drops a deferred refresh when switching away from the repository and back", async () => {
+      const { subscription, streams, sent } = setup();
+      subscription.open("/a");
+      streams[0].push(subscribed());
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      streams[1].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      const refreshes = () =>
+        sent.filter((b) => b.repositoryPath === "/a" && b.overflowed).length;
+      expect(refreshes()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      streams[2].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refreshes()).toBe(1);
+
+      subscription.open("/b");
+      await vi.advanceTimersByTimeAsync(IDLE_RECONCILE_MIN_MS);
+      subscription.open("/a");
+      streams.at(-1)?.push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refreshes()).toBe(1);
+    });
+
+    it("does not start a second subscribe for a same-path open during the idle unsubscribe", async () => {
+      let finishUnsubscribe: (() => void) | undefined;
+      const { subscription, subscribe } = setup(
+        (_path, streams) =>
+          new Promise<void>((resolve) => {
+            finishUnsubscribe = () => {
+              streams.at(-1)?.end();
+              resolve();
+            };
+          })
+      );
+      subscription.open("/repo");
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+
+      subscription.open("/repo");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subscribe).toHaveBeenCalledTimes(1);
+
+      finishUnsubscribe?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps waiting for the idle unsubscribe when switching away and back", async () => {
+      const finishers: Record<string, () => void> = {};
+      const { subscription, subscribe } = setup(
+        (path, streams) =>
+          new Promise<void>((resolve) => {
+            finishers[path] = () => {
+              streams.at(-1)?.end();
+              resolve();
+            };
+          })
+      );
+      subscription.open("/a");
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+
+      subscription.open("/b");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      subscription.open("/a");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+
+      finishers["/a"]();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subscribe).toHaveBeenCalledTimes(3);
+      expect(subscribe).toHaveBeenLastCalledWith("/a");
+    });
+
+    it("keeps the replacement running when slow unsubscribes settle late, and delivers a push", async () => {
+      const SLOW_MS = UNSUBSCRIBE_TIMEOUT_MS + 2_000;
+      const { subscription, subscribe, unsubscribe, streams, sent } = setup(
+        () => new Promise<void>((resolve) => setTimeout(resolve, SLOW_MS))
+      );
+      subscription.open("/repo");
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      await vi.advanceTimersByTimeAsync(UNSUBSCRIBE_TIMEOUT_MS);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      streams[1].push(subscribed());
+
+      await vi.advanceTimersByTimeAsync(SLOW_MS - UNSUBSCRIBE_TIMEOUT_MS);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+
+      streams[1].push(pushed("main", "h1", 1));
+      await vi.advanceTimersByTimeAsync(BRANCH_PUSH_COALESCE_MS);
+      expect(sent.at(-1)?.pushes).toEqual([
+        expect.objectContaining({ branch: "main", revision: "h1" }),
+      ]);
+    });
+
+    it("retries through the existing backoff if a late unsubscribe ends the replacement", async () => {
+      let finishUnsubscribe: (() => void) | undefined;
+      const { subscription, subscribe, unsubscribe, streams } = setup(
+        () =>
+          new Promise<void>((resolve) => {
+            finishUnsubscribe = resolve;
+          })
+      );
+      subscription.open("/repo");
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      await vi.advanceTimersByTimeAsync(UNSUBSCRIBE_TIMEOUT_MS);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+
+      finishUnsubscribe?.();
+      streams[1].end();
+      await vi.advanceTimersByTimeAsync(RESUBSCRIBE_DELAYS_MS[0]);
+      expect(subscribe).toHaveBeenCalledTimes(3);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not pile up SDK calls when unsubscribe never settles across idle windows", async () => {
+      const { subscription, subscribe, unsubscribe } = setup(
+        () => new Promise<void>(() => {})
+      );
+      subscription.open("/repo");
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(
+          IDLE_RESUBSCRIBE_MS + UNSUBSCRIBE_TIMEOUT_MS
+        );
+      }
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    });
+
+    it("refreshes branch tips again when a late unsubscribe ends an acknowledged replacement", async () => {
+      let finishUnsubscribe: (() => void) | undefined;
+      const { subscription, subscribe, streams, sent } = setup(
+        () =>
+          new Promise<void>((resolve) => {
+            finishUnsubscribe = resolve;
+          })
+      );
+      subscription.open("/repo");
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+      await vi.advanceTimersByTimeAsync(UNSUBSCRIBE_TIMEOUT_MS);
+      streams[1].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      const before = sent.filter((b) => b.overflowed).length;
+
+      finishUnsubscribe?.();
+      streams[1].end();
+      await vi.advanceTimersByTimeAsync(RESUBSCRIBE_DELAYS_MS[0]);
+      expect(subscribe).toHaveBeenCalledTimes(3);
+      streams[2].push(subscribed());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent.filter((b) => b.overflowed).length).toBe(before + 1);
+    });
+
+    it("keeps a stream that keeps delivering events", async () => {
+      const { subscription, subscribe, unsubscribe, streams } = setup();
+      subscription.open("/repo");
+      for (let i = 0; i < 4; i++) {
+        streams[0].push(pushed("main", `h${i}`, i));
+        await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS - 1);
+      }
+
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).not.toHaveBeenCalled();
+    });
+
+    it("resubscribes a subscribe call that never answers", async () => {
+      const { subscription, subscribe } = setup();
+      subscription.open("/repo");
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not reopen when closed while the idle unsubscribe is running", async () => {
+      let finishUnsubscribe: (() => void) | undefined;
+      const { subscription, subscribe } = setup(
+        (_path, streams) =>
+          new Promise<void>((resolve) => {
+            finishUnsubscribe = () => {
+              streams.at(-1)?.end();
+              resolve();
+            };
+          })
+      );
+      subscription.open("/repo");
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+
+      void subscription.close();
+      finishUnsubscribe?.();
+      await vi.advanceTimersByTimeAsync(IDLE_RESUBSCRIBE_MS);
+
+      expect(subscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the failure backoff alone", async () => {
+      const { subscription, subscribe, streams } = setup();
+      subscription.open("/repo");
+      for (let i = 0; i < RESUBSCRIBE_DELAYS_MS.length - 1; i++) {
+        streams[i].fail(new Error("offline"));
+        await vi.advanceTimersByTimeAsync(RESUBSCRIBE_DELAYS_MS[i]);
+      }
+      const longest = RESUBSCRIBE_DELAYS_MS[RESUBSCRIBE_DELAYS_MS.length - 1];
+      expect(longest).toBeGreaterThan(IDLE_RESUBSCRIBE_MS);
+      streams[RESUBSCRIBE_DELAYS_MS.length - 1].fail(new Error("offline"));
+      await vi.advanceTimersByTimeAsync(longest - 1);
+
+      expect(subscribe).toHaveBeenCalledTimes(RESUBSCRIBE_DELAYS_MS.length);
+    });
   });
 
   describe("closeWithin", () => {

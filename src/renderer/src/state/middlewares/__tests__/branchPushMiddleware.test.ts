@@ -451,6 +451,115 @@ describe("branchPushMiddleware", () => {
     handler.dispose();
   });
 
+  it("fetches missing revisions for the viewed branch when overflow refresh finds a new remote tip", async () => {
+    const { store, storeApi } = createTestStore();
+    awaitLoreInvokeMock.mockImplementation(
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "branchList") {
+          store.dispatch(
+            remoteBranchTipsPushed({
+              repositoryId: "repo-1",
+              tips: [{ branch: "main-id", revision: "m12" }],
+            })
+          );
+          return { status: 0 };
+        }
+        const { branchKey } = options.args.metadata as { branchKey: string };
+        for (const [revision, number] of [
+          ["m12", 12],
+          ["m11", 11],
+          ["m10", 10],
+        ] as const) {
+          store.dispatch(
+            loreRevisionHistoryEntries({
+              entries: [revisionEntry(branchKey, revision, number)],
+            })
+          );
+          options.onEvent?.(historyEntry(revision, number));
+          if (options.signal?.aborted) break;
+        }
+        return { status: 0 };
+      }
+    );
+    const handler = createBranchPushHandler(storeApi);
+
+    handler.handle({
+      repositoryPath: REPO_PATH,
+      pushes: [],
+      overflowed: true,
+    });
+    await flush();
+
+    const historyCalls = awaitLoreInvokeMock.mock.calls.filter(
+      ([options]) => options.args.loreLibCall === "revisionHistory"
+    );
+    expect(historyCalls).toHaveLength(1);
+    expect(historyCalls[0][0].args.loreLibArgs).toEqual(
+      expect.objectContaining({ revision: "m12", onlyBranch: true })
+    );
+    const cached = getBranchRevisions(
+      store.getState().revisions.list["repo-1"],
+      "main-id"
+    );
+    expect(cached?.m11).toBeDefined();
+    expect(cached?.m12).toBeDefined();
+    handler.dispose();
+  });
+
+  it("does not let a stale overflow refresh overwrite a queued live push", async () => {
+    const { store, storeApi } = createTestStore();
+    let resolveFirstHistory!: () => void;
+    let resolveBranchList!: () => void;
+    let historyCall = 0;
+    awaitLoreInvokeMock.mockImplementation(
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "branchList") {
+          await new Promise<void>((resolve) => {
+            resolveBranchList = resolve;
+          });
+          store.dispatch(
+            remoteBranchTipsPushed({
+              repositoryId: "repo-1",
+              tips: [{ branch: "main-id", revision: "m11" }],
+            })
+          );
+          return { status: 0 };
+        }
+        historyCall++;
+        if (historyCall === 1) {
+          await new Promise<void>((resolve) => {
+            resolveFirstHistory = resolve;
+          });
+        }
+        return { status: 0 };
+      }
+    );
+    const handler = createBranchPushHandler(storeApi);
+
+    handler.handle(batch(["main-id", "m11", 11]));
+    handler.handle({
+      repositoryPath: REPO_PATH,
+      pushes: [],
+      overflowed: true,
+    });
+    await flush();
+    handler.handle(batch(["main-id", "m12", 12]));
+
+    resolveBranchList();
+    await flush();
+    resolveFirstHistory();
+    await flush();
+
+    const historyCalls = awaitLoreInvokeMock.mock.calls.filter(
+      ([options]) => options.args.loreLibCall === "revisionHistory"
+    );
+    expect(historyCalls).toHaveLength(2);
+    expect(historyCalls[1][0].args.loreLibArgs).toEqual(
+      expect.objectContaining({ revision: "m12" })
+    );
+    handler.dispose();
+  });
+
   it("drops a pending relist once disposed", async () => {
     const { storeApi } = createTestStore();
     awaitLoreInvokeMock.mockResolvedValue({ status: 0 });

@@ -14,6 +14,12 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { FsNode } from "@shared/fs";
 
+vi.mock("react/jsx-runtime", () => import("@emotion/react/jsx-runtime"));
+vi.mock(
+  "react/jsx-dev-runtime",
+  () => import("@emotion/react/jsx-dev-runtime")
+);
+
 vi.mock("electron-log", () => {
   const fns = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   return { default: fns, ...fns };
@@ -235,6 +241,71 @@ describe("FilesTree — Add to view", () => {
 
     expect(onAddToView).toHaveBeenCalledWith(outOfViewFile);
     expect(onFileClick).not.toHaveBeenCalled();
+  });
+
+  const badgedFile: FsNode = { ...outOfViewFile, isDirectlyOutOfView: true };
+
+  it("adds to view from the cloud badge without selecting the row", () => {
+    const onRowClick = vi.fn();
+    onAddToView.mockClear();
+    onFileClick.mockClear();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div onClick={onRowClick}>
+          <FilesTree
+            tree={[badgedFile]}
+            onFileClick={onFileClick}
+            onDirectoryClick={onDirectoryClick}
+            onAddToView={onAddToView}
+            showOutOfView
+          />
+        </div>
+      </I18nextProvider>
+    );
+
+    const badge = screen.getByTestId("out-of-view-badge");
+    expect(badge.tagName).toBe("BUTTON");
+    expect(badge.getAttribute("aria-label")).toBe(
+      i18n.t("filesTree.outOfView.addToViewAriaLabel", {
+        name: badgedFile.name,
+      })
+    );
+    fireEvent.click(badge);
+
+    expect(onAddToView).toHaveBeenCalledTimes(1);
+    expect(onAddToView).toHaveBeenCalledWith(badgedFile);
+    expect(onFileClick).not.toHaveBeenCalled();
+    expect(onRowClick).not.toHaveBeenCalled();
+  });
+
+  it("disables the cloud badge button while an Add-to-view request is in flight", () => {
+    renderTree([badgedFile], { showOutOfView: true, isAddingToView: true });
+
+    expect(
+      (screen.getByTestId("out-of-view-badge") as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
+  it("makes the badge icon ignore pointer events so a disabled click cannot reach the row", () => {
+    renderTree([badgedFile], { showOutOfView: true, isAddingToView: true });
+
+    const icon = screen.getByTestId("out-of-view-badge").querySelector("svg");
+    expect(icon).not.toBeNull();
+    expect(getComputedStyle(icon as Element).pointerEvents).toBe("none");
+  });
+
+  it("keeps the directory badge non-interactive", () => {
+    const dir: FsNode = {
+      name: "Plugins",
+      relativePath: "Plugins",
+      fullPath: "/repo/Plugins",
+      type: "directory",
+      isOutOfView: true,
+      isDirectlyOutOfView: true,
+    };
+    renderTree([dir], { showOutOfView: true });
+
+    expect(screen.getByTestId("out-of-view-badge").tagName).toBe("SPAN");
   });
 
   it("disables the button while an Add-to-view request is in flight", () => {

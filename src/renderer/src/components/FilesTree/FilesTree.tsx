@@ -251,6 +251,18 @@ const fileTreeOutOfViewBadgeStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
 };
 
+const fileTreeOutOfViewBadgeButtonStyle: CssProps = {
+  ...fileTreeOutOfViewBadgeStyle,
+  padding: 0,
+  border: "none",
+  background: "none",
+  font: "inherit",
+  cursor: "pointer",
+  ":disabled": { cursor: "default" },
+  // Chromium bubbles clicks on a disabled button's child to the row; make the button the target.
+  svg: { pointerEvents: "none" },
+};
+
 // Plain cloud: undownloaded on a virtual clone; can sit next to the
 // out-of-view badge. Inherits row color so it inverts when selected.
 const fileTreeUndownloadedBadgeStyle: CssProps = {
@@ -617,14 +629,31 @@ const FilesTreeNode = memo(
               </Button>
             ) : null}
             {node.isDirectlyOutOfView ? (
-              <Tooltip label={t("filesTree.outOfView.notInViewTooltip")}>
-                <span
-                  css={fileTreeOutOfViewBadgeStyle}
-                  data-testid="out-of-view-badge"
-                >
-                  <CloudArrowDownIcon size={16} />
-                </span>
-              </Tooltip>
+              isAddableToView ? (
+                <Tooltip label={t("filesTree.outOfView.notInViewAddTooltip")}>
+                  <button
+                    type="button"
+                    css={fileTreeOutOfViewBadgeButtonStyle}
+                    data-testid="out-of-view-badge"
+                    disabled={isAddingToView}
+                    aria-label={t("filesTree.outOfView.addToViewAriaLabel", {
+                      name: node.name,
+                    })}
+                    onClick={handleAddToView}
+                  >
+                    <CloudArrowDownIcon size={16} />
+                  </button>
+                </Tooltip>
+              ) : (
+                <Tooltip label={t("filesTree.outOfView.notInViewTooltip")}>
+                  <span
+                    css={fileTreeOutOfViewBadgeStyle}
+                    data-testid="out-of-view-badge"
+                  >
+                    <CloudArrowDownIcon size={16} />
+                  </span>
+                </Tooltip>
+              )
             ) : null}
             {isUndownloaded ? (
               <Tooltip label={t("filesTree.files.notDownloaded")}>

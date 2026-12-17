@@ -12,6 +12,7 @@ import i18nInstance from "@renderer/utils/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchList } from "../../actions/loreBranchList";
+import { loreCheckRepositoryServer } from "../../actions/loreCheckRepositoryServer";
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import alertBannersReducer from "../../slices/alertBannersSlice";
@@ -95,7 +96,13 @@ const fakeLore = () =>
           }
           emit({
             tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
-            data: { repository: "repo-id", revisionLocal: "r1" },
+            data: {
+              repository: "repo-id",
+              revisionLocal: "r1",
+              remoteAvailable: true,
+              remoteAuthorized: true,
+              remoteUnauthenticated: false,
+            },
           });
           return Promise.resolve({ status: 0 });
         default:
@@ -123,13 +130,9 @@ const makeStore = () =>
       ),
   });
 
-// The exact arg refreshRepositoryStatusMiddleware dispatches after a commit.
-const postCommitRefresh = () =>
-  loreLoadRepository({
-    path: REPO_PATH,
-    background: true,
-    statusArgs: { staged: true, checkDirty: true },
-  });
+// What refreshRepositoryStatusMiddleware dispatches after a sync. Post-write
+// refreshes read local data and cannot see a signed-out session.
+const serverCheckOf = (path = REPO_PATH) => loreCheckRepositoryServer({ path });
 
 const alertIds = (store: ReturnType<typeof makeStore>) =>
   store.getState().alertBanners.alerts.map((alert) => alert.id);
@@ -155,7 +158,7 @@ describe("expired token during a background refresh (wired)", () => {
   it("shows a translated sign-in banner instead of opening the browser", async () => {
     const store = makeStore();
 
-    await store.dispatch(postCommitRefresh());
+    await store.dispatch(serverCheckOf());
 
     expect(interactiveLogins()).toBe(0);
     expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
@@ -170,9 +173,9 @@ describe("expired token during a background refresh (wired)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const store = makeStore();
 
-    await store.dispatch(postCommitRefresh());
+    await store.dispatch(serverCheckOf());
     vi.setSystemTime(Date.now() + 60_000);
-    await store.dispatch(postCommitRefresh());
+    await store.dispatch(serverCheckOf());
     vi.setSystemTime(Date.now() + 60_000);
     store.dispatch({
       type: `${loreBranchList.typePrefix}/rejected`,
@@ -187,7 +190,7 @@ describe("expired token during a background refresh (wired)", () => {
 
   it("signs in from the banner link and clears the banner", async () => {
     const store = makeStore();
-    await store.dispatch(postCommitRefresh());
+    await store.dispatch(serverCheckOf());
 
     const link = store.getState().alertBanners.alerts[0].link as ReactElement<{
       onClick: (e: { preventDefault: () => void }) => void;
@@ -215,5 +218,54 @@ describe("expired token during a background refresh (wired)", () => {
     expect(interactiveLogins()).toBe(1);
     expect(result.meta.requestStatus).toBe("fulfilled");
     expect(alertIds(store)).toEqual([]);
+  });
+});
+
+describe("server check after signing back in (wired)", () => {
+  const signOutThenIn = async (store: ReturnType<typeof makeStore>) => {
+    await store.dispatch(serverCheckOf());
+    expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
+    loggedIn = true;
+  };
+
+  it("clears the signed-out banner for the open repository", async () => {
+    const store = makeStore();
+    await signOutThenIn(store);
+
+    const result = await store.dispatch(serverCheckOf());
+
+    expect(result.payload).toEqual({ path: REPO_PATH, outcome: "reachable" });
+    expect(alertIds(store)).toEqual([]);
+  });
+
+  it("keeps the banner for a check of a repository the user left", async () => {
+    const store = makeStore();
+    await signOutThenIn(store);
+    const check = store.dispatch(serverCheckOf());
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+      repositoryPath: "/other-repo",
+      isLocalOnly: false,
+    } as unknown as SliceRepository);
+
+    await check;
+
+    expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
+  });
+
+  it("keeps the banner for a successful local status read", async () => {
+    const store = makeStore();
+    await signOutThenIn(store);
+
+    await store.dispatch(
+      loreLoadRepository({
+        path: REPO_PATH,
+        activate: false,
+        background: true,
+        localStatus: true,
+        statusArgs: { staged: true },
+      })
+    );
+
+    expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
   });
 });

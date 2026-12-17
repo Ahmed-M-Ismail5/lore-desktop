@@ -4,6 +4,7 @@
 export interface BackgroundFailureTracker {
   // Returns true when this failure is the one that crosses the warn threshold.
   recordFailure: (now: number) => boolean;
+  hasReachedThreshold: () => boolean;
   // Clears counted rounds: on success (data is fresh) and on repo switch
   // (the old repo's rounds say nothing about the new one).
   reset: () => void;
@@ -40,6 +41,7 @@ export function createBackgroundFailureTracker(): BackgroundFailureTracker {
       // dismissed the banner. A success resets, so a later relapse warns again.
       return failedRounds === WARN_AFTER_ROUNDS;
     },
+    hasReachedThreshold: () => failedRounds >= WARN_AFTER_ROUNDS,
     reset: () => {
       roundStartedAt = undefined;
       failedRounds = 0;

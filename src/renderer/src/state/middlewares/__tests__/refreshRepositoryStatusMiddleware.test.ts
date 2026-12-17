@@ -18,6 +18,7 @@ import { loreBranchMergeResolve } from "../../actions/loreBranchMergeResolve";
 import { loreBranchMergeResolveMine } from "../../actions/loreBranchMergeResolveMine";
 import { loreBranchMergeResolveTheirs } from "../../actions/loreBranchMergeResolveTheirs";
 import { loreBranchSwitch } from "../../actions/loreBranchSwitch";
+import { loreCheckRepositoryServer } from "../../actions/loreCheckRepositoryServer";
 import { loreFileReset } from "../../actions/loreFileReset";
 import { loreFileStage } from "../../actions/loreFileStage";
 import { loreFileUnstage } from "../../actions/loreFileUnstage";
@@ -48,6 +49,13 @@ vi.mock("../../actions/loreLoadRepository", () => {
   );
   return { loreLoadRepository };
 });
+
+vi.mock("../../actions/loreCheckRepositoryServer", () => ({
+  loreCheckRepositoryServer: vi.fn((arg) => ({
+    type: "lore/checkRepositoryServer/mock",
+    arg,
+  })),
+}));
 
 vi.mock("../../selectors/lastLoadedRepositorySelector", () => ({
   lastLoadedRepositorySelector: vi.fn(() => ({ repositoryPath: "/repo" })),
@@ -82,6 +90,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
     expect(loreLoadRepository).toHaveBeenCalledWith({
       path: "/repo",
       background: true,
+      localStatus: true,
       statusArgs: { staged: true, checkDirty: true },
       operation: expect.any(String),
     });
@@ -101,6 +110,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
     expect(loreLoadRepository).toHaveBeenCalledWith({
       path: "/repo",
       background: true,
+      localStatus: true,
       statusArgs: { staged: true, checkDirty: true },
       operation: expect.any(String),
     });
@@ -121,6 +131,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
     expect(loreLoadRepository).toHaveBeenCalledWith({
       path: "/repo",
       background: true,
+      localStatus: true,
       statusArgs: {
         staged: true,
         checkDirty: true,
@@ -149,6 +160,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
     expect(loreLoadRepository).toHaveBeenCalledWith({
       path: "/repo",
       background: true,
+      localStatus: true,
       statusArgs: {
         staged: true,
         checkDirty: true,
@@ -217,6 +229,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
       });
@@ -237,6 +250,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
       });
@@ -260,6 +274,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
     const scopedArgs = (paths: string[]) => ({
       path: REPO,
       background: true,
+      localStatus: true,
       statusArgs: { staged: true, paths },
       operation: expect.any(String),
     });
@@ -364,6 +379,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         expect(loreLoadRepository).toHaveBeenCalledWith({
           path: REPO,
           background: true,
+          localStatus: true,
           statusArgs: { staged: true },
           operation: expect.any(String),
         });
@@ -394,6 +410,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true },
         operation: expect.any(String),
       });
@@ -412,6 +429,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenLastCalledWith({
         path: REPO,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, paths: ["a.txt"] },
         operation: expect.any(String),
       });
@@ -431,6 +449,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true },
         operation: expect.any(String),
       });
@@ -476,6 +495,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
       });
@@ -531,6 +551,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, paths: ["a.txt"] },
         operation: expect.any(String),
       });
@@ -575,6 +596,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: REPO,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
       });
@@ -595,6 +617,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenLastCalledWith({
         path: REPO,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, paths: ["a.txt"] },
         operation: expect.any(String),
       });
@@ -649,6 +672,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
         background: true,
+        localStatus: true,
         statusArgs: checkDirty
           ? { staged: true, checkDirty: true }
           : { staged: true },
@@ -698,6 +722,60 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expectRepoWideRefresh(
         loreBranchCreate.rejected(error, "req", { ...base, branch: "b" })
       );
+    });
+  });
+
+  describe("server check after a sync", () => {
+    const base = { repositoryPath: "/repo", repositoryId: "repo-1" };
+    const run = (...actions: unknown[]) => {
+      const { storeApi } = makeStoreApi();
+      const invoke = refreshRepositoryStatusMiddleware(storeApi)(
+        vi.fn((a) => a)
+      );
+      for (const action of actions) invoke(action);
+    };
+
+    it.each([
+      ["a sync", loreRevisionSync.fulfilled(undefined, "req", base)],
+      [
+        "a failed sync",
+        loreRevisionSync.rejected(new Error("boom"), "req", base),
+      ],
+      [
+        "a view-apply sync",
+        loreRevisionSync.fulfilled(undefined, "req", {
+          ...base,
+          viewRules: ["/Art"],
+        }),
+      ],
+    ])("checks the server of the open repository after %s", (_, action) => {
+      run(action);
+
+      expect(loreCheckRepositoryServer).toHaveBeenCalledTimes(1);
+      expect(loreCheckRepositoryServer).toHaveBeenCalledWith({
+        path: "/repo",
+      });
+    });
+
+    it("checks the server after a sync that settles during a commit", () => {
+      run(
+        loreRevisionCommit.pending("req-c", { ...base, message: "m" }),
+        loreRevisionSync.fulfilled(undefined, "req", base)
+      );
+
+      expect(loreCheckRepositoryServer).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not check the server after other writes", () => {
+      run(
+        loreRevisionCommit.fulfilled(undefined, "req", {
+          ...base,
+          message: "m",
+        }),
+        loreBranchSwitch.fulfilled(undefined, "req", { ...base, branch: "b" })
+      );
+
+      expect(loreCheckRepositoryServer).not.toHaveBeenCalled();
     });
   });
 });

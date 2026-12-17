@@ -62,4 +62,19 @@ describe("createBackgroundFailureTracker", () => {
 
     expect(tracker.recordFailure(60_000)).toBe(false);
   });
+
+  // Unlike recordFailure, stays true past the crossing round, so a success of
+  // the other cause can tell this one still holds the banner.
+  it("reports the threshold as reached from the crossing round until a reset", () => {
+    const tracker = createBackgroundFailureTracker();
+
+    tracker.recordFailure(1000);
+    expect(tracker.hasReachedThreshold()).toBe(false);
+    tracker.recordFailure(60_000);
+    expect(tracker.hasReachedThreshold()).toBe(true);
+    tracker.recordFailure(120_000);
+    expect(tracker.hasReachedThreshold()).toBe(true);
+    tracker.reset();
+    expect(tracker.hasReachedThreshold()).toBe(false);
+  });
 });

@@ -540,6 +540,7 @@ describe("filesTreeMiddleware — LOCATION_CHANGE cache guard", () => {
       await filesTreeMiddleware(storeApi)(next)({
         type: "lore/loadRepository/fulfilled",
         payload: {},
+        meta: { arg: {} },
       });
 
       expect(dispatch).toHaveBeenCalledWith(

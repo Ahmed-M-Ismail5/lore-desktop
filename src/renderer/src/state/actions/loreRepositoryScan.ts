@@ -159,6 +159,7 @@ export const loreRepositoryScan = createAsyncThunk<
                 commandId,
                 loreLibCall: "repositoryStatus",
                 repositoryPath,
+                loreGlobalArgs: { local: true },
                 loreLibArgs: statusArgs,
               },
               onEvent: (event) => {

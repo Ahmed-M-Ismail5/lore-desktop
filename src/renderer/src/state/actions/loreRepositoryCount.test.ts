@@ -72,6 +72,7 @@ describe("loreRepositoryCount", () => {
     const { args } = awaitLoreInvokeMock.mock.calls[0][0];
     expect(args.loreLibCall).toBe("repositoryStatus");
     expect(args.loreLibArgs).toEqual({ count: true });
+    expect(args.loreGlobalArgs?.local).toBe(true);
 
     expect(loreRepositoryCount.fulfilled.match(action)).toBe(true);
     expect(action.payload).toEqual({

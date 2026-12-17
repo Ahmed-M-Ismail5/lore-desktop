@@ -38,6 +38,7 @@ import { pluginsScreenMiddleware } from "./middlewares/pluginsScreenMiddleware";
 import { refreshRepositoryStatusMiddleware } from "./middlewares/refreshRepositoryStatusMiddleware";
 import { refreshRevisionsMiddleware } from "./middlewares/refreshRevisionsMiddleware";
 import { remoteBranchesAlertMiddleware } from "./middlewares/remoteBranchesAlertMiddleware";
+import { remoteStatusFocusRefreshMiddleware } from "./middlewares/remoteStatusFocusRefreshMiddleware";
 import { repoLastUpdatedMiddleware } from "./middlewares/repoLastUpdatedMiddleware";
 import { repositoryCreatorResolverMiddleware } from "./middlewares/repositoryCreatorResolverMiddleware";
 import { repositoryFsMiddleware } from "./middlewares/repositoryFsMiddleware";
@@ -243,6 +244,7 @@ export const store = configureStore({
         repositoryMetaMiddleware,
         filesTreeMiddleware,
         refreshRepositoryStatusMiddleware,
+        remoteStatusFocusRefreshMiddleware,
         refreshRevisionsMiddleware,
         revisionsNavigationMiddleware,
         pluginPageActivationMiddleware,

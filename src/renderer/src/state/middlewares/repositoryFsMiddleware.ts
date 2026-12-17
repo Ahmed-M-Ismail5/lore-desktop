@@ -196,6 +196,7 @@ export const repositoryFsMiddleware: Middleware =
         loreLoadRepository({
           path: repositoryPath,
           statusArgs: { staged: true, checkDirty: true },
+          localStatus: true,
           operation: openFsRefreshOperation(),
         })
       );
@@ -344,6 +345,7 @@ export const repositoryFsMiddleware: Middleware =
         loreLoadRepository({
           path: buffered.repositoryPath,
           statusArgs: { staged: true, checkDirty: true },
+          localStatus: true,
           operation: openFsRefreshOperation(),
         })
       );
@@ -475,6 +477,7 @@ export const repositoryFsMiddleware: Middleware =
           loreLoadRepository({
             path: repositoryPath,
             statusArgs: { staged: true, checkDirty: true },
+            localStatus: true,
             operation: openFsRefreshOperation(),
           })
         );
@@ -750,6 +753,7 @@ export const repositoryFsMiddleware: Middleware =
           loreLoadRepository({
             path: repositoryPath,
             statusArgs: { staged: true, checkDirty: true },
+            localStatus: true,
             operation: openFsRefreshOperation(),
           })
         );

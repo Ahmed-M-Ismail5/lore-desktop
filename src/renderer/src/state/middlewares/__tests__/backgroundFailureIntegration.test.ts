@@ -12,7 +12,9 @@ import i18nInstance from "@renderer/utils/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchList } from "../../actions/loreBranchList";
+import { loreCheckRepositoryServer } from "../../actions/loreCheckRepositoryServer";
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
+import { loreRevisionHistory } from "../../actions/loreRevisionHistory";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import alertBannersReducer from "../../slices/alertBannersSlice";
 import {
@@ -100,5 +102,83 @@ describe("background failure warning (wired)", () => {
     );
 
     expect(store.getState().alertBanners.alerts).toHaveLength(0);
+  });
+
+  it("keeps a banner from failed local refreshes until a local refresh succeeds", () => {
+    const store = makeStore();
+    const localArg = { path: "/repo", background: true, localStatus: true };
+    const alertIds = () =>
+      store.getState().alertBanners.alerts.map((alert) => alert.id);
+
+    store.dispatch(rejectedBackground(loreLoadRepository.typePrefix, localArg));
+    vi.setSystemTime(60_000);
+    store.dispatch(rejectedBackground(loreLoadRepository.typePrefix, localArg));
+    expect(alertIds()).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+
+    store.dispatch(
+      loreCheckRepositoryServer.fulfilled(
+        { path: "/repo", outcome: "reachable" },
+        "check",
+        { path: "/repo" }
+      )
+    );
+    store.dispatch({
+      type: `${loreLoadRepository.typePrefix}/fulfilled`,
+      meta: { requestId: "remote", arg: { path: "/repo", background: true } },
+    });
+    expect(alertIds()).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+
+    store.dispatch({
+      type: `${loreLoadRepository.typePrefix}/fulfilled`,
+      meta: { requestId: "local", arg: localArg },
+    });
+    expect(alertIds()).toEqual([]);
+  });
+
+  // Recorded against a server that never answers: branch list and revision
+  // history can succeed from local data, and used to drop the banner each Sync.
+  it("keeps a server-caused banner through background successes that never reached the server", () => {
+    const store = makeStore();
+    const alertIds = () =>
+      store.getState().alertBanners.alerts.map((alert) => alert.id);
+    const unreachableCheck = () =>
+      loreCheckRepositoryServer.fulfilled(
+        { path: "/repo", outcome: "unreachable" },
+        "check",
+        { path: "/repo" }
+      );
+    const fulfilledBackground = (
+      thunkType: string,
+      arg: Record<string, unknown>
+    ) => ({
+      type: `${thunkType}/fulfilled`,
+      meta: { requestId: "req", arg, requestStatus: "fulfilled" },
+      payload: undefined,
+    });
+    const branchListArg = {
+      repositoryId: "repo-1",
+      path: "/repo",
+      background: true,
+    };
+    const historyArg = { path: "/repo", background: true };
+
+    store.dispatch(unreachableCheck());
+    vi.setSystemTime(60_000);
+    store.dispatch(unreachableCheck());
+    expect(alertIds()).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+
+    vi.setSystemTime(120_000);
+    store.dispatch(
+      fulfilledBackground(loreBranchList.typePrefix, branchListArg)
+    );
+    store.dispatch(unreachableCheck());
+    store.dispatch(
+      rejectedBackground(loreRevisionHistory.typePrefix, historyArg)
+    );
+    store.dispatch(
+      fulfilledBackground(loreRevisionHistory.typePrefix, historyArg)
+    );
+
+    expect(alertIds()).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
   });
 });

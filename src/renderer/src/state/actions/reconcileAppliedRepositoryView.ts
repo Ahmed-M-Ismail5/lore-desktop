@@ -240,6 +240,7 @@ export const reconcileAppliedRepositoryView = createAsyncThunk<
         path: repositoryPath,
         activate: false,
         background: true,
+        localStatus: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: toOperationRef(
           openOperation("backgroundRefresh", "postWrite", {

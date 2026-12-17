@@ -9,6 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NOT_AUTHENTICATED_ERROR_NAME } from "../../actions/authResult";
+import { loreCheckRepositoryServer } from "../../actions/loreCheckRepositoryServer";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import {
   addAlertBanner,
@@ -62,6 +63,38 @@ const refusedWhileBusy = (type: string, background: boolean) => ({
   ...rejected(type, background),
   error: { name: "WouldBlockError", message: "busy" },
 });
+
+// A post-write refresh that read status from local data only.
+const localStatusFulfilled = (path = "/repo") => ({
+  type: "lore/loadRepository/fulfilled",
+  meta: {
+    requestId: "r",
+    arg: { background: true, path, localStatus: true },
+  },
+});
+
+const localStatusRejected = (path = "/repo") => ({
+  type: "lore/loadRepository/rejected",
+  meta: {
+    requestId: "r",
+    arg: { background: true, path, localStatus: true },
+  },
+  error: { message: "lock held" },
+});
+
+const removedAlertIds = (dispatch: ReturnType<typeof vi.fn>) =>
+  dispatch.mock.calls
+    .map((call) => call[0])
+    .filter((action) => action?.type?.includes("removeAlertBanner"))
+    .map((action) => action.payload);
+
+const checked = (
+  outcome: "reachable" | "unreachable" | "notLoggedIn" | "refused",
+  path = "/repo"
+) =>
+  loreCheckRepositoryServer.fulfilled({ path, outcome }, "c", {
+    path,
+  });
 
 const setup = (alerts: { id: string }[] = []) => {
   const dispatch = vi.fn();
@@ -136,7 +169,8 @@ describe("backgroundFailureMiddleware", () => {
   it("does not let a stale success clear the active repository's warning", () => {
     const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
 
-    invoke(fulfilled("lore/loadRepository", true, "/other-repo"));
+    invoke(checked("reachable", "/other-repo"));
+    invoke(localStatusFulfilled("/other-repo"));
 
     expect(dispatch).not.toHaveBeenCalled();
   });
@@ -168,7 +202,9 @@ describe("backgroundFailureMiddleware", () => {
   it("dispatches nothing on success when no warning is showing", () => {
     const { dispatch, invoke } = setup();
 
-    invoke(fulfilled("lore/loadRepository", true));
+    invoke(fulfilled("lore/branchList", true));
+    invoke(localStatusFulfilled());
+    invoke(checked("reachable"));
 
     expect(dispatch).not.toHaveBeenCalled();
   });
@@ -226,6 +262,39 @@ describe("backgroundFailureMiddleware", () => {
     expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
   });
 
+  it("keeps a server-caused warning showing after a local status refresh succeeds", () => {
+    const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+    invoke(rejected("lore/branchList", true));
+    vi.setSystemTime(60_000);
+    invoke(rejected("lore/revisionHistory", true));
+    invoke(localStatusFulfilled());
+
+    expect(removedAlertIds(dispatch)).toEqual([]);
+  });
+
+  it("does not let a local status refresh reset counted failure rounds", () => {
+    const { dispatch, invoke } = setup();
+
+    invoke(rejected("lore/loadRepository", true));
+    vi.setSystemTime(60_000);
+    invoke(localStatusFulfilled());
+    vi.setSystemTime(120_000);
+    invoke(rejected("lore/branchList", true));
+
+    expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+  });
+
+  it("still counts failed local status refreshes", () => {
+    const { dispatch, invoke } = setup();
+
+    invoke(localStatusRejected());
+    vi.setSystemTime(60_000);
+    invoke(localStatusRejected());
+
+    expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+  });
+
   // signedOutAlertMiddleware owns that case.
   it("does not count signed-out failures as stale data", () => {
     const { dispatch, invoke } = setup();
@@ -267,22 +336,420 @@ describe("backgroundFailureMiddleware", () => {
     );
   });
 
-  it("clears the warning once a background refresh succeeds", () => {
-    const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+  // With the server unreachable these calls can still succeed from local data,
+  // so a success says nothing about the server.
+  it.each([
+    "lore/branchList",
+    "lore/revisionHistory",
+    "lore/loadRepository",
+    "lore/someFutureCall",
+  ])(
+    "does not let a successful background %s clear or reset server failures",
+    (type) => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
 
-    invoke(rejected("lore/loadRepository", true));
+      invoke(rejected("lore/loadRepository", true));
+      vi.setSystemTime(60_000);
+      invoke(rejected("lore/branchList", true));
+      invoke(fulfilled(type, true));
+      expect(removedAlertIds(dispatch)).toEqual([]);
+
+      // No reset: a later failure stays past the crossing, so no second add.
+      vi.setSystemTime(120_000);
+      invoke(rejected("lore/branchList", true));
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+
+      invoke(checked("reachable"));
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    }
+  );
+
+  it("does not let a successful background call before any failure stop server failures from warning", () => {
+    const { dispatch, invoke } = setup();
+
+    invoke(checked("unreachable"));
     vi.setSystemTime(60_000);
-    invoke(rejected("lore/branchList", true));
-    invoke(fulfilled("lore/loadRepository", true));
+    invoke(fulfilled("lore/branchList", true));
+    invoke(fulfilled("lore/revisionHistory", true));
+    invoke(checked("unreachable"));
 
-    expect(
-      dispatch.mock.calls
-        .map((call) => call[0])
-        .some(
-          (action) =>
-            action?.type?.includes("removeAlertBanner") &&
-            action.payload === BACKGROUND_FAILURE_ALERT_ID
-        )
-    ).toBe(true);
+    expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+  });
+
+  describe("server check", () => {
+    it("clears the warning and resets counted rounds when the server is reachable", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      invoke(rejected("lore/loadRepository", true));
+      invoke(checked("reachable"));
+      vi.setSystemTime(60_000);
+      invoke(rejected("lore/branchList", true));
+
+      expect(dispatch).toHaveBeenCalledWith(
+        removeAlertBanner(BACKGROUND_FAILURE_ALERT_ID)
+      );
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("counts an unreachable server as a failed round", () => {
+      const { dispatch, invoke } = setup();
+
+      invoke(checked("unreachable"));
+      vi.setSystemTime(60_000);
+      invoke(checked("unreachable"));
+
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("neither counts nor clears for a signed-out or refused check", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      invoke(checked("notLoggedIn"));
+      vi.setSystemTime(60_000);
+      invoke(checked("refused"));
+
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("ignores a check of a repository the user left", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      invoke(checked("reachable", "/other-repo"));
+      invoke(checked("unreachable", "/other-repo"));
+      vi.setSystemTime(60_000);
+      invoke(checked("unreachable", "/other-repo"));
+
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("never warns for a local-only repository", () => {
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+        ...remoteRepo,
+        isLocalOnly: true,
+      } as unknown as SliceRepository);
+      const { dispatch, invoke } = setup();
+
+      invoke(checked("unreachable"));
+      vi.setSystemTime(60_000);
+      invoke(checked("unreachable"));
+
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+  });
+
+  describe("local and server causes", () => {
+    const tripLocal = (invoke: (action: unknown) => unknown, at: number) => {
+      vi.setSystemTime(at);
+      invoke(localStatusRejected());
+      vi.setSystemTime(at + 60_000);
+      invoke(localStatusRejected());
+    };
+    const tripServer = (invoke: (action: unknown) => unknown, at: number) => {
+      vi.setSystemTime(at);
+      invoke(checked("unreachable"));
+      vi.setSystemTime(at + 60_000);
+      invoke(rejected("lore/branchList", true));
+    };
+
+    it("raises the warning after two failed local refreshes", () => {
+      const { dispatch, invoke } = setup();
+
+      tripLocal(invoke, 0);
+
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("does not let a reachable server clear a local-caused warning", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+      invoke(checked("reachable"));
+      invoke(fulfilled("lore/branchList", true));
+
+      expect(removedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("clears a local-caused warning once a local refresh succeeds", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+      invoke(localStatusFulfilled());
+
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    // A post-write refresh after staging one file reads only that path.
+    const scopedLocalStatusFulfilled = (
+      paths: string[],
+      background = true
+    ) => ({
+      type: "lore/loadRepository/fulfilled",
+      meta: {
+        requestId: "s",
+        arg: {
+          ...(background ? { background: true } : {}),
+          path: "/repo",
+          localStatus: true,
+          statusArgs: { staged: true, paths },
+        },
+      },
+    });
+
+    it("keeps a local-caused warning after a path-scoped local refresh succeeds, clearing it on a whole-repository post-write refresh", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+      invoke(scopedLocalStatusFulfilled(["a.txt"]));
+      expect(removedAlertIds(dispatch)).toEqual([]);
+
+      invoke({
+        type: "lore/loadRepository/fulfilled",
+        meta: {
+          requestId: "r",
+          arg: {
+            background: true,
+            path: "/repo",
+            localStatus: true,
+            statusArgs: { staged: true, checkDirty: true },
+          },
+        },
+      });
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("keeps a local-caused warning after a path-scoped local refresh succeeds, clearing it on a whole-repository fs-watcher refresh", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+      invoke(scopedLocalStatusFulfilled(["a.txt"], false));
+      expect(removedAlertIds(dispatch)).toEqual([]);
+
+      invoke({
+        type: "lore/loadRepository/fulfilled",
+        meta: {
+          requestId: "w",
+          arg: {
+            path: "/repo",
+            localStatus: true,
+            statusArgs: { staged: true, checkDirty: true },
+          },
+        },
+      });
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("does not let a path-scoped local success reset counted local failure rounds", () => {
+      const { dispatch, invoke } = setup();
+
+      invoke(localStatusRejected());
+      invoke(scopedLocalStatusFulfilled(["a.txt"]));
+      vi.setSystemTime(60_000);
+      invoke(localStatusRejected());
+
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("treats an empty paths list as a whole-repository local refresh", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+      invoke(scopedLocalStatusFulfilled([]));
+
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("dispatches nothing on a path-scoped local success when no warning is showing", () => {
+      const { dispatch, invoke } = setup();
+
+      invoke(scopedLocalStatusFulfilled(["a.txt"]));
+      invoke(scopedLocalStatusFulfilled(["a.txt"], false));
+
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("raises the warning after two server failures and clears it only on a reachable check", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripServer(invoke, 0);
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+
+      invoke(localStatusFulfilled());
+      expect(removedAlertIds(dispatch)).toEqual([]);
+
+      invoke(checked("reachable"));
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    // A remote status call exits 0 with the server unreachable, so the .lore
+    // metadata refresh succeeding proves nothing about the server.
+    it("does not let a successful remote status load clear a server-caused warning", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripServer(invoke, 0);
+      invoke(fulfilled("lore/loadRepository", true));
+      vi.setSystemTime(200_000);
+      invoke(checked("unreachable"));
+
+      expect(removedAlertIds(dispatch)).toEqual([]);
+      // Still counted from the earlier rounds: no reset, so no second crossing.
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("keeps the warning until both causes have cleared", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+      tripServer(invoke, 200_000);
+
+      invoke(checked("reachable"));
+      expect(removedAlertIds(dispatch)).toEqual([]);
+
+      invoke(localStatusFulfilled());
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("keeps the warning until both causes have cleared, local first", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripServer(invoke, 0);
+      tripLocal(invoke, 200_000);
+
+      invoke(localStatusFulfilled());
+      expect(removedAlertIds(dispatch)).toEqual([]);
+
+      invoke(checked("reachable"));
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("does not combine one local and one server failure into a warning", () => {
+      const { dispatch, invoke } = setup();
+
+      invoke(localStatusRejected());
+      vi.setSystemTime(60_000);
+      invoke(checked("unreachable"));
+
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("does not combine one server and one local failure into a warning", () => {
+      const { dispatch, invoke } = setup();
+
+      invoke(rejected("lore/branchList", true));
+      vi.setSystemTime(60_000);
+      invoke(localStatusRejected());
+
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("never warns about local failures in a local-only repository", () => {
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+        ...remoteRepo,
+        isLocalOnly: true,
+      } as unknown as SliceRepository);
+      const { dispatch, invoke } = setup();
+
+      tripLocal(invoke, 0);
+
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("ignores local refreshes of a repository the user left", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+      invoke(localStatusRejected("/other-repo"));
+      vi.setSystemTime(200_000);
+      invoke(localStatusRejected("/other-repo"));
+      invoke(localStatusFulfilled("/other-repo"));
+
+      expect(addedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+      expect(removedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("never counts aborted, superseded or refused local refreshes", () => {
+      const { dispatch, invoke } = setup();
+      const local = {
+        requestId: "r",
+        arg: { background: true, path: "/repo", localStatus: true },
+      };
+
+      invoke({ ...aborted("lore/loadRepository", true), meta: local });
+      vi.setSystemTime(60_000);
+      invoke({ ...superseded("lore/loadRepository", true), meta: local });
+      vi.setSystemTime(120_000);
+      invoke({ ...refusedWhileBusy("lore/loadRepository", true), meta: local });
+
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("does not raise a local-caused warning while the signed-out banner shows", () => {
+      const { dispatch, invoke } = setup([{ id: SIGNED_OUT_ALERT_ID }]);
+
+      tripLocal(invoke, 0);
+
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+
+    it("resets both causes on a repository switch", () => {
+      const { dispatch, invoke } = setup();
+
+      invoke(localStatusRejected());
+      invoke(checked("unreachable"));
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+        ...remoteRepo,
+        id: "repo-2",
+        repositoryPath: "/repo-b",
+      } as unknown as SliceRepository);
+      vi.setSystemTime(60_000);
+      invoke(localStatusRejected("/repo-b"));
+      invoke(checked("unreachable", "/repo-b"));
+
+      expect(addedAlertIds(dispatch)).toEqual([]);
+    });
+
+    // The fs watcher's reads are deliberately not background, so their
+    // failures stay silent, but a success still refreshes the tree.
+    it("clears a local-caused warning on a successful fs-watcher refresh, never counting its failures", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+      const watcherArg = { path: "/repo", localStatus: true };
+
+      invoke({
+        ...localStatusRejected(),
+        meta: { requestId: "w", arg: watcherArg },
+      });
+      vi.setSystemTime(60_000);
+      invoke({
+        ...localStatusRejected(),
+        meta: { requestId: "w", arg: watcherArg },
+      });
+      expect(addedAlertIds(dispatch)).toEqual([]);
+
+      tripLocal(invoke, 120_000);
+      invoke({
+        type: "lore/loadRepository/fulfilled",
+        meta: { requestId: "w", arg: watcherArg },
+      });
+      expect(removedAlertIds(dispatch)).toEqual([BACKGROUND_FAILURE_ALERT_ID]);
+    });
+
+    it("does not let a successful fs-watcher refresh clear a server-caused warning", () => {
+      const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+      tripServer(invoke, 0);
+      invoke({
+        type: "lore/loadRepository/fulfilled",
+        meta: { requestId: "w", arg: { path: "/repo", localStatus: true } },
+      });
+      invoke({
+        type: "lore/loadRepository/fulfilled",
+        meta: {
+          requestId: "w",
+          arg: { path: "/other-repo", localStatus: true },
+        },
+      });
+
+      expect(removedAlertIds(dispatch)).toEqual([]);
+    });
   });
 });

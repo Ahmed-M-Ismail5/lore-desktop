@@ -82,6 +82,7 @@ export function useUncommittedChangeCount(
           commandId,
           loreLibCall: "repositoryStatus",
           repositoryPath,
+          loreGlobalArgs: { local: true },
           loreLibArgs: STATUS_ARGS,
         },
         onEvent: (event) => {

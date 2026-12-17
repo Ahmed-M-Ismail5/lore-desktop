@@ -51,7 +51,9 @@ const rejected = (
   error: { name: errorName, message: "Not authenticated" },
 });
 
-const fulfilled = (arg: { activate?: boolean } = {}) => ({
+const fulfilled = (
+  arg: { activate?: boolean; localStatus?: boolean } = {}
+) => ({
   type: "lore/loadRepository/fulfilled",
   meta: { requestId: "r", arg: { path: "/repo", ...arg } },
 });
@@ -147,6 +149,15 @@ describe("signedOutAlertMiddleware", () => {
     const { dispatch, invoke } = setup([{ id: SIGNED_OUT_ALERT_ID }]);
 
     invoke(fulfilled({ activate: false }));
+
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  // A local read never reaches the server, so it cannot prove the session.
+  it("keeps the banner after a local status read succeeds", () => {
+    const { dispatch, invoke } = setup([{ id: SIGNED_OUT_ALERT_ID }]);
+
+    invoke(fulfilled({ localStatus: true }));
 
     expect(dispatch).not.toHaveBeenCalled();
   });

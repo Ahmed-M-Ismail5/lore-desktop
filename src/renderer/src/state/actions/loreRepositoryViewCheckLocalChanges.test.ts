@@ -92,6 +92,7 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
       scan: true,
       paths: ["/repos/fortnite/Plugins/Other", "/repos/fortnite/Docs"],
     });
+    expect(options.args.loreGlobalArgs?.local).toBe(true);
   });
 
   it("drops a trailing slash from repositoryPath before joining, so the absolute path has no double slash", async () => {

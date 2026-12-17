@@ -208,6 +208,7 @@ describe("DeleteRepositoryDialogConnected uncommitted-change warning", () => {
     expect(args.loreLibCall).toBe("repositoryStatus");
     expect(args.repositoryPath).toBe("/repos/game");
     expect(args.loreLibArgs).toEqual({ staged: true, scan: true });
+    expect(args.loreGlobalArgs?.local).toBe(true);
     // Without it the read resolves on the invoke reply, which can outrun the
     // file events it is counting.
     expect(resolveOnComplete).toBe(true);

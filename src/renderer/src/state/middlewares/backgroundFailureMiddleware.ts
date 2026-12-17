@@ -5,13 +5,18 @@ import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import i18nInstance from "@renderer/utils/i18n";
 import { isWouldBlockError } from "@renderer/utils/wouldBlockError";
 
-import { createBackgroundFailureTracker } from "./backgroundFailureTracker";
+import {
+  type BackgroundFailureTracker,
+  createBackgroundFailureTracker,
+} from "./backgroundFailureTracker";
 import {
   isMetadataMissingAlertShowing,
   REPOSITORY_METADATA_MISSING_ALERT_ID,
 } from "./repositoryMetadataMissingAlertMiddleware";
 import { isSignedOutAlertShowing } from "./signedOutAlertMiddleware";
 import { NOT_AUTHENTICATED_ERROR_NAME } from "../actions/authResult";
+import { loreCheckRepositoryServer } from "../actions/loreCheckRepositoryServer";
+import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import { addAlertBanner, removeAlertBanner } from "../slices/alertBannersSlice";
 
@@ -41,7 +46,14 @@ export const BACKGROUND_FAILURE_ALERT_ID = "background-refresh-stale";
 
 interface BackgroundAction {
   type: string;
-  meta?: { arg?: { background?: boolean; path?: string } };
+  meta?: {
+    arg?: {
+      background?: boolean;
+      path?: string;
+      localStatus?: boolean;
+      statusArgs?: { paths?: string[] };
+    };
+  };
   error?: { name?: string };
   payload?: unknown;
 }
@@ -57,6 +69,71 @@ const isBackgroundLoreAction = (
   );
 };
 
+// Tracked apart so a success of one kind never clears the other's failures: a
+// local read never reaches the server, and a reachable server says nothing
+// about a local refresh that keeps failing on a lock or disk error.
+type FailureCause = "local" | "server";
+
+interface BackgroundOutcome {
+  isFulfilled: boolean;
+  cause: FailureCause;
+  path?: string;
+  error?: { name?: string; message?: string };
+  payload?: unknown;
+}
+
+const isLoadRepositoryAction = (type: string): boolean =>
+  type.startsWith(`${loreLoadRepository.typePrefix}/`);
+
+// fs-watcher reads stay unmarked so their failures never warn, but their
+// success refreshes the tree just the same, so it clears local failures too.
+// A path-scoped read (e.g. after staging one file) leaves the rest of the tree
+// unrefreshed, so only a whole-repository read counts. Empty paths means whole
+// repository, matching the dispatchers and repositoriesSlice's scoped merge.
+const isLocalLoadRecovery = (action: unknown): action is BackgroundAction => {
+  const candidate = action as BackgroundAction;
+  return (
+    candidate?.type === `${loreLoadRepository.typePrefix}/fulfilled` &&
+    Boolean(candidate.meta?.arg?.localStatus) &&
+    !candidate.meta?.arg?.statusArgs?.paths?.length
+  );
+};
+
+const toBackgroundOutcome = (
+  action: unknown
+): BackgroundOutcome | undefined => {
+  if (loreCheckRepositoryServer.fulfilled.match(action)) {
+    const { path, outcome } = action.payload;
+    // Signed out and refused say nothing about freshness.
+    if (outcome === "reachable") {
+      return { isFulfilled: true, cause: "server", path };
+    }
+    if (outcome === "unreachable") {
+      return { isFulfilled: false, cause: "server", path };
+    }
+    return undefined;
+  }
+  if (isLocalLoadRecovery(action)) {
+    return { isFulfilled: true, cause: "local", path: action.meta?.arg?.path };
+  }
+  if (!isBackgroundLoreAction(action)) return undefined;
+  // Remote status, branch list and revision history calls can all succeed with
+  // the server unreachable, so only a reachable check clears server failures;
+  // successful whole-repository local loads were taken by isLocalLoadRecovery
+  // above, and path-scoped ones are ignored here.
+  if (!action.type.endsWith("/rejected")) return undefined;
+  return {
+    isFulfilled: false,
+    cause:
+      isLoadRepositoryAction(action.type) && action.meta?.arg?.localStatus
+        ? "local"
+        : "server",
+    path: action.meta?.arg?.path,
+    error: action.error,
+    payload: action.payload,
+  };
+};
+
 const isWarningShowing = (state: RootState): boolean =>
   state.alertBanners.alerts.some(
     (alert) => alert.id === BACKGROUND_FAILURE_ALERT_ID
@@ -65,7 +142,10 @@ const isWarningShowing = (state: RootState): boolean =>
 export const backgroundFailureMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
-  const tracker = createBackgroundFailureTracker();
+  const trackers: Record<FailureCause, BackgroundFailureTracker> = {
+    local: createBackgroundFailureTracker(),
+    server: createBackgroundFailureTracker(),
+  };
   // Repo the counted rounds belong to; reset on change so repo A's failed
   // round cannot trip the threshold on repo B's first failure.
   let trackedPath: string | undefined;
@@ -83,10 +163,9 @@ export const backgroundFailureMiddleware: Middleware = (
       return result;
     }
 
-    if (!isBackgroundLoreAction(action)) return result;
-
-    const isFulfilled = action.type.endsWith("/fulfilled");
-    if (!isFulfilled && !action.type.endsWith("/rejected")) return result;
+    const outcome = toBackgroundOutcome(action);
+    if (!outcome) return result;
+    const { isFulfilled, cause } = outcome;
 
     // A branch or repository switch cancels in-flight reads; a superseded read
     // gives no verdict on freshness, so counting it would banner stale data on
@@ -95,16 +174,16 @@ export const backgroundFailureMiddleware: Middleware = (
     // same case — it carries no error.name, since it's not a thrown abort.
     if (
       !isFulfilled &&
-      (action.error?.name === "AbortError" || action.payload === "superseded")
+      (outcome.error?.name === "AbortError" || outcome.payload === "superseded")
     ) {
       return result;
     }
 
     // A refused noBlock read says nothing about freshness; the caller retries.
-    if (!isFulfilled && isWouldBlockError(action.error)) return result;
+    if (!isFulfilled && isWouldBlockError(outcome.error)) return result;
 
     // Signed out isn't stale data; signedOutAlertMiddleware owns that banner.
-    if (!isFulfilled && action.error?.name === NOT_AUTHENTICATED_ERROR_NAME) {
+    if (!isFulfilled && outcome.error?.name === NOT_AUTHENTICATED_ERROR_NAME) {
       return result;
     }
 
@@ -113,7 +192,7 @@ export const backgroundFailureMiddleware: Middleware = (
     // the new repo earned. Dispatchers pass the state-canonical path, so
     // equality is exact.
     const repository = lastLoadedRepositorySelector(storeApi.getState());
-    if (!repository || action.meta?.arg?.path !== repository.repositoryPath) {
+    if (!repository || outcome.path !== repository.repositoryPath) {
       return result;
     }
 
@@ -124,11 +203,14 @@ export const backgroundFailureMiddleware: Middleware = (
     // session, which buys little for a switch-away-and-back inside the window.
     if (trackedPath !== repository.repositoryPath) {
       trackedPath = repository.repositoryPath;
-      tracker.reset();
+      trackers.local.reset();
+      trackers.server.reset();
     }
 
     if (isFulfilled) {
-      tracker.reset();
+      trackers[cause].reset();
+      const otherCause: FailureCause = cause === "local" ? "server" : "local";
+      if (trackers[otherCause].hasReachedThreshold()) return result;
       // removeAlertBanner reassigns the alerts array whether or not it matched,
       // so dispatching on every background success — one per commit, stage, sync
       // and file change — would re-render the banner list each time.
@@ -148,7 +230,7 @@ export const backgroundFailureMiddleware: Middleware = (
     // Signed out or missing .lore: those banners already say why.
     const state = storeApi.getState();
     if (
-      tracker.recordFailure(Date.now()) &&
+      trackers[cause].recordFailure(Date.now()) &&
       !isSignedOutAlertShowing(state) &&
       !isMetadataMissingAlertShowing(state)
     ) {

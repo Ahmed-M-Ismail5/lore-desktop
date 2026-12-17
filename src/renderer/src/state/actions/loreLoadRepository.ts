@@ -18,6 +18,7 @@ import { cancelRepositoryScans } from "@renderer/utils/cancelRepositoryScans";
 import { cancelSupersededStatusReads } from "@renderer/utils/cancelSupersededStatusReads";
 import { classifyFilterExcludeEvent } from "@renderer/utils/classifyFilterExcludeEvent";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import { isNotLoggedInStatusEvent } from "@renderer/utils/isNotLoggedInStatusEvent";
 import { enqueueLoreCall, isSoleAwaiter } from "@renderer/utils/loreQueue";
 import {
   cancelReads,
@@ -27,10 +28,7 @@ import {
 import { markMarkdownImageRepositoryActivated } from "@renderer/utils/markdownImageGeneration";
 import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
 import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
-import {
-  isGrpcTransportLog,
-  isNotAuthenticatedLog,
-} from "@shared/loreLogRelevance";
+import { isGrpcTransportLog } from "@shared/loreLogRelevance";
 import { ulid } from "ulid";
 
 import {
@@ -297,14 +295,16 @@ interface RepositoryStatusResult {
   notLoggedIn: boolean;
 }
 
-// A read joined onto a noBlock run would fail with it, so keep them apart.
+// A read joined onto a noBlock run would fail with it, and a remote read
+// joined onto a local one would miss the sign-in check, so keep them apart.
 function statusQueueKey(
   repositoryPath: string,
   statusArgs: LoreRepositoryStatusArgs,
-  noBlock: boolean
+  noBlock: boolean,
+  localStatus: boolean
 ): string {
   const key = repositoryStatusKey(repositoryPath, statusArgs);
-  return noBlock ? `${key}:noBlock` : key;
+  return `${key}${noBlock ? ":noBlock" : ""}${localStatus ? ":local" : ""}`;
 }
 
 // Dedup concurrent same-repo+args status reads onto one in-flight invoke.
@@ -316,9 +316,10 @@ async function runRepositoryStatus(
   cancellable: boolean,
   operation: OperationHandle | undefined,
   noBlock: boolean,
+  localStatus: boolean,
   signal: AbortSignal
 ): Promise<RepositoryStatusResult> {
-  const key = statusQueueKey(repositoryPath, statusArgs, noBlock);
+  const key = statusQueueKey(repositoryPath, statusArgs, noBlock, localStatus);
   const commandId = ulid();
 
   return enqueueLoreCall<RepositoryStatusResult>(
@@ -372,7 +373,12 @@ async function runRepositoryStatus(
               commandId,
               loreLibCall: "repositoryStatus",
               repositoryPath,
-              ...(noBlock && { loreGlobalArgs: { noBlock: true } }),
+              ...((noBlock || localStatus) && {
+                loreGlobalArgs: {
+                  ...(noBlock && { noBlock: true }),
+                  ...(localStatus && { local: true }),
+                },
+              }),
               loreLibArgs: statusArgs,
             },
             onEvent: (event) => {
@@ -393,7 +399,7 @@ async function runRepositoryStatus(
                 // Authless repos expect a "not authenticated" log; reauth has
                 // nothing to log into, so don't treat it as a login error.
                 !isAuthless &&
-                isNotAuthenticatedLog(event)
+                isNotLoggedInStatusEvent(event)
               ) {
                 notLoggedIn = true;
               }
@@ -455,6 +461,9 @@ export const loreLoadRepository = createAsyncThunk<
     statusArgs?: LoreRepositoryStatusArgs;
     // Reject with WouldBlockError rather than wait for another process.
     noBlock?: boolean;
+    // Read status from local data only. Such a read never reaches the server,
+    // so it cannot detect a signed-out session; never use it for an open.
+    localStatus?: boolean;
     // Set when creating a local-only (offline, no remote) repo. Persisted so
     // subsequent loads keep treating it as local-only.
     localOnly?: boolean;
@@ -486,6 +495,7 @@ export const loreLoadRepository = createAsyncThunk<
       allowInteractiveLogin,
       statusArgs,
       noBlock = false,
+      localStatus = false,
       localOnly,
       activate,
       operation: operationRef,
@@ -595,7 +605,12 @@ export const loreLoadRepository = createAsyncThunk<
           if (!noBlock) {
             cancelSupersededStatusReads(
               repositoryPath,
-              repositoryStatusKey(repositoryPath, effectiveStatusArgs)
+              statusQueueKey(
+                repositoryPath,
+                effectiveStatusArgs,
+                false,
+                localStatus
+              )
             );
           }
         }
@@ -919,6 +934,7 @@ export const loreLoadRepository = createAsyncThunk<
             activate !== false,
             operation,
             noBlock,
+            localStatus,
             thunkAPI.signal
           );
         } catch (err) {

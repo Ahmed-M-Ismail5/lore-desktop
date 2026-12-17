@@ -83,6 +83,7 @@ export const loreRepositoryViewCheckLocalChanges = createAsyncThunk<
         commandId,
         loreLibCall: "repositoryStatus",
         repositoryPath,
+        loreGlobalArgs: { local: true },
         loreLibArgs: paths ? { scan: true, paths } : { scan: true },
       },
       onEvent: (event) => {

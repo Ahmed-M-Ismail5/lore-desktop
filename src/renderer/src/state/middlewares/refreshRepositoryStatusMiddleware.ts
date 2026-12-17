@@ -14,6 +14,7 @@ import {
   isRepoWideWrite,
   isScopedWrite,
 } from "./repositoryWriteActions";
+import { loreCheckRepositoryServer } from "../actions/loreCheckRepositoryServer";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
@@ -91,6 +92,23 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
       commitsInFlight -= 1;
     }
 
+    // Every refresh below reads local data, so only this check can tell the
+    // banners whether the sync reached the server.
+    if (
+      loreRevisionSync.fulfilled.match(action) ||
+      loreRevisionSync.rejected.match(action)
+    ) {
+      // A sync can settle after a repository switch; checking the newly open
+      // repository would credit it with a sync it never ran.
+      const syncedPath = action.meta.arg.repositoryPath;
+      const activePath = lastLoadedRepositorySelector(
+        storeApi.getState()
+      )?.repositoryPath;
+      if (activePath && syncedPath === activePath) {
+        void storeApi.dispatch(loreCheckRepositoryServer({ path: activePath }));
+      }
+    }
+
     const isScoped = isScopedWrite(action);
     if (!isScoped && !isRepoWideWrite(action)) return;
     // Also swallows a merge settling mid-commit: the merge gate's release then
@@ -139,6 +157,7 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
       loreLoadRepository({
         path: repository?.repositoryPath || "",
         background: true,
+        localStatus: true,
         statusArgs: {
           staged: true,
           ...(needsCheckDirty ? { checkDirty: true } : {}),

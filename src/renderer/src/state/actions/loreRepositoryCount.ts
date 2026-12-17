@@ -59,6 +59,7 @@ export const loreRepositoryCount = createAsyncThunk<
             commandId,
             loreLibCall: "repositoryStatus",
             repositoryPath,
+            loreGlobalArgs: { local: true },
             loreLibArgs: statusArgs,
           },
           onEvent: (event) => {

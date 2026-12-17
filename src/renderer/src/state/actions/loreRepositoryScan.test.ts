@@ -119,6 +119,7 @@ describe("loreRepositoryScan", () => {
     const { args } = awaitLoreInvokeMock.mock.calls[0][0];
     expect(args.loreLibCall).toBe("repositoryStatus");
     expect(args.loreLibArgs).toEqual({ staged: true, scan: true });
+    expect(args.loreGlobalArgs?.local).toBe(true);
 
     expect(loreRepositoryScan.fulfilled.match(action)).toBe(true);
     expect(action.payload).toEqual({

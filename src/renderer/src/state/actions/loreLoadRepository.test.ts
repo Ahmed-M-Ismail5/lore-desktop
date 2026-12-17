@@ -799,6 +799,7 @@ describe("browser login on an expired token", () => {
     allowInteractiveLogin?: boolean;
     operationSettledByCaller?: boolean;
     forceCheckAuth?: boolean;
+    localStatus?: boolean;
     authToken?: string;
     session?: "invalid" | "expiredButValid" | "validButRefused";
     refusedAfterLogin?: boolean;
@@ -1095,6 +1096,37 @@ describe("browser login on an expired token", () => {
     expect(dispatched).toContainEqual({
       arg: expect.objectContaining({ forceCheckAuth: true, background: true }),
     });
+  });
+
+  it("reads status from the server again on the reauth re-dispatch", async () => {
+    const { dispatched } = await load({ localStatus: true });
+
+    const reauth = dispatched.find(
+      (d) => (d.arg as { forceCheckAuth?: boolean }).forceCheckAuth
+    );
+    expect(reauth?.arg).not.toHaveProperty("localStatus");
+    const statusGlobalArgs = awaitLoreInvokeMock.mock.calls
+      .map(([options]: [AwaitLoreInvokeOptions<unknown>]) => options.args)
+      .filter((args) => args.loreLibCall === "repositoryStatus")
+      .map((args) => args.loreGlobalArgs);
+    expect(statusGlobalArgs[0]).toEqual({ local: true });
+    expect(statusGlobalArgs.slice(1).length).toBeGreaterThan(0);
+    for (const globalArgs of statusGlobalArgs.slice(1)) {
+      expect(globalArgs?.local).toBeUndefined();
+    }
+  });
+
+  it("reads status from the server on a forceCheckAuth load", async () => {
+    await load({ forceCheckAuth: true, session: "expiredButValid" });
+
+    const statusCalls = awaitLoreInvokeMock.mock.calls.filter(
+      ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+        options.args.loreLibCall === "repositoryStatus"
+    );
+    expect(statusCalls.length).toBeGreaterThan(0);
+    for (const [options] of statusCalls) {
+      expect(options.args.loreGlobalArgs?.local).toBeUndefined();
+    }
   });
 
   it("keeps a caller-settled operation on the reauth re-dispatch", async () => {
@@ -2438,7 +2470,7 @@ describe("noBlock status reads", () => {
 
     const getState = () => ({ repositories: { list: {} } }) as never;
     const dispatch = (() => undefined) as never;
-    const run = (path: string, noBlock?: boolean) =>
+    const run = (path: string, noBlock?: boolean, localStatus?: boolean) =>
       loreLoadRepository({
         path,
         localOnly: true,
@@ -2446,6 +2478,7 @@ describe("noBlock status reads", () => {
         background: true,
         statusArgs: { staged: true, checkDirty: true },
         noBlock,
+        localStatus,
       })(dispatch, getState, undefined);
     return { statusCalls, run };
   };
@@ -2520,6 +2553,78 @@ describe("noBlock status reads", () => {
 
     expect(result.meta.requestStatus).toBe("rejected");
     expect(loadInMain).not.toHaveBeenCalled();
+  });
+
+  it("reads status from local data only when localStatus is set", async () => {
+    const { statusCalls, run } = await setup(Promise.resolve());
+
+    await run("/repoLocalA", false, true);
+    await run("/repoLocalB", true, true);
+    await run("/repoLocalC");
+
+    expect(statusCalls.map((c) => c.args.loreGlobalArgs)).toEqual([
+      { local: true },
+      { noBlock: true, local: true },
+      undefined,
+    ]);
+  });
+
+  it("does not join a remote status read onto a local one with the same args", async () => {
+    let release!: () => void;
+    const { statusCalls, run } = await setup(new Promise((r) => (release = r)));
+
+    const local = run("/repoLocalJoin", false, true);
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(1));
+    const remote = run("/repoLocalJoin");
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(2));
+
+    release();
+    await Promise.all([local, remote]);
+    expect(statusCalls.map((c) => c.args.loreGlobalArgs?.local)).toEqual([
+      true,
+      undefined,
+    ]);
+  });
+
+  it("reads locally even while a remote read of the same args is in flight", async () => {
+    let release!: () => void;
+    const { statusCalls, run } = await setup(new Promise((r) => (release = r)));
+
+    const remote = run("/repoRemoteFirst");
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(1));
+    const local = run("/repoRemoteFirst", false, true);
+    await vi.waitFor(() => expect(statusCalls).toHaveLength(2));
+
+    release();
+    await Promise.all([remote, local]);
+    expect(statusCalls.map((c) => c.args.loreGlobalArgs)).toEqual([
+      undefined,
+      { local: true },
+    ]);
+  });
+
+  it("spares only its own local status run when an activating local load cancels superseded reads", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { repositoryStatusKey } =
+      await import("@renderer/utils/repositoryStatusKey");
+    await setup(Promise.resolve());
+    const statusArgs = { staged: true, checkDirty: true };
+
+    await loreLoadRepository({
+      path: "/repoActivatingLocal",
+      localOnly: true,
+      statusArgs,
+      localStatus: true,
+    })(
+      (() => undefined) as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+
+    expect(cancelSupersededStatusReadsMock).toHaveBeenCalledWith(
+      "/repoActivatingLocal",
+      `${repositoryStatusKey("/repoActivatingLocal", statusArgs)}:local`
+    );
   });
 
   it("still joins noBlock reads with the same args onto one invoke", async () => {

@@ -197,6 +197,7 @@ describe("applyRepositoryView", () => {
       path: "/repos/fortnite",
       activate: false,
       background: true,
+      localStatus: true,
       statusArgs: { staged: true, checkDirty: true },
       operation: expect.any(String),
     });
@@ -709,6 +710,7 @@ describe("applyRepositoryView", () => {
       path: "/repos/fortnite",
       activate: false,
       background: true,
+      localStatus: true,
       statusArgs: { staged: true, checkDirty: true },
       operation: expect.any(String),
     });
@@ -752,6 +754,7 @@ describe("applyRepositoryView", () => {
       path: "/repos/fortnite",
       activate: false,
       background: true,
+      localStatus: true,
       statusArgs: { staged: true, checkDirty: true },
       operation: expect.any(String),
     });

@@ -51,6 +51,10 @@ vi.mock("../../selectors/lastLoadedRepositorySelector", () => ({
 }));
 
 let loggedIn = false;
+// How a status read without a valid login answers: "flag" is what lore 0.15+
+// sends (status 0, remoteUnauthenticated on the revision event), "log" is older
+// lore's refusal.
+let statusSignal: "flag" | "log" = "flag";
 
 const fakeLore = () =>
   awaitLoreInvokeMock.mockImplementation(
@@ -84,6 +88,19 @@ const fakeLore = () =>
           loggedIn = true;
           return Promise.resolve({ status: 0 });
         case "repositoryStatus":
+          if (!loggedIn && statusSignal !== "log") {
+            emit({
+              tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+              data: {
+                repository: "repo-id",
+                revisionLocal: "r1",
+                remoteAvailable: false,
+                remoteAuthorized: false,
+                remoteUnauthenticated: true,
+              },
+            });
+            return Promise.resolve({ status: 0 });
+          }
           if (!loggedIn) {
             emit({
               tag: LoreEventTag.LOG,
@@ -117,6 +134,12 @@ const interactiveLogins = () =>
       options.args.loreLibCall === "authLoginInteractive"
   ).length;
 
+const statusReads = () =>
+  awaitLoreInvokeMock.mock.calls.filter(
+    ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+      options.args.loreLibCall === "repositoryStatus"
+  ).length;
+
 const makeStore = () =>
   configureStore({
     reducer: {
@@ -139,6 +162,7 @@ const alertIds = (store: ReturnType<typeof makeStore>) =>
 
 beforeEach(() => {
   loggedIn = false;
+  statusSignal = "flag";
   awaitLoreInvokeMock.mockReset();
   fakeLore();
   vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
@@ -267,5 +291,90 @@ describe("server check after signing back in (wired)", () => {
     );
 
     expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
+  });
+});
+
+describe("unauthenticated flag on a status read (wired)", () => {
+  it("unauthenticated flag: the server check reports signed out and shows the banner", async () => {
+    const store = makeStore();
+
+    const result = await store.dispatch(serverCheckOf());
+
+    expect(result.payload).toEqual({ path: REPO_PATH, outcome: "notLoggedIn" });
+    expect(interactiveLogins()).toBe(0);
+    expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
+  });
+
+  it("unauthenticated flag: older lore's not-authenticated LOG still shows the banner", async () => {
+    statusSignal = "log";
+    const store = makeStore();
+
+    const result = await store.dispatch(serverCheckOf());
+
+    expect(result.payload).toEqual({ path: REPO_PATH, outcome: "notLoggedIn" });
+    expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
+  });
+
+  it("unauthenticated flag: the server check of an authless repository reports authless", async () => {
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+      repositoryPath: REPO_PATH,
+      isLocalOnly: false,
+      isAuthless: true,
+    } as unknown as SliceRepository);
+    const store = makeStore();
+
+    const result = await store.dispatch(serverCheckOf());
+
+    expect(result.payload).toEqual({ path: REPO_PATH, outcome: "authless" });
+    expect(alertIds(store)).toEqual([]);
+  });
+
+  it("unauthenticated flag: no server check runs for a local-only repository", async () => {
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+      repositoryPath: REPO_PATH,
+      isLocalOnly: true,
+    } as unknown as SliceRepository);
+    const store = makeStore();
+
+    await store.dispatch(serverCheckOf());
+
+    expect(statusReads()).toBe(0);
+    expect(alertIds(store)).toEqual([]);
+  });
+
+  it("unauthenticated flag: a background load reading from the server rejects as signed out and shows the banner", async () => {
+    const store = makeStore();
+
+    const result = await store.dispatch(
+      loreLoadRepository({
+        path: REPO_PATH,
+        background: true,
+        statusArgs: { staged: true },
+      })
+    );
+
+    expect(interactiveLogins()).toBe(0);
+    expect((result as { error: { name?: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
+    expect(alertIds(store)).toEqual([SIGNED_OUT_ALERT_ID]);
+  });
+
+  it("unauthenticated flag: is ignored on a local status read", async () => {
+    const store = makeStore();
+
+    const result = await store.dispatch(
+      loreLoadRepository({
+        path: REPO_PATH,
+        activate: false,
+        background: true,
+        localStatus: true,
+        statusArgs: { staged: true },
+      })
+    );
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(interactiveLogins()).toBe(0);
+    expect(alertIds(store)).toEqual([]);
   });
 });

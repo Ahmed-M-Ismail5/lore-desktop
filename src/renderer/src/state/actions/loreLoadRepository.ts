@@ -18,7 +18,10 @@ import { cancelRepositoryScans } from "@renderer/utils/cancelRepositoryScans";
 import { cancelSupersededStatusReads } from "@renderer/utils/cancelSupersededStatusReads";
 import { classifyFilterExcludeEvent } from "@renderer/utils/classifyFilterExcludeEvent";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
-import { isNotLoggedInStatusEvent } from "@renderer/utils/isNotLoggedInStatusEvent";
+import {
+  isNotLoggedInStatusEvent,
+  isUnauthenticatedStatusRevision,
+} from "@renderer/utils/isNotLoggedInStatusEvent";
 import { enqueueLoreCall, isSoleAwaiter } from "@renderer/utils/loreQueue";
 import {
   cancelReads,
@@ -354,12 +357,13 @@ async function runRepositoryStatus(
         const ignoredPaths: string[] = [];
         const outOfViewPaths: string[] = [];
         let notLoggedIn = false;
+        let remoteUnauthenticated = false;
 
         // awaitLoreInvoke rejects on non-zero status. When unauthenticated,
-        // repositoryStatus emits a "not authenticated" LOG (captured as
-        // notLoggedIn) and may also complete non-zero depending on lore version.
-        // Swallow ONLY that case so the reauth re-dispatch can run; any other
-        // failure rejects.
+        // repositoryStatus sets remoteUnauthenticated on the revision event and
+        // completes normally, or on older lore emits a "not authenticated" LOG
+        // and may complete non-zero. Swallow ONLY the LOG case so the reauth
+        // re-dispatch can run; any other failure rejects.
         try {
           await awaitLoreInvoke<LoreRepositoryStatusArgs>({
             enqueuedAt: context?.enqueuedAt,
@@ -384,6 +388,12 @@ async function runRepositoryStatus(
             onEvent: (event) => {
               if (event.tag === LoreEventTag.REPOSITORY_STATUS_REVISION) {
                 statusRevision = event as LoreRepositoryStatusRevisionEvent;
+                if (
+                  !isAuthless &&
+                  isUnauthenticatedStatusRevision(event, { local: localStatus })
+                ) {
+                  remoteUnauthenticated = true;
+                }
               } else if (event.tag === LoreEventTag.REPOSITORY_STATUS_FILE) {
                 statusFiles.push(event as LoreRepositoryStatusFileEvent);
               } else if (event.tag === LoreEventTag.FILTER_EXCLUDE) {
@@ -405,6 +415,7 @@ async function runRepositoryStatus(
               }
             },
           });
+          if (remoteUnauthenticated) notLoggedIn = true;
         } catch (err) {
           // notLoggedIn encodes "!isAuthless and a not-authenticated LOG was
           // seen". Swallow only that case; a genuine status failure still

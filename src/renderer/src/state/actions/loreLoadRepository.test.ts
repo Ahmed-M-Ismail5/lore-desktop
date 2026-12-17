@@ -768,6 +768,18 @@ describe("browser login on an expired token", () => {
     tag: LoreEventTag.COMPLETE,
     data: { status: 16 },
   } as unknown as LoreEvent;
+  // What lore 0.15+ sends for a remote status read without a valid login: no
+  // LOG, status 0. A local read zeroes these fields, so it never sees them.
+  const UNAUTHENTICATED_REVISION = {
+    tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+    data: {
+      repository: "repo-id",
+      revisionLocal: "r1",
+      remoteAvailable: false,
+      remoteAuthorized: false,
+      remoteUnauthenticated: true,
+    },
+  } as unknown as LoreEvent;
 
   const sessionToken = (sessionValid: boolean, user = "alice") =>
     ({
@@ -789,10 +801,13 @@ describe("browser login on an expired token", () => {
   // session the server still refuses until a login, after which bob is signed
   // in; `refusedAfterLogin` keeps the server refusing even then.
   // `whileStatusPending` runs before the first refused status read settles.
+  // `statusSignal: "log"` refuses the status read the way older lore did;
+  // "flagThenError" sends the flag, then fails the read for another reason.
   const load = async ({
     session,
     refusedAfterLogin,
     whileStatusPending,
+    statusSignal = "flag",
     ...arg
   }: {
     background?: boolean;
@@ -804,6 +819,7 @@ describe("browser login on an expired token", () => {
     session?: "invalid" | "expiredButValid" | "validButRefused";
     refusedAfterLogin?: boolean;
     whileStatusPending?: () => Promise<unknown>;
+    statusSignal?: "flag" | "log" | "flagThenError";
   }) => {
     const { loreLoadRepository } = await import("./loreLoadRepository");
 
@@ -864,6 +880,14 @@ describe("browser login on an expired token", () => {
               const pending = whileStatusPending?.() ?? Promise.resolve();
               whileStatusPending = undefined;
               return pending.then(() => {
+                if (statusSignal === "flag") {
+                  options.onEvent?.(UNAUTHENTICATED_REVISION);
+                  return { status: 0 };
+                }
+                if (statusSignal === "flagThenError") {
+                  options.onEvent?.(UNAUTHENTICATED_REVISION);
+                  throw new Error("Lore worker exited");
+                }
                 options.onEvent?.(NOT_AUTHENTICATED_LOG);
                 throw new Error("Not authenticated");
               });
@@ -1098,8 +1122,12 @@ describe("browser login on an expired token", () => {
     });
   });
 
+  // On the LOG: a local read never carries the flag.
   it("reads status from the server again on the reauth re-dispatch", async () => {
-    const { dispatched } = await load({ localStatus: true });
+    const { dispatched } = await load({
+      localStatus: true,
+      statusSignal: "log",
+    });
 
     const reauth = dispatched.find(
       (d) => (d.arg as { forceCheckAuth?: boolean }).forceCheckAuth
@@ -1180,8 +1208,8 @@ describe("browser login on an expired token", () => {
             statusGate = undefined;
             await gate;
             if (!loggedIn) {
-              options.onEvent?.(NOT_AUTHENTICATED_LOG);
-              throw new Error("Not authenticated");
+              options.onEvent?.(UNAUTHENTICATED_REVISION);
+              return { status: 0 };
             }
             options.onEvent?.({
               tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
@@ -1264,6 +1292,80 @@ describe("browser login on an expired token", () => {
     run.abort();
     expect(children).toHaveLength(1);
     expect(children[0].abort).not.toHaveBeenCalled();
+  });
+
+  it("unauthenticated flag: a background remote read rejects as not authenticated after the forced pass", async () => {
+    const { result, dispatched } = await load({ background: true });
+
+    expect(dispatched).toContainEqual({
+      arg: expect.objectContaining({ forceCheckAuth: true, background: true }),
+    });
+    expect(logins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { name: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
+  });
+
+  it("unauthenticated flag: older lore's not-authenticated LOG still rejects a background refresh", async () => {
+    const { result, dispatched } = await load({
+      background: true,
+      statusSignal: "log",
+    });
+
+    expect(dispatched).toContainEqual({
+      arg: expect.objectContaining({ forceCheckAuth: true, background: true }),
+    });
+    expect(logins()).toHaveLength(0);
+    expect((result as { error: { name: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
+  });
+
+  it("unauthenticated flag: a read that fails after sending it rejects with its own error", async () => {
+    const { result, dispatched } = await load({
+      background: true,
+      statusSignal: "flagThenError",
+    });
+
+    expect(dispatched).not.toContainEqual({
+      arg: expect.objectContaining({ forceCheckAuth: true }),
+    });
+    expect(logins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { message: string } }).error.message).toBe(
+      "Lore worker exited"
+    );
+  });
+
+  it("unauthenticated flag: is ignored on a local status read", async () => {
+    const { result, dispatched } = await load({
+      background: true,
+      localStatus: true,
+    });
+
+    expect(dispatched).not.toContainEqual({
+      arg: expect.objectContaining({ forceCheckAuth: true }),
+    });
+    expect(logins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+  });
+
+  it("unauthenticated flag: an interactive load offers the login once", async () => {
+    const { result } = await load({});
+
+    expect(interactiveLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+  });
+
+  it("unauthenticated flag: an interactive load rejects after one login when the flag stays set", async () => {
+    const { result } = await load({ refusedAfterLogin: true });
+
+    expect(interactiveLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { name: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
   });
 
   it("still opens it for a load the user asked for", async () => {
@@ -2944,13 +3046,14 @@ describe("repositoryLoadReadsDone", () => {
           case "repositoryStatus":
             if (!loggedIn) {
               options.onEvent?.({
-                tag: LoreEventTag.LOG,
+                tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
                 data: {
-                  location: "lorecore::error",
-                  message: "Not authenticated",
+                  repository: "repo-id",
+                  revisionLocal: "r1",
+                  remoteUnauthenticated: true,
                 },
               } as unknown as LoreEvent);
-              return Promise.reject(new Error("Not authenticated"));
+              return Promise.resolve({ status: 0 });
             }
             options.onEvent?.(statusRevisionEvent);
             return Promise.resolve({ status: 0 });

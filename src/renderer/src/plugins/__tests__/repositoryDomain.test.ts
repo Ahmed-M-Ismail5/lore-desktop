@@ -2203,6 +2203,35 @@ describe("repository domain — streaming repository.revisionHistory command", (
     expect(items[1].revision).toBe("rev-bbb");
   });
 
+  it("fails the stream when main refuses the walk for an unloaded repository", async () => {
+    const { awaitLoreInvoke } = await import("../../utils/awaitLoreInvoke");
+    vi.mocked(awaitLoreInvoke).mockRejectedValueOnce(
+      new Error("revisionHistory: no repository is loaded")
+    );
+
+    const store = makeStore();
+    seedRepository(store);
+    const host: RendererCommandHost = {
+      dispatch: store.dispatch as RendererCommandHost["dispatch"],
+      getState: store.getState as RendererCommandHost["getState"],
+    };
+    const cmd = repository.commands["repository.revisionHistory"];
+    const impl = typeof cmd === "function" ? cmd : cmd.run;
+    const iter = impl(
+      host,
+      { revision: "rev-aaa" },
+      makeCtx()
+    ) as AsyncIterable<unknown>;
+
+    await expect(
+      (async () => {
+        for await (const _ of iter) {
+          // drain
+        }
+      })()
+    ).rejects.toThrow("no repository is loaded");
+  });
+
   it("yields nothing and starts no walk while the read scope is closed", async () => {
     const { awaitLoreInvoke } = await import("../../utils/awaitLoreInvoke");
     const mockedInvoke = vi.mocked(awaitLoreInvoke);

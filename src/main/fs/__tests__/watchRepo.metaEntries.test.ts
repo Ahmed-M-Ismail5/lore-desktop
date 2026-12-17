@@ -108,6 +108,17 @@ describe("repository state entries", () => {
       handle.close();
     });
 
+    it("drops pending path changes when closed", () => {
+      const { onChanges, handle, emit } = start();
+
+      emit("file.txt");
+      expect(vi.getTimerCount()).toBe(1);
+      handle.close();
+      vi.advanceTimersByTime(30_000);
+
+      expect(onChanges).not.toHaveBeenCalled();
+    });
+
     it("ignores the immutable store and the rest of .lore", () => {
       const { onMetaChange, onChanges, handle, emit } = start();
 

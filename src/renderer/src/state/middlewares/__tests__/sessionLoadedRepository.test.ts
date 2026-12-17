@@ -6,6 +6,7 @@ import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { describe, expect, it } from "vitest";
 
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
+import { repositoryRouteExited } from "../../actions/repositoryRouteExited";
 import repositoriesReducer, {
   initialState,
   type SliceRepository,
@@ -115,5 +116,29 @@ describe("createSessionLoadedRepository", () => {
     );
 
     expect(gate.current()?.repositoryPath).toBe("/repo-a");
+  });
+
+  it("reports unloaded and hides the repository after the route exits", () => {
+    const { gate, dispatch } = setup();
+    dispatch(fulfilled(REPO_A));
+    expect(gate.isUnloaded()).toBe(false);
+
+    dispatch(repositoryRouteExited());
+
+    expect(gate.isUnloaded()).toBe(true);
+    expect(gate.current()).toBeUndefined();
+  });
+
+  it("is loaded again once an activating load lands after an exit", () => {
+    const { gate, dispatch } = setup();
+    dispatch(fulfilled(REPO_A));
+    dispatch(repositoryRouteExited());
+
+    dispatch(fulfilled(REPO_B, false));
+    expect(gate.isUnloaded()).toBe(true);
+
+    dispatch(fulfilled(REPO_B));
+    expect(gate.isUnloaded()).toBe(false);
+    expect(gate.current()?.repositoryPath).toBe("/repo-b");
   });
 });

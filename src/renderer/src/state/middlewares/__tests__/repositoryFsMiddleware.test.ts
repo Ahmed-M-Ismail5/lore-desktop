@@ -20,6 +20,7 @@ import { loreLoadRepository } from "../../actions/loreLoadRepository";
 import { loreMarkDirty } from "../../actions/loreMarkDirty";
 import { loreRepositoryScan } from "../../actions/loreRepositoryScan";
 import { markFileAsResolved } from "../../actions/markFileAsResolved";
+import { repositoryRouteExited } from "../../actions/repositoryRouteExited";
 import { fileTreeSelectedPathSelector } from "../../selectors/fileTreeSelectedPathSelector";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import { invalidateFiles } from "../../slices/filesTreeSlice";
@@ -372,6 +373,7 @@ describe("repositoryFsMiddleware", () => {
       localStatus: true,
       statusArgs: { staged: true, checkDirty: true },
       operation: expect.any(String),
+      respectRouteExit: true,
     });
   });
 
@@ -394,6 +396,29 @@ describe("repositoryFsMiddleware", () => {
     expect(filesTreeLoadFile).toHaveBeenCalledWith(
       expect.objectContaining({ hashId: "hash-1", path: "/a.txt" })
     );
+    expect(loreLoadRepository).not.toHaveBeenCalled();
+  });
+
+  it("does not reload the repository when the route exits while markDirty is pending", async () => {
+    const { storeApi, dispatch } = makeStoreApi();
+    let release: () => void = () => {};
+    dispatch.mockImplementation(((action: { type?: string }) =>
+      action?.type === "lore/markDirty/mock"
+        ? {
+            unwrap: () =>
+              new Promise<void>((resolve) => {
+                release = resolve;
+              }),
+          }
+        : { unwrap: () => Promise.resolve() }) as never);
+    const { fsCallback, handler } = install(storeApi);
+
+    const pending = fsCallback()(aChange);
+    await Promise.resolve();
+    handler(repositoryRouteExited());
+    release();
+    await pending;
+
     expect(loreLoadRepository).not.toHaveBeenCalled();
   });
 
@@ -457,6 +482,7 @@ describe("repositoryFsMiddleware", () => {
         path: "/repo",
         localStatus: true,
         statusArgs: { staged: true, checkDirty: true },
+        respectRouteExit: true,
         operation: expect.any(String),
       })
     );
@@ -708,6 +734,7 @@ describe("repositoryFsMiddleware", () => {
           path: "/repo",
           localStatus: true,
           statusArgs: { staged: true, checkDirty: true },
+          respectRouteExit: true,
           operation: expect.any(String),
         });
       });
@@ -753,6 +780,7 @@ describe("repositoryFsMiddleware", () => {
           path: "/repo",
           localStatus: true,
           statusArgs: { staged: true, checkDirty: true },
+          respectRouteExit: true,
           operation: expect.any(String),
         });
       });
@@ -1607,6 +1635,7 @@ describe("repositoryFsMiddleware", () => {
         localStatus: true,
         statusArgs: { staged: true, checkDirty: true },
         operation: expect.any(String),
+        respectRouteExit: true,
       });
 
       handler(repoWideReadSettled);

@@ -4,6 +4,7 @@
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import i18nInstance from "@renderer/utils/i18n";
 import { isWouldBlockError } from "@renderer/utils/wouldBlockError";
+import { isRepositoryNotLoadedError } from "@shared/loreErrors";
 
 import {
   type BackgroundFailureTracker,
@@ -54,7 +55,7 @@ interface BackgroundAction {
       statusArgs?: { paths?: string[] };
     };
   };
-  error?: { name?: string };
+  error?: { name?: string; message?: string };
   payload?: unknown;
 }
 
@@ -181,6 +182,12 @@ export const backgroundFailureMiddleware: Middleware = (
 
     // A refused noBlock read says nothing about freshness; the caller retries.
     if (!isFulfilled && isWouldBlockError(outcome.error)) return result;
+
+    // Main refuses work for a repository that is no longer loaded; that is a
+    // stale refresh outliving its repository, not stale data on screen.
+    if (!isFulfilled && isRepositoryNotLoadedError(outcome.error?.message)) {
+      return result;
+    }
 
     // Signed out isn't stale data; signedOutAlertMiddleware owns that banner.
     if (!isFulfilled && outcome.error?.name === NOT_AUTHENTICATED_ERROR_NAME) {

@@ -17,6 +17,7 @@ import {
 import { cancelRepositoryScans } from "@renderer/utils/cancelRepositoryScans";
 import { cancelSupersededStatusReads } from "@renderer/utils/cancelSupersededStatusReads";
 import { classifyFilterExcludeEvent } from "@renderer/utils/classifyFilterExcludeEvent";
+import { beginUnloadHandoff } from "@renderer/utils/deferredRepositoryUnload";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import {
   isNotLoggedInStatusEvent,
@@ -29,7 +30,15 @@ import {
   registerCancellableRead,
 } from "@renderer/utils/loreReadCancellation";
 import { markMarkdownImageRepositoryActivated } from "@renderer/utils/markdownImageGeneration";
+import {
+  getRepositoryRouteMountCount,
+  isRepositoryRouteExited,
+} from "@renderer/utils/repositoryRouteSession";
 import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
+import {
+  getRepositoryWriteEpoch,
+  hasPendingRepositoryWrite,
+} from "@renderer/utils/repositoryWrites";
 import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import { isGrpcTransportLog } from "@shared/loreLogRelevance";
 import { ulid } from "ulid";
@@ -44,6 +53,8 @@ import {
 import { clearAuthIdentity } from "./clearAuthIdentity";
 import { repositoryLoadReadsDone } from "./repositoryLoadReadsDone";
 import { adoptRepositoryScopedState } from "../adoptRepositoryScopedState";
+import { repositoryWriteInFlightSelector } from "../selectors/repositoryWriteInFlightSelector";
+import { postWriteStatusReadVerified } from "../slices/branchesSlice";
 import {
   setRepositoryVfsType,
   type SliceRepository,
@@ -250,6 +261,10 @@ const remoteConfirmedThisSession: Record<string, true> = Object.create(null);
 // normalization can't reorder claims. A reauth re-dispatch passes its
 // parent's seq through _parentSeq instead of drawing a fresh one.
 let nextDispatchSeq = 0;
+// Foreground activations only. A guarded load whose activation IPC finishes after
+// a foreground one began must not unload main: it restores the foreground winner.
+let foregroundActivationSeq = 0;
+let latestForegroundPath: string | null = null;
 
 // Supersession state outlives a test, so one test's loads would supersede the next's.
 export function resetLoreLoadRepositoryForTests(): void {
@@ -467,6 +482,8 @@ export const loreLoadRepository = createAsyncThunk<
     // A refresh the user did not ask for, so its failure has no UI of its own.
     // Never infer from a missing showProgress — see backgroundFailureMiddleware.
     background?: boolean;
+    // Applies the route-exit guard without background's silent-failure semantics (watcher reloads).
+    respectRouteExit?: boolean;
     // Lets a background load open the browser login; only app launch needs it.
     allowInteractiveLogin?: boolean;
     statusArgs?: LoreRepositoryStatusArgs;
@@ -503,6 +520,7 @@ export const loreLoadRepository = createAsyncThunk<
       authToken,
       forceCheckAuth,
       background,
+      respectRouteExit,
       allowInteractiveLogin,
       statusArgs,
       noBlock = false,
@@ -517,6 +535,7 @@ export const loreLoadRepository = createAsyncThunk<
     thunkAPI
   ) => {
     const operation = fromOperationRef(operationRef);
+    const guardRouteExit = Boolean(background || respectRouteExit);
     try {
       // Only top-level, activating dispatches advance the latest request
       // cursor. Internal re-dispatches pass _parentRequestId and inherit the
@@ -935,7 +954,11 @@ export const loreLoadRepository = createAsyncThunk<
       let earlyReads = early ? startReads() : undefined;
       earlyReads?.catch(() => {});
 
+      let writeEpochAtRead = getRepositoryWriteEpoch();
+      let writePendingAtRead = hasPendingRepositoryWrite();
       const readStatus = async (): Promise<RepositoryStatusResult> => {
+        writeEpochAtRead = getRepositoryWriteEpoch();
+        writePendingAtRead = hasPendingRepositoryWrite();
         try {
           return await runRepositoryStatus(
             repositoryPath,
@@ -987,13 +1010,9 @@ export const loreLoadRepository = createAsyncThunk<
         earlyReads.catch(() => {});
         status = await readStatus();
       }
-      const {
-        statusRevision,
-        statusFiles,
-        ignoredPaths,
-        outOfViewPaths,
-        notLoggedIn,
-      } = status;
+      let { statusRevision, statusFiles, ignoredPaths, outOfViewPaths } =
+        status;
+      const { notLoggedIn } = status;
 
       if (notLoggedIn && !forceCheckAuth) {
         if (thunkAPI.signal.aborted) throw createAbortError();
@@ -1005,6 +1024,7 @@ export const loreLoadRepository = createAsyncThunk<
             forceCheckAuth: true,
             // This pass decides on the browser login, so it needs both flags.
             background,
+            respectRouteExit,
             allowInteractiveLogin,
             statusArgs,
             noBlock,
@@ -1021,6 +1041,10 @@ export const loreLoadRepository = createAsyncThunk<
         thunkAPI.signal.addEventListener("abort", abortReauth);
         try {
           return await reauth.unwrap();
+        } catch (err) {
+          // unwrap() throws the rejected payload; pass "superseded" through.
+          if (err === "superseded") return thunkAPI.rejectWithValue(err);
+          throw err;
         } finally {
           thunkAPI.signal.removeEventListener("abort", abortReauth);
         }
@@ -1058,39 +1082,180 @@ export const loreLoadRepository = createAsyncThunk<
       }
       // An aborted load must not reopen the repository.
       if (thunkAPI.signal.aborted) throw createAbortError();
-      const statusFileData = statusFiles.map((e) => e.data);
-      // No Lore call follows, so the open scan can overlap the rest of the load
-      // without its exclusive lock blocking this load's reads. A reauth parent
-      // never gets here: it returns its re-dispatch's result above.
-      if (activate !== false && !statusArgs) {
-        thunkAPI.dispatch(
-          repositoryLoadReadsDone({
-            requestId: effectiveRequestId,
-            repositoryPath,
-            repositoryId: (statusRevision as LoreRepositoryStatusRevisionEvent)
-              .data.repository,
-            hasConflict: getStatusFilesSummary(statusFileData).hasConflict,
-          })
-        );
-      }
       // Skip the FS-watcher switch for non-activating loads (import).
       let activeViewRules: SliceRepository["activeViewRules"];
       let isVirtualized: SliceRepository["isVirtualized"];
       if (activate !== false) {
+        // A post-write refresh that outlived its route must not reopen the
+        // repository main unloaded.
+        if (guardRouteExit && isRepositoryRouteExited()) {
+          return thunkAPI.rejectWithValue("superseded");
+        }
+        // The replacement is about to be activated in main: a deferred unload
+        // of the previous repository must not fire from here on.
+        const handoff = beginUnloadHandoff();
+        // The old repository's guarded write must finish before main switches.
+        const waitedForWrite = await handoff.writesSettled(() =>
+          repositoryWriteInFlightSelector(thunkAPI.getState() as RootState)
+        );
+        if (guardRouteExit && isRepositoryRouteExited()) {
+          handoff.restore();
+          return thunkAPI.rejectWithValue("superseded");
+        }
+        // A newer or aborted load must not switch main while this one waited.
+        if (isSupersededLoad()) {
+          handoff.restore();
+          markSuperseded();
+          return thunkAPI.rejectWithValue("superseded");
+        }
+        if (thunkAPI.signal.aborted) {
+          handoff.restore();
+          throw createAbortError();
+        }
+        // The status read predates a write that finished, even if the handoff
+        // had nothing left to wait for.
+        if (
+          waitedForWrite ||
+          writePendingAtRead ||
+          getRepositoryWriteEpoch() !== writeEpochAtRead
+        ) {
+          try {
+            ({ statusRevision, statusFiles, ignoredPaths, outOfViewPaths } =
+              await runRepositoryStatus(
+                repositoryPath,
+                effectiveStatusArgs,
+                isAuthless,
+                isSupersededLoad,
+                true,
+                operation,
+                noBlock,
+                localStatus,
+                thunkAPI.signal
+              ));
+          } catch (err) {
+            handoff.restore();
+            throw err;
+          }
+          if (!statusRevision) {
+            handoff.restore();
+            throw new Error(
+              "Lore reported the repository status without a current revision"
+            );
+          }
+          if (isSupersededLoad()) {
+            handoff.restore();
+            markSuperseded();
+            return thunkAPI.rejectWithValue("superseded");
+          }
+          if (thunkAPI.signal.aborted) {
+            handoff.restore();
+            throw createAbortError();
+          }
+          if (guardRouteExit && isRepositoryRouteExited()) {
+            handoff.restore();
+            return thunkAPI.rejectWithValue("superseded");
+          }
+          thunkAPI.dispatch(postWriteStatusReadVerified());
+        }
+        // Scan starts after any post-write re-read so it cannot predate the write.
+        // No Lore call follows, so the open scan can overlap the rest of the load
+        // without its exclusive lock blocking this load's reads. A reauth parent
+        // never gets here: it returns its re-dispatch's result above.
+        if (!statusArgs) {
+          thunkAPI.dispatch(
+            repositoryLoadReadsDone({
+              requestId: effectiveRequestId,
+              repositoryPath,
+              repositoryId: (
+                statusRevision as LoreRepositoryStatusRevisionEvent
+              ).data.repository,
+              hasConflict: getStatusFilesSummary(statusFiles.map((e) => e.data))
+                .hasConflict,
+            })
+          );
+        }
         // Main refuses a path without a repository marker; fulfilling anyway would
         // list and navigate to a repository main never loaded.
-        if (
-          !(await viaIpc(operation, "loadRepository", () =>
+        let activated = false;
+        if (!guardRouteExit) {
+          foregroundActivationSeq += 1;
+          latestForegroundPath = repositoryPath;
+        }
+        const activationSeqAtSend = foregroundActivationSeq;
+        const mountCountAtSend = getRepositoryRouteMountCount();
+        try {
+          activated = await viaIpc(operation, "loadRepository", () =>
             window.api.loadRepository(repositoryPath)
-          ))
-        ) {
+          );
+        } catch (err) {
+          handoff.restore();
+          throw err;
+        }
+        if (!activated) {
+          handoff.restore();
           throw new Error(`Could not open ${repositoryPath} as a repository`);
         }
+        // A foreground open that began during the IPC owns main now, even if
+        // its route already mounted and cleared the exit flag; put it back.
+        // Skipped when the replacement's route mounted and exited again: it is closed,
+        // not to be restored, and falls through to the exit rollback below. A's own
+        // exit does not count: only a mount after the send can be the replacement's.
+        if (
+          guardRouteExit &&
+          foregroundActivationSeq !== activationSeqAtSend &&
+          !(
+            getRepositoryRouteMountCount() !== mountCountAtSend &&
+            isRepositoryRouteExited()
+          )
+        ) {
+          let settled = false;
+          try {
+            if (latestForegroundPath) {
+              const recoverySeq = foregroundActivationSeq;
+              await window.api.loadRepository(latestForegroundPath);
+              // A foreground open that activated during the recovery IPC may
+              // have been overwritten by it; the newest open must own main.
+              if (
+                foregroundActivationSeq !== recoverySeq &&
+                latestForegroundPath
+              ) {
+                await window.api.loadRepository(latestForegroundPath);
+              }
+            }
+            // The replacement can close while main validates the recovery;
+            // main may have handled its unload first, so redo it behind any write.
+            if (isRepositoryRouteExited()) {
+              settled = true;
+              if (!handoff.rollback()) {
+                await window.api.unloadRepository();
+              }
+            }
+          } finally {
+            if (!settled) {
+              handoff.commit();
+            }
+          }
+          return thunkAPI.rejectWithValue("superseded");
+        }
+        // The route can exit while the activation IPC is pending; undo it
+        // behind any write the exit is still waiting on.
+        if (guardRouteExit && isRepositoryRouteExited()) {
+          if (!handoff.rollback()) {
+            await window.api.unloadRepository();
+          }
+          return thunkAPI.rejectWithValue("superseded");
+        }
+        handoff.commit();
         markMarkdownImageRepositoryActivated(repositoryPath);
         adoptRepositoryScopedState(thunkAPI.dispatch);
         // After the switch: main only reads the repository it has loaded.
         activeViewRules = await readActiveViewRules(repositoryPath, operation);
         isVirtualized = await readIsVirtualized();
+      }
+      // Route exit during the reads unloads main without invalidating this
+      // load; fulfilling would clear the unloaded-session gate.
+      if (activate !== false && guardRouteExit && isRepositoryRouteExited()) {
+        return thunkAPI.rejectWithValue("superseded");
       }
       // Same guard again: a newer load can start during the reads above.
       if (isSupersededLoad()) {
@@ -1098,6 +1263,7 @@ export const loreLoadRepository = createAsyncThunk<
         return thunkAPI.rejectWithValue("superseded");
       }
 
+      const statusFileData = statusFiles.map((e) => e.data);
       if (!operationSettledByCaller) {
         settleLoaded(operation, activate !== false);
       }

@@ -2075,6 +2075,287 @@ describe("active view rules", () => {
     expect(rulesOf(result)).toBeUndefined();
   });
 
+  it("rejects a post-write refresh whose route exits during the view read", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { markRepositoryRouteActive, markRepositoryRouteExited } =
+      await import("@renderer/utils/repositoryRouteSession");
+
+    let resolveRead!: (value: unknown) => void;
+    let readStarted!: () => void;
+    const readStartedPromise = new Promise<void>((r) => (readStarted = r));
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      unloadRepository: vi.fn(() => Promise.resolve()),
+      getActiveViewRules: () => {
+        readStarted();
+        return new Promise((r) => (resolveRead = r));
+      },
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    markRepositoryRouteActive();
+    const pending = loreLoadRepository({
+      path: "/repoA",
+      localOnly: true,
+      background: true,
+      statusArgs: {},
+    } as never)(dispatch, getState, undefined);
+    await readStartedPromise;
+    markRepositoryRouteExited();
+    resolveRead({ repositoryPath: "/repoA", status: "read", rules: [] });
+    const action = await pending;
+    markRepositoryRouteActive();
+
+    expect(action.meta.requestStatus).toBe("rejected");
+    expect(action.payload).toBe("superseded");
+  });
+
+  it("does not activate a load superseded while it waits for a write", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { unloadWhenWritesSettle, cancelDeferredUnload } =
+      await import("@renderer/utils/deferredRepositoryUnload");
+    const loadRepositoryIpc = vi.fn(() => Promise.resolve(true));
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: loadRepositoryIpc,
+      unloadRepository: vi.fn(() => Promise.resolve()),
+      getActiveViewRules: () =>
+        Promise.resolve({ repositoryPath: "", status: "read", rules: [] }),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    let busy = true;
+    const listeners = new Set<() => void>();
+    unloadWhenWritesSettle({
+      isWriteInFlight: () => busy,
+      subscribe: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      unload: vi.fn(),
+    });
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    const loadB = loreLoadRepository({ path: "/repoB", localOnly: true })(
+      dispatch,
+      getState,
+      undefined
+    );
+    await vi.waitFor(() => expect(awaitLoreInvokeMock).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    const loadC = loreLoadRepository({ path: "/repoC", localOnly: true })(
+      dispatch,
+      getState,
+      undefined
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    busy = false;
+    listeners.forEach((l) => l());
+    const [b] = await Promise.all([loadB, loadC]);
+    cancelDeferredUnload();
+
+    expect(b.meta.requestStatus).toBe("rejected");
+    expect(loadRepositoryIpc).not.toHaveBeenCalledWith("/repoB");
+  });
+
+  it("rejects a startup reconciliation whose route exits during the view read", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { markRepositoryRouteActive, markRepositoryRouteExited } =
+      await import("@renderer/utils/repositoryRouteSession");
+
+    let resolveRead!: (value: unknown) => void;
+    let readStarted!: () => void;
+    const readStartedPromise = new Promise<void>((r) => (readStarted = r));
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      unloadRepository: vi.fn(() => Promise.resolve()),
+      getActiveViewRules: () => {
+        readStarted();
+        return new Promise((r) => (resolveRead = r));
+      },
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    markRepositoryRouteActive();
+    const pending = loreLoadRepository({
+      path: "/repoA",
+      localOnly: true,
+      background: true,
+    } as never)(dispatch, getState, undefined);
+    await readStartedPromise;
+    markRepositoryRouteExited();
+    resolveRead({ repositoryPath: "/repoA", status: "read", rules: [] });
+    const action = await pending;
+    markRepositoryRouteActive();
+
+    expect(action.meta.requestStatus).toBe("rejected");
+    expect(action.payload).toBe("superseded");
+  });
+
+  it("rejects a non-background watcher reload whose route exits during the view read", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { markRepositoryRouteActive, markRepositoryRouteExited } =
+      await import("@renderer/utils/repositoryRouteSession");
+
+    let resolveRead!: (value: unknown) => void;
+    let readStarted!: () => void;
+    const readStartedPromise = new Promise<void>((r) => (readStarted = r));
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      unloadRepository: vi.fn(() => Promise.resolve()),
+      getActiveViewRules: () => {
+        readStarted();
+        return new Promise((r) => (resolveRead = r));
+      },
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    markRepositoryRouteActive();
+    const pending = loreLoadRepository({
+      path: "/repoA",
+      localOnly: true,
+      respectRouteExit: true,
+    } as never)(dispatch, getState, undefined);
+    await readStartedPromise;
+    markRepositoryRouteExited();
+    resolveRead({ repositoryPath: "/repoA", status: "read", rules: [] });
+    const action = await pending;
+    markRepositoryRouteActive();
+
+    expect(action.meta.requestStatus).toBe("rejected");
+    expect(action.payload).toBe("superseded");
+  });
+
+  it("keeps the route-exit guard on the authentication retry", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { markRepositoryRouteActive, markRepositoryRouteExited } =
+      await import("@renderer/utils/repositoryRouteSession");
+
+    let resolveRead!: (value: unknown) => void;
+    const readGate = new Promise((r) => (resolveRead = r));
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      unloadRepository: vi.fn(() => Promise.resolve()),
+      getActiveViewRules: () => readGate,
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    let statusCalls = 0;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryConfigGet") {
+          options.onEvent?.(
+            configEvent("remote_url", "lores://lore.example.com")
+          );
+          return Promise.resolve({ status: 0 });
+        }
+        if (options.args.loreLibCall === "repositoryStatus") {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            options.onEvent?.({
+              tag: LoreEventTag.LOG,
+              data: {
+                location: "lorecore::error",
+                message: "Not authenticated",
+              },
+            } as unknown as LoreEvent);
+          }
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = ((action: unknown) =>
+      typeof action === "function"
+        ? action(dispatch, getState, undefined)
+        : action) as never;
+
+    markRepositoryRouteActive();
+    const pending = loreLoadRepository({
+      path: "/repoA",
+      respectRouteExit: true,
+    } as never)(dispatch, getState, undefined);
+    await vi.waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(2));
+    markRepositoryRouteExited();
+    resolveRead({ repositoryPath: "/repoA", status: "read", rules: [] });
+    const action = await pending.catch((e: unknown) => e);
+    markRepositoryRouteActive();
+
+    const rejected = action as {
+      meta: { requestStatus: string };
+      payload: unknown;
+    };
+    expect(rejected.meta.requestStatus).toBe("rejected");
+    expect(rejected.payload).toBe("superseded");
+  });
+
   // A newer load can start while this one waits on the view read; the stale
   // result must not become the active repository.
   it("rejects as superseded when a newer load starts during the view read", async () => {

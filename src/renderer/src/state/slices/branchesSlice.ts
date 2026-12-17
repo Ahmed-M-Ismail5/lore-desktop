@@ -522,6 +522,15 @@ const branchesSlice = createSlice({
       // A fresh merge hasn't settled yet; candidates open on merge.fulfilled.
       state.mergeReleaseCandidates = null;
     },
+    postWriteStatusReadVerified: (state) => {
+      // A settled merge (candidates open) whose own refresh was skipped on
+      // route exit: a status read taken after the write releases the gate.
+      if (state.isMergingBranch && state.mergeReleaseCandidates) {
+        state.isMergingBranch = false;
+        state.expectedConflictsCount = null;
+        state.mergeReleaseCandidates = null;
+      }
+    },
     setMergingFromBranchName: (state, action: PayloadAction<string | null>) => {
       state.mergingFromBranchName = action.payload;
     },
@@ -916,6 +925,7 @@ export const {
   loreBranchListEnd,
   setSwitchingBranch,
   setMergingBranch,
+  postWriteStatusReadVerified,
   setMergingFromBranchName,
 } = branchesSlice.actions;
 export default branchesSlice.reducer;

@@ -26,6 +26,7 @@ import {
   forgetInFlightListings,
   type BranchListTrigger,
 } from "./branchListRefreshRules";
+import { createSessionLoadedRepository } from "./sessionLoadedRepository";
 import { loreBranchArchive } from "../actions/loreBranchArchive";
 import { loreBranchCreate } from "../actions/loreBranchCreate";
 import { loreBranchList } from "../actions/loreBranchList";
@@ -139,8 +140,11 @@ export const branchListMiddleware: Middleware = (
   const refreshedRepositoryKeys: Record<string, true> = Object.create(null);
   // A switch cancels the repository's running remote listing; once the switch
   // settles that listing is relisted, since nothing else would until a sync.
+  const skippedRemoteRefreshKeys: Record<string, true> = Object.create(null);
+  const forcedRemoteInFlightKeys: Record<string, true> = Object.create(null);
   const switchingPaths: Record<string, true> = Object.create(null);
   const remoteCancelledBySwitch: Record<string, true> = Object.create(null);
+  const sessionLoaded = createSessionLoadedRepository(storeApi.getState);
 
   return (next) => async (unknownAction) => {
     const action = unknownAction as UnknownAction;
@@ -193,6 +197,7 @@ export const branchListMiddleware: Middleware = (
         : null;
 
     next(action);
+    sessionLoaded.observe(action);
 
     // Turning Remote on lists it at once; turning it off issues nothing.
     if (
@@ -205,7 +210,9 @@ export const branchListMiddleware: Middleware = (
       for (const key of Object.keys(refreshedRepositoryKeys)) {
         delete refreshedRepositoryKeys[key];
       }
-      const loaded = lastLoadedRepositorySelector(storeApi.getState());
+      const loaded = sessionLoaded.isUnloaded()
+        ? undefined
+        : lastLoadedRepositorySelector(storeApi.getState());
       if (loaded) {
         refreshedRepositoryKeys[getRepositoryEntryKey(loaded)] = true;
         if (isRemoteBranchListingEnabledSelector(storeApi.getState())) {
@@ -267,9 +274,15 @@ export const branchListMiddleware: Middleware = (
       const wasCancelled = remoteCancelledBySwitch[repositoryPath];
       delete switchingPaths[repositoryPath];
       delete remoteCancelledBySwitch[repositoryPath];
-      const target = wasCancelled
-        ? repositoryById(storeApi.getState(), repositoryId)
-        : null;
+      if (wasCancelled && sessionLoaded.isUnloaded()) {
+        skippedRemoteRefreshKeys[
+          getRepositoryEntryKey({ repositoryPath } as SliceRepository)
+        ] = true;
+      }
+      const target =
+        wasCancelled && !sessionLoaded.isUnloaded()
+          ? repositoryById(storeApi.getState(), repositoryId)
+          : null;
       if (target) {
         dispatchBranchListRefresh(
           storeApi.dispatch,
@@ -288,11 +301,18 @@ export const branchListMiddleware: Middleware = (
       action.error?.name === "AbortError"
     ) {
       forgetInFlightListings(action.meta.arg.path, action.meta.arg.location);
-      delete refreshedRepositoryKeys[
-        getRepositoryEntryKey({
-          repositoryPath: action.meta.arg.path,
-        } as SliceRepository)
-      ];
+      const abortedKey = getRepositoryEntryKey({
+        repositoryPath: action.meta.arg.path,
+      } as SliceRepository);
+      delete refreshedRepositoryKeys[abortedKey];
+      // A cancelled forced remote listing must not spend the marker, or a
+      // later reopen reuses the cached pre-sync list.
+      if (
+        forcedRemoteInFlightKeys[abortedKey] &&
+        action.meta.arg.location === "remote"
+      ) {
+        skippedRemoteRefreshKeys[abortedKey] = true;
+      }
     }
 
     // Archived is the complement of live: whenever a branch id disappears from
@@ -369,14 +389,36 @@ export const branchListMiddleware: Middleware = (
       createdRepositoryId,
     });
 
-    if (trigger) {
+    // Main refuses a branch list once the route is exited; the refresh would
+    // only fail into a banner.
+    if (trigger && sessionLoaded.isUnloaded()) {
+      const skipped = targetRepositoryId
+        ? repositoryById(storeApi.getState(), targetRepositoryId)
+        : lastLoadedRepositorySelector(storeApi.getState());
+      // Reopening must reconcile the list this skipped refresh would have fixed.
+      if (skipped) {
+        const skippedKey = getRepositoryEntryKey(skipped);
+        delete refreshedRepositoryKeys[skippedKey];
+        // firstLoad only throttles remote, which could hit the cache and miss
+        // what this refresh would have forced.
+        if (branchListRefreshRule(trigger).remote === "force") {
+          skippedRemoteRefreshKeys[skippedKey] = true;
+        }
+      }
+    }
+    if (trigger && !sessionLoaded.isUnloaded()) {
       const repository = targetRepositoryId
         ? repositoryById(storeApi.getState(), targetRepositoryId)
         : lastLoadedRepositorySelector(storeApi.getState());
       if (repository) {
         // Set before dispatch so a load landing mid-stream cannot start a
         // second overlapping `force` refresh.
-        refreshedRepositoryKeys[getRepositoryEntryKey(repository)] = true;
+        const repositoryKey = getRepositoryEntryKey(repository);
+        refreshedRepositoryKeys[repositoryKey] = true;
+        const forceRemote =
+          trigger === "firstLoad" && skippedRemoteRefreshKeys[repositoryKey];
+        delete skippedRemoteRefreshKeys[repositoryKey];
+        if (forceRemote) forcedRemoteInFlightKeys[repositoryKey] = true;
         const operation = refreshOperation(action, isFirstLoadThisSession);
         const refresh =
           trigger === "commit" || trigger === "merge"
@@ -385,12 +427,20 @@ export const branchListMiddleware: Middleware = (
         const listed = refresh(
           storeApi.dispatch,
           repository,
-          branchListRefreshRule(trigger),
+          forceRemote
+            ? branchListRefreshRule("sync")
+            : branchListRefreshRule(trigger),
           {
             background: true,
             ...(operation && { operation: toOperationRef(operation) }),
           }
         );
+        if (forceRemote) {
+          const clear = () => {
+            delete forcedRemoteInFlightKeys[repositoryKey];
+          };
+          void Promise.resolve(listed).then(clear, clear);
+        }
         if (operation) {
           // Off screen, so there is no first paint to wait for.
           void Promise.resolve(listed).then(

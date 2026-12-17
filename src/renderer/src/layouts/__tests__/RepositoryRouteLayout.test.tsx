@@ -20,15 +20,24 @@ import type { ReactNode } from "react";
 const store = vi.hoisted(() => ({
   scanCommandId: undefined as string | undefined,
   repositoryPath: undefined as string | undefined,
+  writeInFlight: false,
 }));
 const viewPillMount = vi.hoisted(() => vi.fn());
 const dispatch = vi.hoisted(() => vi.fn());
+const mockStore = vi.hoisted(() => ({
+  getState: () => ({}),
+  subscribe: () => () => undefined,
+}));
 
+vi.mock("@renderer/state/selectors/repositoryWriteInFlightSelector", () => ({
+  repositoryWriteInFlightSelector: () => store.writeInFlight,
+}));
 vi.mock("@renderer/utils/loreReadCancellation", () => ({
   cancelReads: vi.fn(),
 }));
 vi.mock("@renderer/state/hooks", () => ({
   useAppDispatch: () => dispatch,
+  useAppStore: () => mockStore,
   useAppSelector: (selector: { _key?: string }) =>
     store[selector._key as keyof typeof store],
 }));
@@ -98,6 +107,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   store.scanCommandId = undefined;
   store.repositoryPath = "/repo-1";
+  store.writeInFlight = false;
   (
     window as unknown as {
       api: {
@@ -128,6 +138,15 @@ describe("RepositoryRouteLayout", () => {
     unmount();
 
     expect(dispatch).toHaveBeenCalledWith(repositoryRouteExited());
+  });
+
+  it("defers the unload while a write is in flight", () => {
+    store.writeInFlight = true;
+    const { unmount } = render(<RepositoryRouteLayout />);
+    unmount();
+
+    expect(dispatch).toHaveBeenCalledWith(repositoryRouteExited());
+    expect(unloadRepository).not.toHaveBeenCalled();
   });
 
   it("still unloads the repository on close", () => {

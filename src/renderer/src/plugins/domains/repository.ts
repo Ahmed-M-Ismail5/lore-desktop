@@ -51,6 +51,10 @@ import {
 import { whenRepositoryWritesIdle } from "@renderer/utils/repositoryWrites";
 import { localOnlyAuthorName } from "@renderer/utils/resolveDisplayName";
 import { requestUsers, splitUserIds } from "@renderer/utils/userInfoBatcher";
+import {
+  getErrorMessage,
+  isRepositoryNotLoadedError,
+} from "@shared/loreErrors";
 import { ulid } from "ulid";
 
 import { mapBranch } from "../repositoryProjection";
@@ -1187,6 +1191,9 @@ export const repository = defineRendererDomain({
 
       // On success or failure (including abort): fail-soft, deliver what
       // arrived, close the stream.
+      // Main refuses the walk once the repository is unloaded; a stream that
+      // looks like an empty history would be taken for the real one.
+      let unloadFailure: unknown;
       const settle = () => {
         read?.end();
         unregister();
@@ -1194,7 +1201,12 @@ export const repository = defineRendererDomain({
         finalizePartial();
         enqueue(DONE);
       };
-      invokePromise.then(settle, settle);
+      invokePromise.then(settle, (failure: unknown) => {
+        if (isRepositoryNotLoadedError(getErrorMessage(failure))) {
+          unloadFailure = failure;
+        }
+        settle();
+      });
 
       // Drain the queue, yielding entries as they arrive.
       while (!ctx.signal.aborted) {
@@ -1202,7 +1214,12 @@ export const repository = defineRendererDomain({
         while (queue.length > 0) {
           if (ctx.signal.aborted) return;
           const item = queue.shift()!;
-          if (item === DONE) return;
+          if (item === DONE) {
+            if (unloadFailure !== undefined && !ctx.signal.aborted) {
+              throw unloadFailure;
+            }
+            return;
+          }
           yield item;
         }
       }

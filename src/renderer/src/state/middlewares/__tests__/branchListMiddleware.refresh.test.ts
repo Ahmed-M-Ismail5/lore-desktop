@@ -14,6 +14,7 @@ import { loreBranchMerge } from "../../actions/loreBranchMerge";
 import { loreBranchPush } from "../../actions/loreBranchPush";
 import { loreBranchSwitch } from "../../actions/loreBranchSwitch";
 import { loreRevisionCommit } from "../../actions/loreRevisionCommit";
+import { repositoryRouteExited } from "../../actions/repositoryRouteExited";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import { getRepositoryEntryKey } from "../../slices/repositoriesSlice";
 import { branchListMiddleware } from "../branchListMiddleware";
@@ -107,6 +108,23 @@ const commit = () =>
 describe("branchListMiddleware single-branch refresh", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("starts no refresh after the repository route has exited", () => {
+    const { storeApi } = setup(true);
+    const run = branchListMiddleware(storeApi)(vi.fn());
+
+    run(repositoryRouteExited());
+    run(commit());
+    run(
+      loreBranchPush.fulfilled(undefined, "req-p", {
+        repositoryId: "repo-1",
+        repositoryPath: "/repo",
+      } as never)
+    );
+
+    expect(loreBranchInfoRefresh).not.toHaveBeenCalled();
+    expect(loreBranchList).not.toHaveBeenCalled();
   });
 
   it("reads only the current branch after a commit", () => {

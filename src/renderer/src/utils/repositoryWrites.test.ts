@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   __resetRepositoryWritesForTests,
+  getRepositoryWriteEpoch,
   beginRepositoryWrite,
   hasPendingRepositoryWrite,
   REPOSITORY_WRITE_INACTIVITY_MS,
@@ -19,6 +20,15 @@ afterEach(() => {
 });
 
 describe("repositoryWrites", () => {
+  it("changes the epoch when a write begins and ends", () => {
+    const before = getRepositoryWriteEpoch();
+    const write = beginRepositoryWrite({ untimed: true });
+    const during = getRepositoryWriteEpoch();
+    write.end();
+    expect(during).not.toBe(before);
+    expect(getRepositoryWriteEpoch()).not.toBe(during);
+  });
+
   it("classifies writes, not reads or prototype names", () => {
     expect(isRepositoryWriteCall("revisionCommit")).toBe(true);
     expect(isRepositoryWriteCall("branchCreate")).toBe(true);
@@ -98,6 +108,15 @@ describe("repositoryWrites", () => {
     stuck.end();
     expect(hasPendingRepositoryWrite()).toBe(true);
     next.end();
+    expect(hasPendingRepositoryWrite()).toBe(false);
+  });
+
+  it("keeps an untimed write held past the inactivity window", async () => {
+    vi.useFakeTimers();
+    const write = beginRepositoryWrite({ untimed: true });
+    await vi.advanceTimersByTimeAsync(REPOSITORY_WRITE_INACTIVITY_MS * 3);
+    expect(hasPendingRepositoryWrite()).toBe(true);
+    write.end();
     expect(hasPendingRepositoryWrite()).toBe(false);
   });
 });

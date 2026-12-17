@@ -13,15 +13,31 @@ import { ValidatedRepoRouteConnected } from "@renderer/components/connected/Vali
 import { ViewPillConnected } from "@renderer/components/connected/ViewPillConnected";
 import { OverridableSlot } from "@renderer/components/plugins/OverridableSlot";
 import { PluginPageHost } from "@renderer/components/plugins/PluginPageHost";
+import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import { repositoryRouteExited } from "@renderer/state/actions/repositoryRouteExited";
-import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import {
+  useAppDispatch,
+  useAppSelector,
+  useAppStore,
+} from "@renderer/state/hooks";
 import {
   currentRepositoryScanCommandIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { repositoryWriteInFlightSelector } from "@renderer/state/selectors/repositoryWriteInFlightSelector";
 import { spacing } from "@renderer/theme/spacing";
+import {
+  cancelDeferredUnload,
+  unloadWhenWritesSettle,
+} from "@renderer/utils/deferredRepositoryUnload";
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
 import { markMarkdownImageRepositoryClosed } from "@renderer/utils/markdownImageGeneration";
+import {
+  clearSkippedCheckDirty,
+  hasSkippedCheckDirty,
+  markRepositoryRouteActive,
+  markRepositoryRouteExited,
+} from "@renderer/utils/repositoryRouteSession";
 import { useEffect, useRef } from "react";
 import { Outlet } from "react-router-dom";
 
@@ -79,8 +95,12 @@ export const RepositoryRouteLayout = () => {
   );
 
   const dispatch = useAppDispatch();
+  const store = useAppStore();
   useEffect(() => {
+    cancelDeferredUnload();
+    markRepositoryRouteActive();
     return () => {
+      markRepositoryRouteExited();
       dispatch(repositoryRouteExited());
       // Closing the repository supersedes its in-flight reads — nothing is left
       // to display them, and branchList holds its queue key for seconds (4.7s
@@ -100,9 +120,31 @@ export const RepositoryRouteLayout = () => {
         window.api.loreCancel(scanCommandIdRef.current);
       }
       markMarkdownImageRepositoryClosed();
-      void window.api.unloadRepository();
+      unloadWhenWritesSettle({
+        isWriteInFlight: () =>
+          repositoryWriteInFlightSelector(store.getState()),
+        subscribe: store.subscribe,
+        unload: () => void window.api.unloadRepository(),
+      });
     };
-  }, [dispatch]);
+  }, [dispatch, store]);
+
+  // Keyed on the active path so an in-place switch back to a marked repository
+  // replays the recheck; the marker is cleared only once the recheck succeeds.
+  useEffect(() => {
+    if (!repositoryPath || !hasSkippedCheckDirty(repositoryPath)) return;
+    dispatch(
+      loreLoadRepository({
+        path: repositoryPath,
+        background: true,
+        respectRouteExit: true,
+        statusArgs: { staged: true, checkDirty: true },
+      })
+    )
+      .unwrap()
+      .then(() => clearSkippedCheckDirty(repositoryPath))
+      .catch(() => undefined);
+  }, [dispatch, repositoryPath]);
 
   return (
     <ValidatedRepoRouteConnected>

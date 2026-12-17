@@ -9,6 +9,12 @@
 //
 // @vitest-environment jsdom
 
+import {
+  clearSkippedCheckDirty,
+  hasSkippedCheckDirty,
+  markRepositoryRouteActive,
+  markRepositoryRouteExited,
+} from "@renderer/utils/repositoryRouteSession";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchCreate } from "../../actions/loreBranchCreate";
@@ -62,7 +68,7 @@ vi.mock("../../selectors/lastLoadedRepositorySelector", () => ({
 }));
 
 function makeStoreApi() {
-  const dispatch = vi.fn();
+  const dispatch = vi.fn(() => ({ unwrap: () => Promise.resolve() }));
   const storeApi = {
     getState: vi.fn(() => ({}) as RootState),
     dispatch,
@@ -73,6 +79,7 @@ function makeStoreApi() {
 describe("refreshRepositoryStatusMiddleware", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearSkippedCheckDirty("/repo");
   });
 
   it("re-checks dirty files after a commit so committed files clear", () => {
@@ -531,13 +538,14 @@ describe("refreshRepositoryStatusMiddleware", () => {
 
     // A stuck counter would silently suppress every post-write read for the
     // rest of the session, so both terminal outcomes must release it.
-    it("releases the guard after a rejected commit", () => {
+    it("releases the guard after a rejected commit", async () => {
       const { storeApi } = makeStoreApi();
       const invoke = refreshRepositoryStatusMiddleware(storeApi)(
         vi.fn((a) => a)
       );
       invoke(loreRevisionCommit.pending("req", COMMIT_ARG));
       invoke(loreRevisionCommit.rejected(new Error("boom"), "req", COMMIT_ARG));
+      await Promise.resolve();
       vi.mocked(loreLoadRepository).mockClear();
 
       invoke(
@@ -602,16 +610,21 @@ describe("refreshRepositoryStatusMiddleware", () => {
       });
     });
 
-    it("scopes a stage again once the commit has settled", () => {
-      runCycle([
-        loreRevisionCommit.pending("req", COMMIT_ARG),
-        loreRevisionCommit.fulfilled(undefined, "req", COMMIT_ARG),
+    it("scopes a stage again once the commit has settled", async () => {
+      const { storeApi } = makeStoreApi();
+      const invoke = refreshRepositoryStatusMiddleware(storeApi)(
+        vi.fn((a) => a)
+      );
+      invoke(loreRevisionCommit.pending("req", COMMIT_ARG));
+      invoke(loreRevisionCommit.fulfilled(undefined, "req", COMMIT_ARG));
+      await Promise.resolve();
+      invoke(
         loreFileStage.fulfilled(undefined, "req-s", {
           repositoryPath: REPO,
           repositoryId: "repo-1",
           paths,
-        }),
-      ]);
+        })
+      );
 
       expect(loreLoadRepository).toHaveBeenCalledTimes(2);
       expect(loreLoadRepository).toHaveBeenLastCalledWith({
@@ -722,6 +735,27 @@ describe("refreshRepositoryStatusMiddleware", () => {
       expectRepoWideRefresh(
         loreBranchCreate.rejected(error, "req", { ...base, branch: "b" })
       );
+    });
+  });
+
+  describe("route exit", () => {
+    it("records a replay for a repo-wide write that settles after exit", () => {
+      const { storeApi } = makeStoreApi();
+      markRepositoryRouteExited();
+      try {
+        refreshRepositoryStatusMiddleware(storeApi)(vi.fn((a) => a))(
+          loreBranchSwitch.fulfilled(undefined, "req", {
+            repositoryPath: "/repo",
+            repositoryId: "repo-1",
+            branch: "b",
+          })
+        );
+      } finally {
+        markRepositoryRouteActive();
+      }
+
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+      expect(hasSkippedCheckDirty("/repo")).toBe(true);
     });
   });
 

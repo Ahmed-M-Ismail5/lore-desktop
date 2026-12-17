@@ -64,6 +64,12 @@ const refusedWhileBusy = (type: string, background: boolean) => ({
   error: { name: "WouldBlockError", message: "busy" },
 });
 
+// Main refuses any command naming a repository other than the loaded one.
+const refusedNotLoaded = (type: string, background: boolean) => ({
+  ...rejected(type, background),
+  error: { name: "Error", message: "branchList: no repository is loaded" },
+});
+
 // A post-write refresh that read status from local data only.
 const localStatusFulfilled = (path = "/repo") => ({
   type: "lore/loadRepository/fulfilled",
@@ -233,6 +239,18 @@ describe("backgroundFailureMiddleware", () => {
     invoke(superseded("lore/loadRepository", true));
     vi.setSystemTime(120_000);
     invoke(superseded("lore/loadRepository", true));
+
+    expect(addedAlertIds(dispatch)).toEqual([]);
+  });
+
+  it("never warns about refresh refused after the repository was unloaded", () => {
+    const { dispatch, invoke } = setup();
+
+    invoke(refusedNotLoaded("lore/branchList", true));
+    vi.setSystemTime(60_000);
+    invoke(refusedNotLoaded("lore/branchList", true));
+    vi.setSystemTime(120_000);
+    invoke(refusedNotLoaded("lore/branchList", true));
 
     expect(addedAlertIds(dispatch)).toEqual([]);
   });

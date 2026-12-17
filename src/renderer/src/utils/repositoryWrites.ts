@@ -39,12 +39,18 @@ const WRITE_CALLS: Record<string, true> = Object.assign(Object.create(null), {
 });
 
 let inFlight = 0;
+// Bumped when a write begins or ends, so a reader can tell whether one overlapped it.
+let writeEpoch = 0;
 // Bumped by the test reset, so a write begun before it cannot end after it.
 let generation = 0;
 let idleListeners: Array<() => void> = [];
 
 export function isRepositoryWriteCall(loreLibCall: string): boolean {
   return !!WRITE_CALLS[loreLibCall];
+}
+
+export function getRepositoryWriteEpoch(): number {
+  return writeEpoch;
 }
 
 export function hasPendingRepositoryWrite(): boolean {
@@ -63,8 +69,13 @@ export interface RepositoryWrite {
   touch(): void;
 }
 
-export function beginRepositoryWrite(): RepositoryWrite {
+// `untimed` is for a guard whose owner always calls end() (a thunk's finally),
+// so a long silent step cannot expire it mid-operation.
+export function beginRepositoryWrite(
+  options: { untimed?: boolean } = {}
+): RepositoryWrite {
   inFlight += 1;
+  writeEpoch += 1;
   const writeGeneration = generation;
   let ended = false;
   let lastActivity = Date.now();
@@ -76,6 +87,7 @@ export function beginRepositoryWrite(): RepositoryWrite {
     clearTimeout(timer);
     if (writeGeneration !== generation) return;
     inFlight -= 1;
+    writeEpoch += 1;
     if (inFlight > 0) return;
     const listeners = idleListeners;
     idleListeners = [];
@@ -93,7 +105,9 @@ export function beginRepositoryWrite(): RepositoryWrite {
     }
     timer = setTimeout(checkDeadline, remaining);
   };
-  timer = setTimeout(checkDeadline, REPOSITORY_WRITE_INACTIVITY_MS);
+  if (!options.untimed) {
+    timer = setTimeout(checkDeadline, REPOSITORY_WRITE_INACTIVITY_MS);
+  }
 
   return {
     end,

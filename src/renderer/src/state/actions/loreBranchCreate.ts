@@ -4,6 +4,7 @@
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
+import { beginRepositoryWrite } from "@renderer/utils/repositoryWrites";
 import { ulid } from "ulid";
 
 import { loreBranchSwitch } from "./loreBranchSwitch";
@@ -37,36 +38,43 @@ export const loreBranchCreate = createAsyncThunk<
     { repositoryPath, branch, baseBranch, id, repositoryId, operation },
     { dispatch, getState }
   ) => {
-    // Local-only repos have no server to reach; run offline.
-    const isLocalOnly = repositoryIsLocalOnlySelector(
-      getState(),
-      repositoryPath
-    );
+    // Spans the base switch and the create, so an unload deferred past route
+    // exit cannot land between them.
+    const write = beginRepositoryWrite({ untimed: true });
+    try {
+      // Local-only repos have no server to reach; run offline.
+      const isLocalOnly = repositoryIsLocalOnlySelector(
+        getState(),
+        repositoryPath
+      );
 
-    if (baseBranch) {
-      await dispatch(
-        loreBranchSwitch({
-          repositoryId: repositoryId,
+      if (baseBranch) {
+        await dispatch(
+          loreBranchSwitch({
+            repositoryId: repositoryId,
+            repositoryPath,
+            branch: baseBranch,
+            // Switching to the base can be a full sync; only toast it if long.
+            showDeferredProgress: true,
+            operation,
+          })
+        ).unwrap();
+      }
+      await awaitLoreInvoke<LoreBranchCreateArgs>({
+        args: {
+          commandId: ulid(),
+          loreLibCall: "branchCreate",
           repositoryPath,
-          branch: baseBranch,
-          // Switching to the base can be a full sync; only toast it if long.
-          showDeferredProgress: true,
-          operation,
-        })
-      ).unwrap();
-    }
-    await awaitLoreInvoke<LoreBranchCreateArgs>({
-      args: {
-        commandId: ulid(),
-        loreLibCall: "branchCreate",
-        repositoryPath,
-        loreGlobalArgs: isLocalOnly ? { offline: true } : undefined,
-        loreLibArgs: id ? { branch, id } : { branch },
-        metadata: {
-          repositoryId,
+          loreGlobalArgs: isLocalOnly ? { offline: true } : undefined,
+          loreLibArgs: id ? { branch, id } : { branch },
+          metadata: {
+            repositoryId,
+          },
         },
-      },
-      successTags: [LoreEventTag.BRANCH_CREATE],
-    });
+        successTags: [LoreEventTag.BRANCH_CREATE],
+      });
+    } finally {
+      write.end();
+    }
   }
 );

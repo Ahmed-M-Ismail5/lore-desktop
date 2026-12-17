@@ -187,6 +187,7 @@ export const repositoryFsMiddleware: Middleware =
       if (!(await markDirtyOrWarn(repositoryPath, paths))) return;
       const state = storeApi.getState();
       if (
+        sessionLoaded.current()?.repositoryPath !== repositoryPath ||
         areOpsInFlight(state) ||
         lastLoadedRepositorySelector(state)?.repositoryPath !== repositoryPath
       ) {
@@ -198,6 +199,7 @@ export const repositoryFsMiddleware: Middleware =
           statusArgs: { staged: true, checkDirty: true },
           localStatus: true,
           operation: openFsRefreshOperation(),
+          respectRouteExit: true,
         })
       );
     };
@@ -334,6 +336,7 @@ export const repositoryFsMiddleware: Middleware =
       const repository = lastLoadedRepositorySelector(postMarkDirtyState);
       if (
         !repository ||
+        sessionLoaded.current()?.repositoryPath !== buffered.repositoryPath ||
         areOpsInFlight(postMarkDirtyState) ||
         repository.repositoryPath !== buffered.repositoryPath
       ) {
@@ -347,6 +350,7 @@ export const repositoryFsMiddleware: Middleware =
           statusArgs: { staged: true, checkDirty: true },
           localStatus: true,
           operation: openFsRefreshOperation(),
+          respectRouteExit: true,
         })
       );
       // The conflict gate reads post-operation status, so a merge that ended
@@ -477,6 +481,7 @@ export const repositoryFsMiddleware: Middleware =
           loreLoadRepository({
             path: repositoryPath,
             statusArgs: { staged: true, checkDirty: true },
+            respectRouteExit: true,
             localStatus: true,
             operation: openFsRefreshOperation(),
           })
@@ -738,6 +743,11 @@ export const repositoryFsMiddleware: Middleware =
         return;
       }
 
+      // Route exit during the await unloads main; an activating reload would reopen it.
+      if (sessionLoaded.current()?.repositoryPath !== repositoryPath) {
+        return;
+      }
+
       // checkDirty re-examines the files already marked dirty against the
       // filesystem (without a full scan) and clears the flag on any whose
       // content now matches the tracked revision. This handles the case
@@ -752,6 +762,7 @@ export const repositoryFsMiddleware: Middleware =
           statusArgs: { staged: true, checkDirty: true },
           localStatus: true,
           operation: openFsRefreshOperation(),
+          respectRouteExit: true,
         })
       );
 

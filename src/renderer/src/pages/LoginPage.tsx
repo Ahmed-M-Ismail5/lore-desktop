@@ -14,6 +14,7 @@ import {
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { centeredBoxStyle, type CssProps } from "@renderer/theme/styles";
+import { markRepositoryRouteActive } from "@renderer/utils/repositoryRouteSession";
 import { runtimeSettings } from "@renderer/utils/runtimeSettings";
 import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
 import config from "@shared/config";
@@ -66,6 +67,9 @@ export const LoginPage = () => {
           // first paint, then read the repo once to reconcile.
           if (!sessionReadStartedRef.current) {
             sessionReadStartedRef.current = true;
+            // The route mounts right after; clear a stale exit flag so the
+            // reconciliation is not rejected, yet a later exit still stops it.
+            markRepositoryRouteActive();
             dispatch(
               loreLoadRepository({
                 path,

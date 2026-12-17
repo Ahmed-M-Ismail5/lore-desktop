@@ -7,6 +7,12 @@ import {
   fromOperationRef,
   toOperationRef,
 } from "@renderer/observability/operationRefs";
+import {
+  isRepositoryRouteExited,
+  clearSkippedCheckDirty,
+  hasSkippedCheckDirty,
+  recordSkippedCheckDirty,
+} from "@renderer/utils/repositoryRouteSession";
 import { toRepositoryRelativePaths } from "@renderer/utils/toRepositoryRelativePaths";
 
 import {
@@ -135,17 +141,34 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
 
     const repository = lastLoadedRepositorySelector(storeApi.getState());
 
+    if (isRepositoryRouteExited()) {
+      if (
+        repository?.repositoryPath &&
+        (isCheckDirtyWrite(action) || !isScoped)
+      ) {
+        recordSkippedCheckDirty(repository.repositoryPath);
+      }
+      return;
+    }
+
     // paths is optional on the SDK arg types; an absent one falls back to a
     // repo-wide read rather than paths:[], which means "check everything".
+    // A deferred off-route recheck still pending for this repository rides on
+    // this refresh, which would otherwise supersede the layout's queued replay.
+    const carriesSkippedCheckDirty =
+      !!repository?.repositoryPath &&
+      hasSkippedCheckDirty(repository.repositoryPath);
+
     const scopedPaths =
-      isScoped && readsInFlight === 0
+      isScoped && readsInFlight === 0 && !carriesSkippedCheckDirty
         ? toRepositoryRelativePaths(
             action.meta.arg.repositoryPath,
             action.meta.arg.paths ?? []
           )
         : undefined;
 
-    const needsCheckDirty = isCheckDirtyWrite(action);
+    const needsCheckDirty =
+      isCheckDirtyWrite(action) || carriesSkippedCheckDirty;
 
     // checkDirty re-examines dirty files against disk and clears the now-clean
     // ones, which commit/sync/reset can leave behind. Other writes use a plain
@@ -153,7 +176,11 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
     // read's pending registers it as a merge-gate release candidate in
     // branchesSlice (this middleware runs post-reducer, so the candidate window
     // is already open).
-    storeApi.dispatch(
+    // Held until a covering checkDirty read fulfills, so a close/reopen that
+    // supersedes this read still replays it on the next mount.
+    const checkDirtyPath = needsCheckDirty ? repository?.repositoryPath : "";
+    if (checkDirtyPath) recordSkippedCheckDirty(checkDirtyPath);
+    const refresh = storeApi.dispatch(
       loreLoadRepository({
         path: repository?.repositoryPath || "",
         background: true,
@@ -170,5 +197,11 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
         ),
       })
     );
+    if (checkDirtyPath) {
+      refresh
+        .unwrap()
+        .then(() => clearSkippedCheckDirty(checkDirtyPath))
+        .catch(() => undefined);
+    }
   };
 };

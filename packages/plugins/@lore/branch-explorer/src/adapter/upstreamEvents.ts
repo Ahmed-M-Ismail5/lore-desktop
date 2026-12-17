@@ -92,6 +92,30 @@ export function branchInfo(b: Branch): UpstreamEvent {
   };
 }
 
+// Branch the host no longer lists, answered with the category it had when
+// last listed; no heads, so no lane is drawn.
+export function unlistedBranchInfo(
+  id: string,
+  category: string
+): UpstreamEvent {
+  return {
+    tag: BRANCH_INFO_TAG,
+    tagName: "branchInfo",
+    data: {
+      id,
+      name: id,
+      category,
+      latest: "",
+      latestRemote: "",
+      parent: "",
+      branchPoint: "",
+      stack: [],
+      creator: "",
+      created: 0,
+    },
+  };
+}
+
 export interface RevisionEntryFields {
   revision: string;
   revisionNumber: number;

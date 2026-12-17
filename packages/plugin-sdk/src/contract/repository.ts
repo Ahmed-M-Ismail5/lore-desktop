@@ -16,6 +16,11 @@ export interface RepositoryData {
   } | null;
   "repository.branchCount": number;
   "repository.branchNames": string[];
+  // Ids of live personal branches (which `repository.branches` omits) and personal
+  // tombstones (the latter once `personalBranchIdsReady`).
+  "repository.personalBranchIds": string[];
+  // True once personal tombstones have loaded.
+  "repository.personalBranchIdsReady": boolean;
   // False while the user's Remote filter is off or the repository is local-only;
   // `repository.branches` then holds local entries only.
   "repository.remoteBranchesEnabled": boolean;

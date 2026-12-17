@@ -22,12 +22,15 @@ import { createRevisionByHashIndex } from "./revisionByHashIndex";
 import {
   createBranchInfoHandler,
   createBranchListHandler,
+  createPersonalIdsGate,
   createRevisionHistoryHandler,
   type BranchListHandlerResult,
+  type CategoryWait,
   type RevisionHistoryHandlerResult,
 } from "./shortCircuits";
 import { LORE_EVENT_CHANNEL, PLATFORM_EVENT_CHANNEL } from "./upstreamTags";
 import {
+  createProbeLimiter,
   createRevisionInfoHandler,
   createUserInfoHandler,
 } from "./userRevisionInfo";
@@ -85,6 +88,8 @@ export class HostIpcProvider implements IIpcProvider {
   // data.on("repository.branches"). Created in init(), torn down in dispose().
   private branchSetSync: BranchSetSync | null = null;
   private branchesSub: Disposable | null = null;
+  private personalIdsSub: Disposable | null = null;
+  private personalReadySub: Disposable | null = null;
   private remoteEnabledSub: Disposable | null = null;
   private lastRemoteEnabled: boolean | undefined;
   // Current (synced) revision subscription driving the branchSynced seed's
@@ -96,6 +101,14 @@ export class HostIpcProvider implements IIpcProvider {
   // revisionHistory handler's onEntry feeds it so streamed revisions
   // populate the hash lookup.
   private readonly revisionByHashIndex: RevisionByHashIndex;
+  private readonly knownCategories: Record<string, string> =
+    Object.create(null);
+  private readonly probedBranches: Record<string, true> = Object.create(null);
+  private readonly personalIds = createPersonalIdsGate();
+  private readonly probeLimiter = createProbeLimiter();
+  private readonly revisionInfoStreams = new Set<StreamHandle>();
+  private readonly categoryWaiters: Record<string, Array<() => void>> =
+    Object.create(null);
   // Revision-history stream lifecycle. Tracks in-flight StreamHandles so
   // dispose() can cancel them and superseding requests cancel the previous.
   private revisionHistoryStreams: RevisionHistoryHandlerResult | null = null;
@@ -148,9 +161,19 @@ export class HostIpcProvider implements IIpcProvider {
       "lore_branch_list",
       this.branchListShortCircuit.handler
     );
+    const personalIds = this.personalIds;
     this.registerHandler(
       "lore_branch_info",
-      createBranchInfoHandler({ data: this.deps.data, emit })
+      createBranchInfoHandler({
+        data: this.deps.data,
+        knownCategories: this.knownCategories,
+        probedBranches: this.probedBranches,
+        get personalIdsReady() {
+          return personalIds.ready;
+        },
+        categoryKnown: (branch) => this.categoryKnown(branch),
+        emit,
+      })
     );
     this.revisionHistoryStreams = createRevisionHistoryHandler({
       commands: this.deps.commands,
@@ -178,8 +201,13 @@ export class HostIpcProvider implements IIpcProvider {
     this.registerHandler(
       "lore_revision_info",
       createRevisionInfoHandler({
+        commands: this.deps.commands,
         data: this.deps.data,
         hashIndex: this.revisionByHashIndex,
+        streams: this.revisionInfoStreams,
+        isDisposed: () => this.disposed,
+        probedBranches: this.probedBranches,
+        probeLimiter: this.probeLimiter,
         emit,
         log: {
           info: (message, ...args) => this.deps.log("info", [message, ...args]),
@@ -246,7 +274,10 @@ export class HostIpcProvider implements IIpcProvider {
           this.lastRemoteEnabled !== undefined &&
           this.lastRemoteEnabled !== enabled;
         this.lastRemoteEnabled = enabled;
-        if (changed) this.branchSetSync?.resetBaseline();
+        if (changed) {
+          this.branchSetSync?.resetBaseline();
+          this.probeLimiter.clear();
+        }
       }
     );
 
@@ -265,11 +296,43 @@ export class HostIpcProvider implements IIpcProvider {
     this.branchesSub = this.deps.data.on(
       "repository.branches",
       (branches: Branch[] | undefined) => {
+        for (const b of branches ?? []) this.setCategory(b.id, b.category);
         if (replaying) syncBranches(branches);
         else queueMicrotask(() => syncBranches(branches));
       }
     );
     replaying = false;
+
+    // The host list omits personal branches; merge-bridge lookups need their
+    // category after they are gone.
+    this.personalIdsSub = this.deps.data.on(
+      "repository.personalBranchIds",
+      (ids: string[] | undefined) => {
+        for (const id of ids ?? []) this.setCategory(id, "personal");
+      }
+    );
+    this.personalReadySub = this.deps.data.on(
+      "repository.personalBranchIdsReady",
+      (ready: boolean | undefined) => {
+        if (ready) {
+          this.personalIds.open();
+          return;
+        }
+        // Another repository's tombstones are not loaded; reset on every
+        // change, even mid-load, so nothing carries over from the previous one.
+        const wasOpen = this.personalIds.isOpen;
+        this.personalIds.rearm();
+        this.probeLimiter.clear();
+        for (const key of Object.keys(this.knownCategories))
+          delete this.knownCategories[key];
+        for (const key of Object.keys(this.probedBranches))
+          delete this.probedBranches[key];
+        if (!wasOpen || this.disposed) return;
+        this.deps.commands
+          .call("repository.refreshBranches", {})
+          .catch(() => {});
+      }
+    );
 
     // Init seeds, sequenced after the branch subscription so the branchSynced
     // seed is not mistaken for a diff-driven event.
@@ -375,11 +438,43 @@ export class HostIpcProvider implements IIpcProvider {
   // Tear down every host subscription and adapter-owned resource. Idempotent
   // (the disposed latch no-ops a second call); after this no host-change
   // callback reaches the visualizer.
+  private setCategory(id: string, category: string): void {
+    this.knownCategories[id] = category;
+    const waiters = this.categoryWaiters[id];
+    if (!waiters) return;
+    delete this.categoryWaiters[id];
+    for (const wake of waiters) wake();
+  }
+
+  private categoryKnown(branch: string): CategoryWait {
+    if (this.knownCategories[branch])
+      return { promise: Promise.resolve(), cancel: () => {} };
+    let resolver!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      resolver = resolve;
+    });
+    (this.categoryWaiters[branch] ??= []).push(resolver);
+    const cancel = () => {
+      const list = this.categoryWaiters[branch];
+      if (!list) return;
+      const rest = list.filter((w) => w !== resolver);
+      if (rest.length) this.categoryWaiters[branch] = rest;
+      else delete this.categoryWaiters[branch];
+    };
+    return { promise, cancel };
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.branchesSub?.dispose();
     this.branchesSub = null;
+    this.personalIdsSub?.dispose();
+    this.personalIds.open();
+    this.personalIdsSub = null;
+    this.personalReadySub?.dispose();
+    this.probeLimiter.clear();
+    this.personalReadySub = null;
     this.remoteEnabledSub?.dispose();
     this.remoteEnabledSub = null;
     this.currentRevisionSub?.dispose();
@@ -396,6 +491,8 @@ export class HostIpcProvider implements IIpcProvider {
     this.userInfo = null;
     for (const handle of this.tipConfirmStreams) handle.cancel();
     this.tipConfirmStreams.clear();
+    for (const handle of this.revisionInfoStreams) handle.cancel();
+    this.revisionInfoStreams.clear();
     // Drop the sink itself, so a late async producer that outlives the
     // cancels above (cancel is best-effort across the bridge) cannot emit
     // into a disposed visualizer.

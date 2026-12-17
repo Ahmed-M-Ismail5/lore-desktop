@@ -21,6 +21,7 @@ import {
 } from "./argsTranslation";
 import {
   branchInfo as buildBranchInfo,
+  unlistedBranchInfo as buildUnlistedBranchInfo,
   branchListBegin as buildBranchListBegin,
   branchListEnd as buildBranchListEnd,
   branchListEntry as buildBranchListEntry,
@@ -208,7 +209,79 @@ async function shortCircuitBranchList(
 
 export interface BranchInfoHandlerDeps {
   data: Pick<PluginData, "get">;
+  // Last-known category per branch id, filled from the host list; lets a
+  // since-deleted branch still be answered authoritatively.
+  knownCategories?: Record<string, string>;
+  // Category-only replies are limited to these merge-parent lookups, and to
+  // personal branches: a forced archive lookup on a removed shared branch must
+  // get no info so the visualizer keeps the marker from its previous list
+  // entry, even if a probe flagged the id before the removal reached it.
+  probedBranches?: Record<string, true>;
+  // Settles once personal tombstones have loaded (or on disposal/timeout); an
+  // unclassified probed branch waits on it so a cold load doesn't answer empty
+  // and make the visualizer drop the merge parent.
+  personalIdsReady?: Promise<void>;
+  // Resolves when a category for the branch becomes known, so a live id
+  // arriving mid-wait ends it without waiting on the archive fetch.
+  categoryKnown?: (branch: string) => CategoryWait;
   emit: LoreEventSink;
+}
+
+export interface CategoryWait {
+  promise: Promise<void>;
+  cancel(): void;
+}
+
+const PERSONAL_IDS_WAIT_MS = 10_000;
+
+export interface PersonalIdsGate {
+  readonly ready: Promise<void>;
+  readonly isOpen: boolean;
+  open(): void;
+  rearm(): void;
+}
+
+export function createPersonalIdsGate(): PersonalIdsGate {
+  let isOpen = false;
+  let resolveCurrent!: () => void;
+  let current = new Promise<void>((resolve) => {
+    resolveCurrent = resolve;
+  });
+  return {
+    get ready() {
+      return current;
+    },
+    get isOpen() {
+      return isOpen;
+    },
+    open() {
+      isOpen = true;
+      resolveCurrent();
+    },
+    rearm() {
+      if (!isOpen) return;
+      isOpen = false;
+      current = new Promise<void>((resolve) => {
+        resolveCurrent = resolve;
+      });
+    },
+  };
+}
+
+async function waitForPersonalIds(
+  ready: Promise<void>,
+  categoryKnown?: CategoryWait
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, PERSONAL_IDS_WAIT_MS);
+  });
+  try {
+    await Promise.race([ready, timeout, categoryKnown?.promise ?? ready]);
+  } finally {
+    clearTimeout(timer);
+    categoryKnown?.cancel();
+  }
 }
 
 // Synthesize a branch-info response from the host's branch slice. The slice
@@ -235,7 +308,18 @@ async function shortCircuitBranchInfo(
     // Undefined (no complete branch list yet) is just "no match" — COMPLETE
     // still goes out so the visualizer's per-command bookkeeping clears.
     const match = branches?.find((b) => b.id === branch);
+    const personalIdsReady = deps.personalIdsReady;
+    if (
+      !match &&
+      !deps.knownCategories?.[branch] &&
+      deps.probedBranches?.[branch] &&
+      personalIdsReady
+    )
+      await waitForPersonalIds(personalIdsReady, deps.categoryKnown?.(branch));
+    const known = deps.knownCategories?.[branch];
     if (match) deps.emit(commandId, buildBranchInfo(match));
+    else if (known === "personal" && deps.probedBranches?.[branch])
+      deps.emit(commandId, buildUnlistedBranchInfo(branch, known));
   }
   deps.emit(commandId, buildComplete());
 }

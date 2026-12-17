@@ -231,7 +231,10 @@ const { repository } = await import("../domains/repository");
 const REPO_ID = "repo-1";
 const REPO_PATH = "/tmp/repo-1";
 
-function makeStore(preloadedBranches?: BranchesState) {
+function makeStore(
+  preloadedBranches?: BranchesState,
+  archivedList: Record<string, Record<string, unknown>> = {}
+) {
   return configureStore({
     preloadedState: {
       global: {
@@ -239,6 +242,7 @@ function makeStore(preloadedBranches?: BranchesState) {
         branchFilter: { local: true, remote: true, archived: false },
       },
       ...(preloadedBranches ? { branches: preloadedBranches } : {}),
+      archivedBranches: { list: archivedList },
     } as never,
     reducer: {
       global: globalReducer,
@@ -1303,6 +1307,62 @@ describe("repository domain — data selectors", () => {
 
       expect(read(store)).toBeNull();
     });
+  });
+
+  it("personalBranchIds lists live personal branches and personal tombstones", () => {
+    const store = makeStore(undefined, {
+      [REPO_ID]: {
+        p2: { id: "p2", name: "gone", category: "personal" },
+        s2: { id: "s2", name: "old", category: "shared" },
+      },
+    });
+    seedRepository(store);
+    store.dispatch(
+      loreBranchListEntries({
+        events: [
+          {
+            data: {
+              id: "p1",
+              name: "mine",
+              location: LoreBranchLocation.LOCAL,
+              category: "personal",
+            } as unknown as LoreBranchListEntryEventData,
+          },
+          {
+            data: {
+              id: "s1",
+              name: "shared",
+              location: LoreBranchLocation.LOCAL,
+              category: "shared",
+            } as unknown as LoreBranchListEntryEventData,
+          },
+        ],
+        metadata: { repositoryId: REPO_ID },
+      } as unknown as Parameters<typeof loreBranchListEntries>[0])
+    );
+    const entry = repository.data["repository.personalBranchIds"];
+    const ids =
+      typeof entry === "function"
+        ? entry(store.getState())
+        : entry.select(store.getState());
+    expect([...(ids ?? [])].sort()).toEqual(["p1", "p2"]);
+  });
+
+  it("personalBranchIds publishes live ids before the tombstone fetch lands", () => {
+    const store = makeStore();
+    seedRepository(store);
+    const entry = repository.data["repository.personalBranchIds"];
+    const ids =
+      typeof entry === "function"
+        ? entry(store.getState())
+        : entry.select(store.getState());
+    expect(ids).toEqual([]);
+    const ready = repository.data["repository.personalBranchIdsReady"];
+    const value =
+      typeof ready === "function"
+        ? ready(store.getState())
+        : ready.select(store.getState());
+    expect(value).toBe(false);
   });
 
   it("archivedBranches returns empty when no archived branches exist", () => {

@@ -10,9 +10,11 @@
 //                    Id-less (the viz's current-user probe): answer from
 //                    "repository.currentUser", waiting a bounded time for it.
 //   REVISION_INFO  → serve from already-loaded revision data (hash index →
-//                    branch → data.get("repository.revisions")). If unresolvable,
-//                    emit COMPLETE (graceful no-op) and log — no hard-fail, no SDK
-//                    method.
+//                    branch → data.get("repository.revisions")). A hash that is
+//                    not loaded (e.g. on a deleted or archived branch) falls
+//                    through to `repository.revisionHistory`. The reply carries
+//                    the revision's metadata, including its `branch`. If still
+//                    unresolvable, emit COMPLETE (graceful no-op) and log.
 //
 // The visualizer issues REVISION_INFO id-less too; with no revision hash to
 // look up it degrades to COMPLETE.
@@ -21,7 +23,10 @@ import {
   translateAuthUserInfoArgs,
   translateRevisionInfoArgs,
 } from "./argsTranslation";
-import { complete as buildComplete } from "./upstreamEvents";
+import {
+  complete as buildComplete,
+  revisionMetadataSequence,
+} from "./upstreamEvents";
 import { AUTH_USER_INFO_TAG, REVISION_INFO_TAG } from "./upstreamTags";
 
 import type { CommandHandler } from "./commandRouter";
@@ -33,6 +38,7 @@ import type {
   PluginData,
   PluginCommandsNamespace,
   Revision,
+  StreamHandle,
 } from "@lore-vcs/desktop-plugins-sdk";
 
 function authUserInfo(id: string, name: string): UpstreamEvent {
@@ -202,10 +208,59 @@ export interface RevisionInfoHandlerLog {
 }
 
 export interface RevisionInfoHandlerDeps {
+  commands: Pick<PluginCommandsNamespace, "stream">;
   data: Pick<PluginData, "get">;
   hashIndex: RevisionByHashIndex;
+  // In-flight probes, so the owner can cancel them on disposal.
+  streams?: Set<StreamHandle>;
+  isDisposed?: () => boolean;
+  // Branch ids seen in revision-info replies: the only ones the branch-info
+  // handler may answer category-only.
+  probedBranches?: Record<string, true>;
+  probeLimiter?: ProbeLimiter;
   emit: LoreEventSink;
   log: RevisionInfoHandlerLog;
+}
+
+export const MAX_CONCURRENT_PROBES = 3;
+
+export interface ProbeLimiter {
+  run(task: () => Promise<Revision | null>): Promise<Revision | null>;
+  clear(): void;
+}
+
+export function createProbeLimiter(max = MAX_CONCURRENT_PROBES): ProbeLimiter {
+  let active = 0;
+  let queue: Array<{
+    task: () => Promise<Revision | null>;
+    resolve: (value: Revision | null) => void;
+  }> = [];
+  const pump = (): void => {
+    while (active < max && queue.length) {
+      const next = queue.shift()!;
+      active++;
+      next
+        .task()
+        .catch(() => null)
+        .then((value) => {
+          active--;
+          next.resolve(value);
+          pump();
+        });
+    }
+  };
+  return {
+    run: (task) =>
+      new Promise((resolve) => {
+        queue.push({ task, resolve });
+        pump();
+      }),
+    clear() {
+      const dropped = queue;
+      queue = [];
+      for (const item of dropped) item.resolve(null);
+    },
+  };
 }
 
 export function createRevisionInfoHandler(
@@ -224,7 +279,18 @@ async function resolveRevisionInfo(
   const { revision } = translateRevisionInfoArgs(payload);
   const found = revision ? await lookupRevision(revision, deps) : null;
   if (found) {
+    const probedBranch = found.metadata?.branch;
+    if (deps.probedBranches && probedBranch) {
+      // A listed branch is never category-probed; flagging it would leak the
+      // category-only reply into a later forced archive lookup after removal.
+      const listed = await deps.data
+        .get("repository.branches")
+        .catch(() => null);
+      if (!listed?.some((b) => b.id === probedBranch))
+        deps.probedBranches[probedBranch] = true;
+    }
     deps.emit(commandId, revisionInfo(found));
+    for (const m of revisionMetadataSequence(found)) deps.emit(commandId, m);
   } else {
     const truncated = revision ? revision.slice(0, 12) : "none";
     deps.log.info(
@@ -235,14 +301,72 @@ async function resolveRevisionInfo(
 }
 
 // Resolve a revision hash to its full record via the hash index (hash →
-// branchId) then the branch's cached revisions. Returns null when the hash
-// is unindexed or the branch no longer holds it (LRU eviction / slice churn).
+// branchId) then the branch's cached revisions; otherwise ask the host.
 async function lookupRevision(
   hash: string,
   deps: RevisionInfoHandlerDeps
 ): Promise<Revision | null> {
   const branchId = deps.hashIndex.lookup(hash);
-  if (!branchId) return null;
-  const revisions = await deps.data.get("repository.revisions", { branchId });
-  return revisions.find((r) => r.revision === hash) ?? null;
+  if (branchId) {
+    const revisions = await deps.data.get("repository.revisions", {
+      branchId,
+    });
+    const cached = revisions.find((r) => r.revision === hash);
+    if (cached) return cached;
+  }
+  // Disposal clears tracked streams; a probe started now would never be cancelled.
+  if (deps.isDisposed?.()) return null;
+  const limiter = deps.probeLimiter;
+  return limiter
+    ? limiter.run(() =>
+        deps.isDisposed?.() ? Promise.resolve(null) : fetchRevision(hash, deps)
+      )
+    : fetchRevision(hash, deps);
+}
+
+// The history walk yields the anchor revision first; cancel once it arrives
+// so the walk does not run on through ancestors.
+function fetchRevision(
+  hash: string,
+  deps: RevisionInfoHandlerDeps
+): Promise<Revision | null> {
+  return new Promise((resolve) => {
+    let handle: StreamHandle | null = null;
+    let settled = false;
+    const settle = (value: Revision | null): void => {
+      if (settled) return;
+      settled = true;
+      if (handle) deps.streams?.delete(handle);
+      handle?.cancel();
+      resolve(value);
+    };
+    try {
+      handle = deps.commands.stream(
+        "repository.revisionHistory",
+        { revision: hash, length: 1 },
+        {
+          next(revision) {
+            if (revision.revision !== hash) return;
+            // Not indexed: a hash-index hit would route the follow-up walk
+            // through fetchRevisions and lose its stop-at-known behavior.
+            settle(revision);
+          },
+          error(err) {
+            deps.log.info(
+              `[branch-explorer/adapter] repository.revisionHistory failed for revisionInfo: ${err.message}`
+            );
+            settle(null);
+          },
+          complete() {
+            settle(null);
+          },
+        }
+      );
+    } catch {
+      settle(null);
+      return;
+    }
+    if (settled) (handle as StreamHandle | null)?.cancel();
+    else if (handle) deps.streams?.add(handle);
+  });
 }

@@ -29,6 +29,11 @@ export const archivedBranchesSelector = createSelector(
   }
 );
 
+export const archivedBranchesLoadedSelector = (state: RootState): boolean => {
+  const repo = lastLoadedRepositorySelector(state);
+  return !!repo?.id && !!state.archivedBranches.list[repo.id];
+};
+
 const noArchivedRows: ILoreBranchExtended[] = [];
 
 // Branches page tombstone rows, minus ids live again (restored or recreated). Tombstones

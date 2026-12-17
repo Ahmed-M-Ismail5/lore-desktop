@@ -14,7 +14,10 @@ import {
   branchListRefreshRule,
   dispatchBranchListRefresh,
 } from "@renderer/state/middlewares/branchListRefreshRules";
-import { archivedBranchesSelector } from "@renderer/state/selectors/archivedBranchesSelector";
+import {
+  archivedBranchesLoadedSelector,
+  archivedBranchesSelector,
+} from "@renderer/state/selectors/archivedBranchesSelector";
 import { isRemoteBranchListingEnabledSelector } from "@renderer/state/selectors/branchFilterSelector";
 import { currentRevisionSelector } from "@renderer/state/selectors/currentRevisionSelector";
 import { deriveRevisionTitle } from "@renderer/state/selectors/deriveRevisionTitle";
@@ -136,6 +139,34 @@ const selectBranchCount = createSelector(
   [lastLoadedRepositoryBaseBranchesSelector],
   (branches): number => branches.length
 );
+
+// Includes personal tombstones (dropped from `repository.archivedBranches`) so a
+// branch deleted before the plugin started still classifies as personal.
+// Live ids publish immediately; `repository.personalBranchIdsReady` says when
+// the tombstones are in.
+const selectPersonalBranchIds = createSelector(
+  [
+    lastLoadedRepositoryLocalBranchesSelector,
+    lastLoadedRepositoryEnabledRemoteBranchesSelector,
+    archivedBranchesSelector,
+  ],
+  (local, remote, archived): string[] => {
+    const ids = new Set<string>();
+    for (const b of Object.values(local ?? {})) {
+      if (b.category === "personal") ids.add(b.id);
+    }
+    for (const b of Object.values(remote ?? {})) {
+      if (b.category === "personal" && !(local && Object.hasOwn(local, b.id)))
+        ids.add(b.id);
+    }
+    for (const b of archived) {
+      if (b.category === "personal") ids.add(b.id);
+    }
+    return [...ids];
+  }
+);
+
+const selectPersonalBranchIdsReady = archivedBranchesLoadedSelector;
 
 const selectBranchNames = createSelector(
   [lastLoadedRepositoryBaseBranchesSelector],
@@ -557,12 +588,42 @@ function getOrCreateBatcher(host: RendererCommandHost): RevisionsCohortBatcher {
 // Domain definition
 // ---------------------------------------------------------------------------
 
+// Tombstones feed personalBranchIds as well as archivedBranches.
+function ensureArchivedBranches(host: RendererCommandHost): void {
+  const state = host.getState();
+  const repo = getActiveRepo(state);
+  if (!repo) return;
+  // loreBranchListArchived is a lazy import to avoid pulling
+  // @epicgames/eds-react CSS into the domain graph.
+  import("@renderer/state/actions/loreBranchListArchived").then(
+    ({ loreBranchListArchived }) => {
+      const read = beginExplorerRead();
+      const listed = host.dispatch(
+        loreBranchListArchived({
+          repositoryId: repo.id,
+          path: repo.repositoryPath,
+          ...(read && { operation: toOperationRef(read.operation) }),
+        })
+      );
+      if (read) listed.then(read.end, read.end);
+    }
+  );
+}
+
 export const repository = defineRendererDomain({
   // Contract binding: drift against the SDK-authored contract fails compilation here.
   data: {
     "repository.current": selectCurrentRepository,
     "repository.branchCount": selectBranchCount,
     "repository.branchNames": selectBranchNames,
+    "repository.personalBranchIds": {
+      select: selectPersonalBranchIds,
+      ensure: ensureArchivedBranches,
+    },
+    "repository.personalBranchIdsReady": {
+      select: selectPersonalBranchIdsReady,
+      ensure: ensureArchivedBranches,
+    },
     "repository.remoteBranchesEnabled": isRemoteBranchListingEnabledSelector,
     "repository.branches": {
       select: selectBranches,
@@ -595,26 +656,7 @@ export const repository = defineRendererDomain({
     "repository.currentUser": selectCurrentUser,
     "repository.archivedBranches": {
       select: selectArchivedBranches,
-      ensure: (host: RendererCommandHost) => {
-        const state = host.getState();
-        const repo = getActiveRepo(state);
-        if (!repo) return;
-        // loreBranchListArchived is a lazy import to avoid pulling
-        // @epicgames/eds-react CSS into the domain graph.
-        import("@renderer/state/actions/loreBranchListArchived").then(
-          ({ loreBranchListArchived }) => {
-            const read = beginExplorerRead();
-            const listed = host.dispatch(
-              loreBranchListArchived({
-                repositoryId: repo.id,
-                path: repo.repositoryPath,
-                ...(read && { operation: toOperationRef(read.operation) }),
-              })
-            );
-            if (read) listed.then(read.end, read.end);
-          }
-        );
-      },
+      ensure: ensureArchivedBranches,
     },
     "repository.revisions": {
       select: selectRevisions,
@@ -816,6 +858,7 @@ export const repository = defineRendererDomain({
     "repository.refreshBranches": async (host: RendererCommandHost) => {
       const repo = getActiveRepo(host.getState());
       if (!repo) return;
+      ensureArchivedBranches(host);
       await dispatchExplorerBranchList(
         host,
         repo,

@@ -1780,6 +1780,41 @@ describe("HostIpcProvider", () => {
     });
   });
 
+  describe("repository switch before tombstones finish loading", () => {
+    it("clears categories, probes and the gate even though the gate never opened", () => {
+      const handlers: Record<string, (v: unknown) => void> = {};
+      const deps = mockDeps();
+      (deps.data.on as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+        (key: string, cb: (v: unknown) => void) => {
+          handlers[key] = cb;
+          return { dispose: vi.fn() };
+        }
+      );
+      const provider = new HostIpcProvider(deps);
+      provider.init();
+      const state = provider as unknown as {
+        knownCategories: Record<string, string>;
+        probedBranches: Record<string, true>;
+        personalIds: { isOpen: boolean };
+      };
+
+      handlers["repository.branches"]([{ id: "old", category: "shared" }]);
+      handlers["repository.personalBranchIds"](["old-personal"]);
+      state.probedBranches["old"] = true;
+      expect(state.personalIds.isOpen).toBe(false);
+
+      handlers["repository.personalBranchIdsReady"](false);
+
+      expect(Object.keys(state.knownCategories)).toEqual([]);
+      expect(Object.keys(state.probedBranches)).toEqual([]);
+      expect(state.personalIds.isOpen).toBe(false);
+      expect(deps.commands.call).not.toHaveBeenCalledWith(
+        "repository.refreshBranches",
+        {}
+      );
+    });
+  });
+
   it("send logs and does not throw for an unmapped command", () => {
     const { deps, log } = mockDepsWithLog();
     const provider = new HostIpcProvider(deps);

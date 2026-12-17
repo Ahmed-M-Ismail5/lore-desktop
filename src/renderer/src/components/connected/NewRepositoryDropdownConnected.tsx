@@ -31,6 +31,7 @@ import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { runtimeSettings } from "@renderer/utils/runtimeSettings";
 import {
   getErrorMessage,
+  isMissingRepositoryMetadataError,
   isRepositoryCheckInconclusiveError,
   isUefnUnsupportedError,
 } from "@shared/loreErrors";
@@ -64,12 +65,22 @@ interface Props {
   onImported?: () => void;
 }
 
-// retryable: the SDK check timed out or errored rather than confirming the
+// checkFailed: the SDK check timed out or errored rather than confirming the
 // folder isn't a repository, so retrying the same path may succeed — the
 // folder picker doesn't need to run again.
+type ImportFailureReason = "notRepository" | "checkFailed" | "other";
+
 interface ImportFailure {
   path: string;
-  retryable: boolean;
+  reason: ImportFailureReason;
+}
+
+function getImportFailureReason(
+  message: string | undefined
+): ImportFailureReason {
+  if (isRepositoryCheckInconclusiveError(message)) return "checkFailed";
+  if (isMissingRepositoryMetadataError(message)) return "notRepository";
+  return "other";
 }
 
 export function NewRepositoryDropdownConnected({
@@ -124,7 +135,7 @@ export function NewRepositoryDropdownConnected({
         }
         setImportFailure({
           path,
-          retryable: isRepositoryCheckInconclusiveError(message),
+          reason: getImportFailureReason(message),
         });
       }
     },
@@ -155,6 +166,20 @@ export function NewRepositoryDropdownConnected({
     },
     [handleCloseError]
   );
+
+  const isRetryable = importFailure?.reason === "checkFailed";
+  const importFailureTitle =
+    importFailure?.reason === "checkFailed"
+      ? t("repositories.importError.checkFailedTitle")
+      : importFailure?.reason === "notRepository"
+        ? t("repositories.importError.notRepositoryTitle")
+        : t("repositories.importError.title");
+  const importFailureMessage =
+    importFailure?.reason === "checkFailed"
+      ? t("repositories.importError.checkFailedMessage")
+      : importFailure?.reason === "notRepository"
+        ? t("repositories.importError.notRepositoryMessage")
+        : t("repositories.importError.message");
 
   return (
     <>
@@ -207,29 +232,19 @@ export function NewRepositoryDropdownConnected({
           onOpenChange={handleOpenChange}
         >
           <ModalHeader
-            eyebrow={t(
-              importFailure?.retryable
-                ? "repositories.importError.checkFailedTitle"
-                : "repositories.importError.title"
-            )}
+            eyebrow={importFailureTitle}
             closeLabel="close-import-error-dialog"
             close={handleCloseError}
           />
           <ModalContent>
             <div css={errorContentStyle}>
               <ExclamationTriangleFilledIcon color="warning" size={20} />
-              <Text variant="paragraphSM">
-                {t(
-                  importFailure?.retryable
-                    ? "repositories.importError.checkFailedMessage"
-                    : "repositories.importError.message"
-                )}
-              </Text>
+              <Text variant="paragraphSM">{importFailureMessage}</Text>
             </div>
           </ModalContent>
           <ModalFooter
             submitButton={
-              importFailure?.retryable ? (
+              isRetryable ? (
                 <Button variant="cta" onClick={handleRetry}>
                   {t("repositories.importError.retry")}
                 </Button>

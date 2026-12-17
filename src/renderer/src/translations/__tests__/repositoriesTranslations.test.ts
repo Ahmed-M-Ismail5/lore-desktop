@@ -15,4 +15,18 @@ describe("Repositories translations", () => {
       })
     ).toBe("Could not show game: gone");
   });
+
+  it("tells the user an imported folder is not a Lore repository", () => {
+    expect(i18n.t("repositories.importError.notRepositoryMessage")).toBe(
+      "The selected folder isn't a Lore repository. Select a Lore repository folder and try again."
+    );
+  });
+
+  // The generic message covers unrelated failures, so it must not point at
+  // repository markers.
+  it("keeps the generic import error free of repository-marker advice", () => {
+    expect(i18n.t("repositories.importError.message")).toBe(
+      "The selected folder couldn't be imported. Try again."
+    );
+  });
 });

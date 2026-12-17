@@ -95,7 +95,7 @@ export const FilesTreeImageFile = ({
 
   useEffect(() => {
     setHasError(false);
-  }, [filePath, byteLength]);
+  }, [repositoryPath, filePath, variant, byteLength]);
 
   const protocolUrl = useMemo(
     () => buildImageProtocolUrl(repositoryPath, filePath, variant, byteLength),

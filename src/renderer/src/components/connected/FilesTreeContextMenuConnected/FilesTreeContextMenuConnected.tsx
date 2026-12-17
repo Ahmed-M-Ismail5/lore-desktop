@@ -59,12 +59,10 @@ import {
   buildSubmitFlowUrl,
   matchSubmitFlowPath,
 } from "@renderer/utils/urlHelpers";
-import config from "@shared/config";
 import { isRepositoryMetadataPath } from "@shared/fs";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "react-redux";
-import { generatePath } from "react-router-dom";
 import { push } from "redux-first-history";
 
 import type { LoreRepositoryStatusFileEventData } from "@lore-vcs/sdk/types/events";
@@ -400,21 +398,13 @@ export const FilesTreeContextMenuConnected = () => {
       setTimeout(() => {
         void (async () => {
           try {
-            const loaded = await dispatch(
+            // repoSwitchMiddleware owns the redirect to the new root.
+            await dispatch(
               loreLoadRepository({
                 path: nestedRepositoryPath,
                 operation: openRepositoryOperation("user"),
               })
             ).unwrap();
-            dispatch(
-              push(
-                generatePath(config.paths.frontend.repositoryFilesBrowser, {
-                  repositoryId: loaded.id,
-                  hashOrBranch: loaded.statusRevision.branchName,
-                  "*": "",
-                })
-              )
-            );
           } catch {
             // loreLoadRepository surfaces its own failure state; nothing
             // further to do here.

@@ -20,6 +20,7 @@ import {
   BlockResolutionChoice,
   ConflictResolutionSide,
 } from "@shared/conflicts";
+import { hashRepositoryPath } from "@shared/hashRepositoryPath";
 import { LOCATION_CHANGE, push, replace } from "redux-first-history";
 
 import { filesTreeListDirectories } from "../actions/filesTreeListDirectories";
@@ -52,6 +53,18 @@ import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
 import type { OperationHandle } from "@renderer/observability/operation";
 
 const lastFileBrowserPathByBranch: Record<string, string> = Object.create(null);
+
+// Scoped by checkout so another repository on a same-named branch can't restore this one's file.
+const lastPathKey = (
+  repositoryId: string,
+  repositoryPath: string,
+  branchName: string
+) =>
+  JSON.stringify([
+    repositoryId,
+    hashRepositoryPath(repositoryPath),
+    branchName,
+  ]);
 
 interface FileSelection {
   key: string;
@@ -172,6 +185,9 @@ export const filesTreeMiddleware: Middleware = (
 
   return (next) => async (unknownAction) => {
     const action = unknownAction as { type: string; payload: unknown };
+    const locationBefore = loreLoadRepository.fulfilled.match(action)
+      ? storeApi.getState().router.location
+      : undefined;
     next(action);
 
     // Fetch metadata in background for conflict file variants. Skip ~base —
@@ -261,7 +277,14 @@ export const filesTreeMiddleware: Middleware = (
         lastLoadedRepositorySelector(state)?.statusRevision?.revisionLocal ?? ""
       );
       const location = state.router.location;
-      if (location) {
+      // repoSwitchMiddleware already redirected and started the root listing.
+      // The key catches a redirect to the same URL (checkouts sharing a root).
+      const redirectedDuringLoad =
+        locationBefore !== undefined &&
+        locationBefore !== null &&
+        (locationBefore.pathname !== location?.pathname ||
+          locationBefore.key !== location?.key);
+      if (location && !redirectedDuringLoad) {
         // On the landing page, navigate to the loaded repository's files browser
         if (location.pathname === config.paths.frontend.landing) {
           const repository = lastLoadedRepositorySelector(state);
@@ -647,7 +670,11 @@ export const filesTreeMiddleware: Middleware = (
 
                 if (fileBrowserMatch && repository.statusRevision?.branchName) {
                   lastFileBrowserPathByBranch[
-                    repository.statusRevision.branchName
+                    lastPathKey(
+                      repository.id,
+                      repository.repositoryPath,
+                      repository.statusRevision.branchName
+                    )
                   ] = path;
                 }
               }
@@ -702,7 +729,14 @@ export const filesTreeMiddleware: Middleware = (
             if (fileBrowserMatch && !isPointingToFile) {
               const branchName = repository.statusRevision?.branchName;
               if (branchName) {
-                const savedPath = lastFileBrowserPathByBranch[branchName];
+                const savedPath =
+                  lastFileBrowserPathByBranch[
+                    lastPathKey(
+                      repository.id,
+                      repository.repositoryPath,
+                      branchName
+                    )
+                  ];
                 if (savedPath) {
                   storeApi.dispatch(
                     push(

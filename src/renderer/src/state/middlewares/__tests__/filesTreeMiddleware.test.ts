@@ -11,7 +11,7 @@ import {
   buildConflictsUrl,
   buildFileBrowserUrl,
 } from "@renderer/utils/urlHelpers";
-import { LOCATION_CHANGE, replace } from "redux-first-history";
+import { LOCATION_CHANGE, push, replace } from "redux-first-history";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { filesTreeLoadFile } from "../../actions/filesTreeLoadFile";
@@ -548,6 +548,63 @@ describe("filesTreeMiddleware — LOCATION_CHANGE cache guard", () => {
     });
   });
 
+  describe("refresh after a repository load", () => {
+    const loadFulfilled = { type: "lore/loadRepository/fulfilled", payload: {} };
+    const replaceCount = (dispatch: ReturnType<typeof vi.fn>) =>
+      dispatchedTypes(dispatch).filter((t) => t === replace("/").type).length;
+
+    it("skips the refresh when the load already redirected the route", async () => {
+      const { storeApi, dispatch, state } = makeStoreApi({
+        pathname: buildFileBrowserUrl(repoId, branchName, "image.png"),
+        list: {},
+      });
+      const next = vi.fn((a) => {
+        (state.router as { location: unknown }).location = {
+          pathname: buildFileBrowserUrl(repoId, branchName),
+        };
+        return a;
+      });
+
+      await filesTreeMiddleware(storeApi)(next)(loadFulfilled);
+
+      expect(replaceCount(dispatch)).toBe(0);
+    });
+
+    it("skips the refresh when the redirect keeps the pathname but changes the history key", async () => {
+      const url = buildFileBrowserUrl(repoId, branchName);
+      const { storeApi, dispatch, state } = makeStoreApi({
+        pathname: url,
+        list: {},
+      });
+      (state.router as { location: unknown }).location = {
+        pathname: url,
+        key: "a",
+      };
+      const next = vi.fn((a) => {
+        (state.router as { location: unknown }).location = {
+          pathname: url,
+          key: "b",
+        };
+        return a;
+      });
+
+      await filesTreeMiddleware(storeApi)(next)(loadFulfilled);
+
+      expect(replaceCount(dispatch)).toBe(0);
+    });
+
+    it("still refreshes an unloaded directory when the route is unchanged", async () => {
+      const { storeApi, dispatch } = makeStoreApi({
+        pathname: buildFileBrowserUrl(repoId, branchName),
+        list: {},
+      });
+
+      await filesTreeMiddleware(storeApi)(vi.fn((a) => a))(loadFulfilled);
+
+      expect(replaceCount(dispatch)).toBe(1);
+    });
+  });
+
   describe("refresh after a sync", () => {
     const syncFulfilled = { type: "lore/revisionSync/fulfilled", payload: {} };
     const replaceCalls = (dispatch: ReturnType<typeof vi.fn>) =>
@@ -588,5 +645,127 @@ describe("filesTreeMiddleware — LOCATION_CHANGE cache guard", () => {
       );
       expect(replaceCalls(dispatch)).toEqual([]);
     });
+  });
+});
+
+describe("filesTreeMiddleware — saved path across repositories", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    repository.statusFiles = [];
+  });
+
+  it("does not restore another repository's saved file on a same-named branch", async () => {
+    const repoA = { ...repository, id: "repo-a" };
+    const repoB = { ...repository, id: "repo-b" };
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoA as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    await runLocationChange(
+      makeStoreApi({
+        pathname: buildFileBrowserUrl("repo-a", branchName, "image.png"),
+      }).storeApi
+    );
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoB as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    const { storeApi, dispatch } = makeStoreApi({
+      pathname: buildFileBrowserUrl("repo-b", branchName),
+      list: { [hashId]: [] },
+    });
+    await runLocationChange(storeApi);
+
+    const pushed = dispatch.mock.calls
+      .map(([a]) => a as { type?: string })
+      .filter((a) => a?.type === push("/").type);
+    expect(JSON.stringify(pushed)).not.toContain("image.png");
+  });
+
+  it("does not restore another checkout's saved file for the same id and branch", async () => {
+    const cloneA = { ...repository, id: "repo-d", repositoryPath: "/clone-a" };
+    const cloneB = { ...repository, id: "repo-d", repositoryPath: "/clone-b" };
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      cloneA as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    await runLocationChange(
+      makeStoreApi({
+        pathname: buildFileBrowserUrl("repo-d", branchName, "image.png"),
+      }).storeApi
+    );
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      cloneB as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    const { storeApi, dispatch } = makeStoreApi({
+      pathname: buildFileBrowserUrl("repo-d", branchName),
+      list: { [hashId]: [] },
+    });
+    await runLocationChange(storeApi);
+
+    const pushed = dispatch.mock.calls
+      .map(([a]) => a as { type?: string })
+      .filter((a) => a?.type === push("/").type);
+    expect(JSON.stringify(pushed)).not.toContain("image.png");
+  });
+
+  it("restores the saved file when returning to the same repository", async () => {
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+      ...repository,
+      id: "repo-c",
+    } as unknown as ReturnType<typeof lastLoadedRepositorySelector>);
+    await runLocationChange(
+      makeStoreApi({
+        pathname: buildFileBrowserUrl("repo-c", branchName, "image.png"),
+      }).storeApi
+    );
+    const { storeApi, dispatch } = makeStoreApi({
+      pathname: buildFileBrowserUrl("repo-c", branchName),
+      list: { [hashId]: [] },
+    });
+    await runLocationChange(storeApi);
+
+    expect(JSON.stringify(dispatch.mock.calls)).toContain("image.png");
+  });
+
+  it("isolates saved files per branch within the same checkout", async () => {
+    const onBranch = (name: string) =>
+      ({
+        ...repository,
+        id: "repo-e",
+        statusRevision: { ...repository.statusRevision, branchName: name },
+      }) as unknown as ReturnType<typeof lastLoadedRepositorySelector>;
+    const pushedFor = (dispatch: ReturnType<typeof vi.fn>) =>
+      JSON.stringify(
+        dispatch.mock.calls
+          .map(([a]) => a as { type?: string })
+          .filter((a) => a?.type === push("/").type)
+      );
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(onBranch("main"));
+    await runLocationChange(
+      makeStoreApi({
+        pathname: buildFileBrowserUrl("repo-e", "main", "image.png"),
+      }).storeApi
+    );
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      onBranch("feature")
+    );
+    const feature = makeStoreApi({
+      pathname: buildFileBrowserUrl("repo-e", "feature"),
+      list: { [hashId]: [] },
+    });
+    await runLocationChange(feature.storeApi);
+    expect(pushedFor(feature.dispatch)).not.toContain("image.png");
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(onBranch("main"));
+    const main = makeStoreApi({
+      pathname: buildFileBrowserUrl("repo-e", "main"),
+      list: { [hashId]: [] },
+    });
+    await runLocationChange(main.storeApi);
+    expect(pushedFor(main.dispatch)).toContain("image.png");
   });
 });

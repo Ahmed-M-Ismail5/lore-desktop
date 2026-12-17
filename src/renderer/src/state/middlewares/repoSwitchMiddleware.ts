@@ -2,8 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import {
+  buildFileBrowserUrl,
+  matchRepositoryPath,
+} from "@renderer/utils/urlHelpers";
+import { push } from "redux-first-history";
 
 import { loreLoadRepository } from "../actions/loreLoadRepository";
+import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import { clearAllAlerts } from "../slices/alertBannersSlice";
 import { clearAllProcesses } from "../slices/backgroundProcessesSlice";
 import { resetConfirmationDialogState } from "../slices/confirmationDialogSlice";
@@ -41,5 +47,21 @@ export const repoSwitchMiddleware: Middleware =
       storeApi.dispatch(resetConfirmationDialogState());
       storeApi.dispatch(clearAllAlerts());
       storeApi.dispatch(resetFilesTree());
+
+      // The route still names the previous repository's file; without this the
+      // selected path would be resolved against the new repository.
+      const state = storeApi.getState();
+      const repository = lastLoadedRepositorySelector(state);
+      const pathname = state.router.location?.pathname;
+      if (repository && pathname && matchRepositoryPath(pathname)) {
+        storeApi.dispatch(
+          push(
+            buildFileBrowserUrl(
+              repository.id,
+              repository.statusRevision.branchName
+            )
+          )
+        );
+      }
     }
   };

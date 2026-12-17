@@ -497,6 +497,129 @@ describe("shortCircuits", () => {
       expect(stream.mock.calls[1][1]).toMatchObject({ date: 222 });
     });
 
+    describe("initial-drain date floor", () => {
+      const rev = (
+        revision: string,
+        timestamp: number,
+        parent = "",
+        branch = "a"
+      ) => ({
+        revision,
+        revisionNumber: 1,
+        parent: [parent, ""],
+        metadata: { timestamp, branch },
+      });
+
+      const run = async (
+        payload: Record<string, unknown>,
+        revisions: ReturnType<typeof rev>[]
+      ) => {
+        const stream = vi.fn(
+          (
+            _key: string,
+            _args: unknown,
+            cbs?: { next?: (v: unknown) => void; complete?: () => void }
+          ) => {
+            Promise.resolve().then(() => {
+              cbs?.next?.({ branchId: "a", revisions });
+              cbs?.complete?.();
+            });
+            return { cancel: vi.fn(), then: vi.fn() };
+          }
+        );
+        const emit = vi.fn();
+        const onEntry = vi.fn();
+        const hashIndex = createRevisionByHashIndex();
+        hashIndex.record("cursor", "a");
+        const { handler } = createRevisionHistoryHandler({
+          commands: { stream } as never,
+          hashIndex,
+          emit,
+          log: { warn: vi.fn() },
+          onEntry,
+        });
+        handler("cmd", payload);
+        await tick();
+        const events = emit.mock.calls.map((c: unknown[]) => c[1]) as Array<{
+          tagName: string;
+          data: { revision?: string };
+        }>;
+        return {
+          emitted: events
+            .filter((e) => e.tagName === "revisionHistoryEntry")
+            .map((e) => e.data.revision),
+          lastTag: events[events.length - 1]?.tagName,
+          onEntry,
+        };
+      };
+
+      it("drops revisions older than the date of a Branch walk", async () => {
+        const { emitted, lastTag, onEntry } = await run(
+          { Branch: "a", date: 200, Length: 100 },
+          [rev("new", 300, "edge"), rev("edge", 200, "old"), rev("old", 100)]
+        );
+        expect(emitted).toEqual(["new", "edge"]);
+        expect(lastTag).toBe("complete");
+        expect(onEntry).toHaveBeenCalledWith("old", "a");
+      });
+
+      it("keeps only the head when every revision is older than the date", async () => {
+        const { emitted } = await run({ Branch: "a", date: 500, Length: 100 }, [
+          rev("tip", 300, "older"),
+          rev("older", 100),
+        ]);
+        expect(emitted).toEqual(["tip"]);
+      });
+
+      it("keeps the head, not a newer-dated ancestor, when timestamps are out of order", async () => {
+        const dropped = await run({ Branch: "a", date: 500, Length: 100 }, [
+          rev("head", 300, "parent"),
+          rev("parent", 400),
+        ]);
+        expect(dropped.emitted).toEqual(["head"]);
+
+        const kept = await run({ Branch: "a", date: 500, Length: 100 }, [
+          rev("head", 300, "parent"),
+          rev("parent", 600),
+        ]);
+        expect(kept.emitted).toEqual(["head", "parent"]);
+      });
+
+      it("stops the chain at the first revision before the date, so no in-range revision is left unreachable", async () => {
+        const { emitted } = await run({ Branch: "a", date: 500, Length: 100 }, [
+          rev("head", 700, "parent"),
+          rev("parent", 400, "grandparent"),
+          rev("grandparent", 600),
+        ]);
+        expect(emitted).toEqual(["head"]);
+      });
+
+      it("drops an empty branch's inherited fork revision older than the date", async () => {
+        const { emitted, lastTag } = await run(
+          { Branch: "a", date: 500, Length: 100 },
+          [rev("fork-on-main", 100, "", "main")]
+        );
+        expect(emitted).toEqual([]);
+        expect(lastTag).toBe("complete");
+      });
+
+      it("leaves a Branch walk without a date unfiltered", async () => {
+        const { emitted } = await run({ Branch: "a", Length: 100 }, [
+          rev("new", 300),
+          rev("old", 100),
+        ]);
+        expect(emitted).toEqual(["new", "old"]);
+      });
+
+      it("leaves a Revision cursor walk to the host's date filter", async () => {
+        const { emitted } = await run({ Revision: "cursor", date: 200 }, [
+          rev("new", 300),
+          rev("old", 100),
+        ]);
+        expect(emitted).toEqual(["new", "old"]);
+      });
+    });
+
     it("forwards the Revision cursor as revision, absent on initial drain", () => {
       const stream = makeStream();
       const hashIndex = createRevisionByHashIndex();

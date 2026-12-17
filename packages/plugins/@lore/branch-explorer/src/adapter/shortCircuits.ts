@@ -41,6 +41,7 @@ import type {
   Disposable,
   PluginData,
   PluginCommandsNamespace,
+  Revision,
   StreamHandle,
 } from "@lore-vcs/desktop-plugins-sdk";
 
@@ -385,13 +386,15 @@ export function createRevisionHistoryHandler(
     if (branchId) {
       // Forward `date` only when a Revision cursor is present (a real
       // progressive-load pagination cursor). On the initial-drain path
-      // (Branch + date, no Revision) `date` is a soft hint that, applied as
-      // a strict filter, drops a personal branch's single own revision so
-      // its lane never renders.
+      // (Branch + date, no Revision) the host would return nothing for a
+      // branch older than the date, so a personal branch's single revision
+      // would never render; streamRevisions applies the date and keeps the
+      // branch's own head.
       const dateToForward = args.revision !== undefined ? args.date : undefined;
-      // Legacy-parity policy: the ceiling (500) and the date soft-hint
-      // drop reproduce the legacy adapter's injected lengthCeiling and
-      // its initial-drain date handling. onlyBranch is forwarded verbatim
+      const initialDrainFloor =
+        args.revision === undefined ? args.date : undefined;
+      // Legacy-parity policy: the ceiling (500) reproduces the legacy
+      // adapter's injected lengthCeiling. onlyBranch is forwarded verbatim
       // (the visualizer sends true — the lore-team spine optimization;
       // legacy also always sent true). The Revision cursor is forwarded as
       // `revision` so the host anchors the walk there; without it the
@@ -401,6 +404,7 @@ export function createRevisionHistoryHandler(
         commandId,
         branchId,
         dateToForward,
+        initialDrainFloor,
         args.revision,
         args.length ?? BRANCH_HISTORY_LENGTH_CEILING,
         args.onlyBranch,
@@ -432,6 +436,7 @@ function streamRevisions(
   commandId: string,
   branchId: string,
   date: number | undefined,
+  floor: number | undefined,
   revision: string | undefined,
   length: number | undefined,
   onlyBranch: boolean | undefined,
@@ -457,21 +462,36 @@ function streamRevisions(
   // complete/error would untrack before track runs, leaving a stale handle.
   let settled = false;
 
+  const emitRevision = (r: Revision): void => {
+    deps.emit(
+      commandId,
+      buildRevisionHistoryEntry({
+        revision: r.revision,
+        revisionNumber: r.revisionNumber,
+        parent: [r.parent[0] ?? "", r.parent[1] ?? ""],
+      })
+    );
+    for (const m of revisionMetadataSequence(r)) deps.emit(commandId, m);
+  };
+
+  // Buffered so the cutoff is applied once the branch's head is known.
+  const buffered: Revision[] = [];
+  const flushBuffered = (): void => {
+    if (floor === undefined) return;
+    for (const r of revisionsFromFloor(buffered, branchId, floor)) {
+      emitRevision(r);
+    }
+    buffered.length = 0;
+  };
+
   const handle = deps.commands.stream("repository.fetchRevisions", streamArgs, {
     next(item) {
-      const revisions = item.revisions;
-      for (const r of revisions) {
-        const parent0 = r.parent[0] ?? "";
-        const parent1 = r.parent[1] ?? "";
-        deps.emit(
-          commandId,
-          buildRevisionHistoryEntry({
-            revision: r.revision,
-            revisionNumber: r.revisionNumber,
-            parent: [parent0, parent1],
-          })
-        );
-        for (const m of revisionMetadataSequence(r)) deps.emit(commandId, m);
+      for (const r of item.revisions) {
+        if (floor === undefined) {
+          emitRevision(r);
+        } else {
+          buffered.push(r);
+        }
         deps.onEntry?.(r.revision, branchId);
       }
     },
@@ -485,15 +505,54 @@ function streamRevisions(
       // LORE COMPLETE events. The visualizer ignores the status field
       // for revision history but the shape matches the SDK's
       // LoreCompleteEventData.
+      flushBuffered();
       deps.emit(commandId, buildComplete(2));
     },
     complete() {
       settled = true;
       untrack(commandId);
+      flushBuffered();
       deps.emit(commandId, buildComplete());
     },
   });
   if (!settled) track(commandId, handle);
+}
+
+// A lane loaded past the visualizer's cutoff, with the fork points it carries
+// onto `main`, leaves `main` in fragments that progressive load (extended only
+// from the leftmost node) never fills. Like the host's dated walk, each
+// first-parent chain stops at its first revision before the cutoff, so an
+// out-of-order timestamp cannot leave a hole the visualizer's chain walk stops
+// at. The branch's own head is kept so an old branch still renders; another
+// branch's revision, such as an empty branch's fork, is not.
+function revisionsFromFloor(
+  revisions: readonly Revision[],
+  branchId: string,
+  floor: number
+): Revision[] {
+  const byId: Record<string, Revision> = Object.create(null);
+  const firstParents: Record<string, true> = Object.create(null);
+  for (const r of revisions) {
+    byId[r.revision] = r;
+    if (r.parent[0]) firstParents[r.parent[0]] = true;
+  }
+  const isBeforeFloor = (r: Revision): boolean =>
+    typeof r.metadata?.timestamp === "number" && r.metadata.timestamp < floor;
+
+  const kept: Record<string, true> = Object.create(null);
+  for (const head of revisions) {
+    if (firstParents[head.revision]) continue;
+    let r: Revision | undefined = head;
+    if (isBeforeFloor(head) && head.metadata.branch === branchId) {
+      kept[head.revision] = true;
+      r = byId[head.parent[0]];
+    }
+    while (r && !kept[r.revision] && !isBeforeFloor(r)) {
+      kept[r.revision] = true;
+      r = byId[r.parent[0]];
+    }
+  }
+  return revisions.filter((r) => kept[r.revision]);
 }
 
 // Fall-through for Revision-only requests whose hash the index can't

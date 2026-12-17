@@ -9,12 +9,19 @@ import type { TGraphNode } from "../../types/types";
 
 type RevisionsByBranch = Record<string, Record<string, unknown>>;
 
+// Synchronous lookups into the whole layout, which the main thread holds only
+// in compact form.
+export interface INodeLookup {
+  get(nodeId: string): TGraphNode | undefined;
+  head(branchId: string): TGraphNode | undefined;
+}
+
 export interface IResolveFocusRequestArgs {
   request: FocusRequest;
   currentBranchLoaded: boolean;
   allRevisionsLoaded: boolean;
   revisionLists: { local: RevisionsByBranch; remote: RevisionsByBranch };
-  nodes: Record<string, TGraphNode>;
+  nodes: INodeLookup;
   branchRecords: Record<string, IBranchRenderRecord>;
   listedBranchIds: string[];
   shownBranchIds: string[];
@@ -60,20 +67,6 @@ const isAncestor = (
   return false;
 };
 
-export const branchHead = (
-  nodes: Record<string, TGraphNode>,
-  branchId: string
-): TGraphNode | undefined => {
-  let head: TGraphNode | undefined;
-  let label: TGraphNode | undefined;
-  for (const node of Object.values(nodes)) {
-    if (node.branchId !== branchId) continue;
-    if (node.type === GraphNodeType.BRANCH_LABEL) label = node;
-    else if (!head || node.x > head.x) head = node;
-  }
-  return head ?? label;
-};
-
 export const resolveFocusRequest = ({
   request,
   currentBranchLoaded,
@@ -94,11 +87,9 @@ export const resolveFocusRequest = ({
     revisionId !== null &&
     !loadedUnder(revisionLists, branchId, revisionId)
   ) {
+    const candidate = nodes.get(revisionId);
     const revisionNode =
-      has(nodes, revisionId) &&
-      nodes[revisionId].type === GraphNodeType.REVISION
-        ? nodes[revisionId]
-        : undefined;
+      candidate?.type === GraphNodeType.REVISION ? candidate : undefined;
     if (!revisionNode) {
       if (!allRevisionsLoaded) return { type: "wait" };
       revisionId = null;
@@ -125,11 +116,7 @@ export const resolveFocusRequest = ({
   }
 
   const node =
-    revisionId !== null && has(nodes, revisionId)
-      ? nodes[revisionId]
-      : revisionId === null
-        ? branchHead(nodes, branchId)
-        : undefined;
+    revisionId !== null ? nodes.get(revisionId) : nodes.head(branchId);
   if (!node) return { type: "wait" };
 
   return {

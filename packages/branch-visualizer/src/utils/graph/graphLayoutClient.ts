@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ILayoutBuildMessage, TLayoutResponse } from "./graphLayoutEngine";
 import type {
-  GraphLayout,
-  GraphLayoutArgs,
   GraphLayoutRequest,
   GraphLayoutResponse,
 } from "./graphLayoutWorkerHost";
@@ -15,58 +14,96 @@ export interface GraphLayoutWorkerLike {
   terminate(): void;
 }
 
+type TBuildResult = Exclude<TLayoutResponse, { type: "superseded" | "error" }>;
+
+type TPrepareBuild = () => Omit<ILayoutBuildMessage, "id">;
+
 export interface GraphLayoutClient {
-  // Resolves null when a newer build superseded this one.
-  build(args: GraphLayoutArgs): Promise<GraphLayout | null>;
+  // `prepare` runs when the build is posted, so its delta is computed against
+  // the last sent message. Resolves null when a newer build superseded this
+  // one before it ran.
+  build(session: number, prepare: TPrepareBuild): Promise<TBuildResult | null>;
+  markApplied(session: number, version: number): void;
+  // Frees the session's state in the worker.
+  release(session: number): void;
   dispose(): void;
   isBroken(): boolean;
 }
 
 interface Job {
-  args: GraphLayoutArgs;
-  resolve: (layout: GraphLayout | null) => void;
+  resolve: (result: TBuildResult | null) => void;
   reject: (err: Error) => void;
 }
 
-// One build runs at a time; builds requested meanwhile collapse into the
-// latest, since each one replaces the layout before it.
+interface Waiting extends Job {
+  prepare: TPrepareBuild;
+}
+
+// Per session, one build runs in the worker and the newest later one waits
+// here unsent, so a long build cannot pile up cloned deltas in the worker's
+// queue. The worker still collapses builds that sessions queue together.
 export function createGraphLayoutClient(
   createWorker: () => GraphLayoutWorkerLike
 ): GraphLayoutClient {
   const worker = createWorker();
   let nextId = 0;
-  let running: (Job & { id: number }) | null = null;
-  let waiting: Job | null = null;
+  const pending: Record<number, Job & { session: number }> = {};
+  const inFlight: Record<number, number | undefined> = {};
+  const waiting: Record<number, Waiting | undefined> = {};
   let broken: Error | null = null;
 
-  const startWaiting = () => {
-    if (running || !waiting || broken) return;
-    const job = waiting;
-    waiting = null;
-    running = { ...job, id: nextId++ };
+  // The worker holds every session's revisions, so a client that stops
+  // using it (a failed post included) must terminate it to free them.
+  const fail = (err: Error) => {
+    if (!broken) {
+      broken = err;
+      worker.terminate();
+    }
+    for (const id of Object.keys(pending)) {
+      pending[Number(id)].reject(err);
+      delete pending[Number(id)];
+    }
+    for (const session of Object.keys(waiting)) {
+      waiting[Number(session)]?.reject(err);
+      delete waiting[Number(session)];
+    }
+  };
+
+  const post = (message: GraphLayoutRequest) => {
     try {
-      worker.postMessage({ id: running.id, args: job.args });
+      worker.postMessage(message);
     } catch (err) {
       fail(err instanceof Error ? err : new Error(String(err)));
     }
   };
 
-  const fail = (err: Error) => {
-    broken = err;
-    running?.reject(err);
-    waiting?.reject(err);
-    running = null;
-    waiting = null;
+  const start = (session: number, job: Waiting) => {
+    let message: Omit<ILayoutBuildMessage, "id">;
+    try {
+      message = job.prepare();
+    } catch (err) {
+      job.reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    const id = nextId++;
+    pending[id] = { resolve: job.resolve, reject: job.reject, session };
+    inFlight[session] = id;
+    post({ ...message, id });
   };
 
   worker.onmessage = (event) => {
     const response = event.data;
-    if (!running || running.id !== response.id) return;
-    const job = running;
-    running = null;
-    if ("error" in response) job.reject(new Error(response.error));
-    else job.resolve(response.layout);
-    startWaiting();
+    const job = pending[response.id];
+    if (!job) return;
+    delete pending[response.id];
+    if (inFlight[job.session] === response.id) {
+      delete inFlight[job.session];
+      const next = waiting[job.session];
+      delete waiting[job.session];
+      if (next && !broken) start(job.session, next);
+    }
+    if (response.type === "error") job.reject(new Error(response.error));
+    else job.resolve(response.type === "superseded" ? null : response);
   };
   worker.onerror = (event) => {
     fail(
@@ -78,18 +115,29 @@ export function createGraphLayoutClient(
   };
 
   return {
-    build(args) {
+    build(session, prepare) {
       if (broken) return Promise.reject(broken);
-      return new Promise((resolve, reject) => {
-        waiting?.resolve(null);
-        waiting = { args, resolve, reject };
-        startWaiting();
+      return new Promise<TBuildResult | null>((resolve, reject) => {
+        const job = { prepare, resolve, reject };
+        if (inFlight[session] === undefined) {
+          start(session, job);
+          return;
+        }
+        waiting[session]?.resolve(null);
+        waiting[session] = job;
       });
+    },
+    markApplied(session, version) {
+      if (!broken) post({ type: "applied", session, version });
+    },
+    release(session) {
+      waiting[session]?.resolve(null);
+      delete waiting[session];
+      if (!broken) post({ type: "dispose", session });
     },
     isBroken: () => broken !== null,
     dispose() {
       fail(new Error("Layout worker disposed"));
-      worker.terminate();
     },
   };
 }

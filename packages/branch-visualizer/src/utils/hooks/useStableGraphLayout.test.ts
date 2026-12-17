@@ -10,6 +10,7 @@ import { renderHook } from "@testing-library/react";
 import { useStableGraphLayout } from "./useStableGraphLayout";
 import { GraphNodeType } from "../../types/types";
 import { NODE_DISTANCE } from "../graph/constants";
+import { materializeGraphView } from "../graph/graphView";
 
 import type { IRevisionMetadata } from "../../state/actions/revisionHistory";
 import type { IBranchListEntry } from "../../state/selectors/selectBranches";
@@ -89,14 +90,16 @@ describe("useStableGraphLayout", () => {
         { initialProps: { branches: [main] } }
       );
 
-      expect(result.current.nodes.f1).toBeUndefined();
-      expect(result.current.edges.some((e) => e.to === "f1")).toBe(false);
+      expect(materializeGraphView(result.current).nodes.f1).toBeUndefined();
+      expect(
+        materializeGraphView(result.current).edges.some((e) => e.to === "f1")
+      ).toBe(false);
 
       rerender({ branches: [main, feature] });
 
-      expect(result.current.nodes.f1).toBeDefined();
+      expect(materializeGraphView(result.current).nodes.f1).toBeDefined();
       expect(
-        result.current.edges.some(
+        materializeGraphView(result.current).edges.some(
           (e) => e.from === "r3" && e.to === "f1" && e.isMergeEdge
         )
       ).toBe(true);
@@ -154,9 +157,13 @@ describe("useStableGraphLayout", () => {
       useStableGraphLayout(revisions, [mainBranch], null)
     );
 
-    expect(result.current.nodes["3"].x).toBe(0);
-    expect(result.current.nodes["2"].x).toBe(-NODE_DISTANCE);
-    expect(result.current.nodes["1"].x).toBe(-2 * NODE_DISTANCE);
+    expect(materializeGraphView(result.current).nodes["3"].x).toBe(0);
+    expect(materializeGraphView(result.current).nodes["2"].x).toBe(
+      -NODE_DISTANCE
+    );
+    expect(materializeGraphView(result.current).nodes["1"].x).toBe(
+      -2 * NODE_DISTANCE
+    );
   });
 
   it("subsequent render: preserves existing positions when older revisions are prepended", () => {
@@ -175,9 +182,9 @@ describe("useStableGraphLayout", () => {
 
     // Capture positions from first render
     const firstRenderPositions = {
-      "1": result.current.nodes["1"].x,
-      "2": result.current.nodes["2"].x,
-      "3": result.current.nodes["3"].x,
+      "1": materializeGraphView(result.current).nodes["1"].x,
+      "2": materializeGraphView(result.current).nodes["2"].x,
+      "3": materializeGraphView(result.current).nodes["3"].x,
     };
 
     // Rerender with older revision prepended
@@ -185,11 +192,17 @@ describe("useStableGraphLayout", () => {
     rerender({ revisions: expandedRevisions });
 
     // Existing positions preserved exactly across renders
-    expect(result.current.nodes["1"].x).toBe(firstRenderPositions["1"]);
-    expect(result.current.nodes["2"].x).toBe(firstRenderPositions["2"]);
-    expect(result.current.nodes["3"].x).toBe(firstRenderPositions["3"]);
+    expect(materializeGraphView(result.current).nodes["1"].x).toBe(
+      firstRenderPositions["1"]
+    );
+    expect(materializeGraphView(result.current).nodes["2"].x).toBe(
+      firstRenderPositions["2"]
+    );
+    expect(materializeGraphView(result.current).nodes["3"].x).toBe(
+      firstRenderPositions["3"]
+    );
     // New older revision extends further left
-    expect(result.current.nodes["0"].x).toBe(
+    expect(materializeGraphView(result.current).nodes["0"].x).toBe(
       firstRenderPositions["1"] - NODE_DISTANCE
     );
   });
@@ -210,7 +223,9 @@ describe("useStableGraphLayout", () => {
 
     // Empty rebuild simulates branchListRequested clearing state
     rerender({ revisions: [] });
-    expect(Object.keys(result.current.nodes)).toHaveLength(0);
+    expect(
+      Object.keys(materializeGraphView(result.current).nodes)
+    ).toHaveLength(0);
 
     // Next non-empty rebuild with different revisions — fresh seed
     const newRevisions = [
@@ -220,8 +235,8 @@ describe("useStableGraphLayout", () => {
     rerender({ revisions: newRevisions });
 
     // Fresh seed: newest ("b") at X = 0 regardless of prior state
-    expect(result.current.nodes.b.x).toBe(0);
-    expect(result.current.nodes.a.x).toBe(-NODE_DISTANCE);
+    expect(materializeGraphView(result.current).nodes.b.x).toBe(0);
+    expect(materializeGraphView(result.current).nodes.a.x).toBe(-NODE_DISTANCE);
   });
 
   it("filter cycles: branches toggled on/off repeatedly without crashing or corrupting positions", () => {
@@ -261,25 +276,33 @@ describe("useStableGraphLayout", () => {
       }
     );
 
-    const initialMainThreeX = result.current.nodes["3"].x;
+    const initialMainThreeX = materializeGraphView(result.current).nodes["3"].x;
 
     // Cycle: filter-on, filter-off, filter-on, filter-off
     rerender({ revisions: withFeature, branches: [mainBranch, featureBranch] });
-    expect(result.current.nodes["3"].x).toBe(initialMainThreeX); // newest-of-overlap preserved
+    expect(materializeGraphView(result.current).nodes["3"].x).toBe(
+      initialMainThreeX
+    ); // newest-of-overlap preserved
 
     rerender({ revisions: mainOnly, branches: [mainBranch] });
-    expect(result.current.nodes["3"].x).toBe(initialMainThreeX);
-    expect(result.current.nodes.F1).toBeUndefined();
+    expect(materializeGraphView(result.current).nodes["3"].x).toBe(
+      initialMainThreeX
+    );
+    expect(materializeGraphView(result.current).nodes.F1).toBeUndefined();
 
     rerender({ revisions: withFeature, branches: [mainBranch, featureBranch] });
-    expect(result.current.nodes["3"].x).toBe(initialMainThreeX);
+    expect(materializeGraphView(result.current).nodes["3"].x).toBe(
+      initialMainThreeX
+    );
 
     rerender({ revisions: mainOnly, branches: [mainBranch] });
-    expect(result.current.nodes["3"].x).toBe(initialMainThreeX);
+    expect(materializeGraphView(result.current).nodes["3"].x).toBe(
+      initialMainThreeX
+    );
     // All three main revisions still positioned after filter cycles
-    expect(result.current.nodes["1"]).toBeDefined();
-    expect(result.current.nodes["2"]).toBeDefined();
-    expect(result.current.nodes["3"]).toBeDefined();
+    expect(materializeGraphView(result.current).nodes["1"]).toBeDefined();
+    expect(materializeGraphView(result.current).nodes["2"]).toBeDefined();
+    expect(materializeGraphView(result.current).nodes["3"]).toBeDefined();
   });
 
   it("keeps a branch label at its offset from the parent revision when older revisions are prepended", () => {
@@ -303,26 +326,26 @@ describe("useStableGraphLayout", () => {
     );
 
     // Find label node on first render
-    const firstLabel = Object.values(result.current.nodes).find(
-      (n) => n.type === GraphNodeType.BRANCH_LABEL && n.branchId === "e1"
-    );
+    const firstLabel = Object.values(
+      materializeGraphView(result.current).nodes
+    ).find((n) => n.type === GraphNodeType.BRANCH_LABEL && n.branchId === "e1");
     expect(firstLabel).toBeDefined();
     const firstLabelX = firstLabel!.x;
-    const firstRevisionX = result.current.nodes["2"].x;
+    const firstRevisionX = materializeGraphView(result.current).nodes["2"].x;
 
     // Rerender with older revision prepended
     const expanded = [makeRevision("0", "b1"), ...initialRevisions];
     rerender({ revisions: expanded });
 
-    const secondLabel = Object.values(result.current.nodes).find(
-      (n) => n.type === GraphNodeType.BRANCH_LABEL && n.branchId === "e1"
-    );
+    const secondLabel = Object.values(
+      materializeGraphView(result.current).nodes
+    ).find((n) => n.type === GraphNodeType.BRANCH_LABEL && n.branchId === "e1");
     expect(secondLabel).toBeDefined();
 
     // Label preserves relative offset from its parent revision ("2")
-    expect(secondLabel!.x - result.current.nodes["2"].x).toBe(
-      firstLabelX - firstRevisionX
-    );
+    expect(
+      secondLabel!.x - materializeGraphView(result.current).nodes["2"].x
+    ).toBe(firstLabelX - firstRevisionX);
   });
 
   describe("layout anchor", () => {
@@ -393,23 +416,25 @@ describe("useStableGraphLayout", () => {
         revealed: [],
         layoutAnchorNodeId: null,
       });
-      const hiddenX2 = result.current.nodes["2"].x;
-      const hiddenX3 = result.current.nodes["3"].x;
+      const hiddenX2 = materializeGraphView(result.current).nodes["2"].x;
+      const hiddenX3 = materializeGraphView(result.current).nodes["3"].x;
 
       rerender({
         revisions: revealedRevisions,
         revealed: ["arch-1"],
         layoutAnchorNodeId: anchor,
       });
-      expect(result.current.nodes["2"].x).toBe(hiddenX2);
-      expect(result.current.nodes["3"].x).not.toBe(hiddenX3);
+      expect(materializeGraphView(result.current).nodes["2"].x).toBe(hiddenX2);
+      expect(materializeGraphView(result.current).nodes["3"].x).not.toBe(
+        hiddenX3
+      );
 
       rerender({
         revisions: laterRevisions,
         revealed: ["arch-1"],
         layoutAnchorNodeId: anchor,
       });
-      expect(result.current.nodes["2"].x).toBe(hiddenX2);
+      expect(materializeGraphView(result.current).nodes["2"].x).toBe(hiddenX2);
     });
 
     it("holds an icon anchored on the parent's label node when the fork revision is outside the loaded window", () => {
@@ -467,7 +492,7 @@ describe("useStableGraphLayout", () => {
       });
       const icon = result.current.archiveIcons[0];
       expect(icon.branchPointRevisionId).toBe("label:b2");
-      const labelX = result.current.nodes["label:b2"].x;
+      const labelX = materializeGraphView(result.current).nodes["label:b2"].x;
 
       rerender({
         revisions: loaded,
@@ -479,7 +504,9 @@ describe("useStableGraphLayout", () => {
         revealed: ["arch-1"],
         layoutAnchorNodeId: icon.branchPointRevisionId,
       });
-      expect(result.current.nodes["label:b2"].x).toBe(labelX);
+      expect(materializeGraphView(result.current).nodes["label:b2"].x).toBe(
+        labelX
+      );
       expect(result.current.archiveIcons[0].x).toBe(icon.x);
     });
   });

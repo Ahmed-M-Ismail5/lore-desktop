@@ -10,6 +10,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ### Fixed
 
+- Loading a repository with thousands of remote branches no longer freezes the graph. The layout worker keeps the revisions and the full layout, receives only what changed between builds, builds only the newest request when several arrive during a build, and sends back the drawn geometry as compact transferred arrays without revision data. Old layouts are no longer kept in memory after newer ones replace them. The drawn graph is unchanged, and hosts that install their own worker with `setGraphLayoutWorkerFactory` need no change.
 - Panning the graph on a repository with thousands of branches no longer stutters. The visible area is recalculated once per 200 pixels of movement instead of on every mouse move, each of which walked the whole graph.
 - With `revisionBatchSize` set, the first walk of each branch other than the current one waits for the current branch's first batch and stops at its oldest revision, as without the prop. Each branch used to load a full batch at startup, which on repositories with thousands of branches ran the graph out of memory.
 

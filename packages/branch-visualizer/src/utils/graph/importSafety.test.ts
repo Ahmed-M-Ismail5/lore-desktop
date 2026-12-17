@@ -5,5 +5,5 @@
 import { nextDateAxisPartition } from "./dateAxisPartition";
 
 it("imports the walk and its dependencies without a DOM", () => {
-  expect(nextDateAxisPartition({}, 1, "en-US").buckets).toEqual([]);
+  expect(nextDateAxisPartition([], 1, "en-US").buckets).toEqual([]);
 });

@@ -3,12 +3,12 @@
 
 import { themeVars } from "@epicgames/eds-react";
 import {
-  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -66,7 +66,7 @@ import {
   buildNodeProps,
 } from "../../utils/graph/appearance/elementProps";
 import { collectRewoundRevisionIds } from "../../utils/graph/collectRewoundRevisionIds";
-import { computeGraphBounds } from "../../utils/graph/computeGraphBounds";
+import { cullCompactGraph } from "../../utils/graph/compactCull";
 import {
   BASE_SCALE,
   DEFAULT_LABEL_INTERVAL,
@@ -76,26 +76,36 @@ import {
   cullBoundsForViewport,
   sameCullBounds,
 } from "../../utils/graph/cullBounds";
-import { cullGraph } from "../../utils/graph/culling";
 import {
   ARCHIVED_LINEAGE_HEX,
   PERSONAL_BRANCH_HEX,
   stringToColor,
 } from "../../utils/graph/getColorFromString";
-import { computeLabelPlacements } from "../../utils/graph/graphLayout";
+import {
+  branchHeadOf,
+  labelsFor,
+  lookupNode,
+  newestNode,
+  newestNodeOfBranch,
+} from "../../utils/graph/graphView";
 import { isNodeInView } from "../../utils/graph/isNodeInView";
 import { notifyRevisionSelected } from "../../utils/graph/notifyRevisionSelected";
-import {
-  branchHead,
-  resolveFocusRequest,
-} from "../../utils/graph/resolveFocusRequest";
+import { resolveFocusRequest } from "../../utils/graph/resolveFocusRequest";
 import { shouldFitToCurrentTip } from "../../utils/graph/shouldFitToCurrentTip";
 import { shouldTriggerProgressiveLoad } from "../../utils/graph/shouldTriggerProgressiveLoad";
 import { hasCurrentUserPendingChanges } from "../../utils/hasCurrentUserPendingChanges";
 import { useFocusSelection } from "../../utils/hooks/useFocusSelection";
+import {
+  clearTimerRefOnCleanup,
+  resetRefOnCleanup,
+  useStableCallback,
+} from "../../utils/hooks/useStableCallback";
 import { isDefault } from "../../utils/isDefault";
 import { isPersonal } from "../../utils/isPersonal";
-import { useGraphLayoutContext } from "../GraphLayoutProviderConnected/GraphLayoutProviderConnected";
+import {
+  useGraphLayoutContext,
+  useReportLabelInterval,
+} from "../GraphLayoutProviderConnected/GraphLayoutProviderConnected";
 import { BranchStateControllerContext } from "../GraphViewport/BranchStateControllerContext";
 
 import type { IBranchListEntry } from "../../state/selectors/selectBranches";
@@ -118,15 +128,15 @@ import type {
 import type { IAppearanceContext } from "../../utils/graph/appearance/appearanceCache";
 import type { ICullBounds } from "../../utils/graph/culling";
 import type { HexColor } from "../../utils/graph/getColorFromString";
-import type {
-  IRenderEdge,
-  IRenderLabelPlacement,
-} from "../../utils/graph/renderTypes";
+import type { IGraphView } from "../../utils/graph/graphView";
+import type { IRenderLabelPlacement } from "../../utils/graph/renderTypes";
+import type { INodeLookup } from "../../utils/graph/resolveFocusRequest";
 import type {
   IFitToViewportOptions,
   IGraphBounds,
   IViewportState,
 } from "../../utils/hooks/useViewport";
+import type { TFunction } from "i18next";
 import type { CSSProperties } from "react";
 
 const getUserInitial = (name: string | undefined): string =>
@@ -154,6 +164,54 @@ interface IPanArmed {
   seq: number;
   gestures: number;
 }
+
+// Closures built inside the component would share, and so keep alive, the
+// render scope they were created in; these hold only their arguments.
+const createNodeLookup = (latest: {
+  current: { view: IGraphView | null };
+}): INodeLookup => ({
+  get: (nodeId) => {
+    const { view } = latest.current;
+    return view ? lookupNode(view, nodeId) : undefined;
+  },
+  head: (branchId) => {
+    const { view } = latest.current;
+    return view ? branchHeadOf(view, branchId) : undefined;
+  },
+});
+
+const createTranslate =
+  (t: TFunction) => (key: string, options?: { name: string }) =>
+    t(key, options);
+
+const createViewBranch =
+  (
+    viewBranchFromGraph: (
+      branchId: string,
+      viaLabel: boolean,
+      anchorNodeId?: string
+    ) => void,
+    branchId: string,
+    anchorNodeId: string | undefined
+  ) =>
+  () =>
+    viewBranchFromGraph(branchId, false, anchorNodeId);
+
+const isOtherUsersPersonal = (
+  branchId: string,
+  branchesById: Record<string, IBranchListEntry>,
+  archivedBranches: RootState["branchesSlice"]["archivedBranches"],
+  currentUser: ReturnType<typeof selectCurrentUser>
+): boolean => {
+  if (!currentUser) return false;
+  const branch =
+    branchesById[branchId] ??
+    (Object.prototype.hasOwnProperty.call(archivedBranches, branchId)
+      ? archivedBranches[branchId]
+      : undefined);
+  if (!branch) return false;
+  return isPersonal(branch) && branch.creator !== currentUser.id;
+};
 
 const NODE_PREVIEW_DELAY_MS = 500;
 const LABEL_DOUBLE_CLICK_WINDOW_MS = 400;
@@ -232,11 +290,11 @@ export const RevisionsGraphConnected = ({
     Object.prototype.hasOwnProperty.call(archivedBranches, viewedBranchId) &&
     !stickyRevealedArchivedBranchIds.includes(viewedBranchId);
   const labelMoveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancelLabelMove = useCallback(() => {
+  const cancelLabelMove = useStableCallback(() => {
     if (labelMoveTimerRef.current === null) return;
     clearTimeout(labelMoveTimerRef.current);
     labelMoveTimerRef.current = null;
-  }, []);
+  });
   useEffect(() => cancelLabelMove, [cancelLabelMove]);
   const focusSeq = useAppSelector((state) => state.revisionsSlice.focusSeq);
   useEffect(cancelLabelMove, [viewedBranchId, focusSeq, cancelLabelMove]);
@@ -244,7 +302,7 @@ export const RevisionsGraphConnected = ({
     null
   );
   const latestRef = useRef({
-    nodes: {} as Record<string, TGraphNode>,
+    view: null as IGraphView | null,
     viewport,
   });
   const viewportScaleRef = useRef(viewport.scale);
@@ -268,26 +326,19 @@ export const RevisionsGraphConnected = ({
 
   const graphStructure = useGraphLayoutContext();
   laneYByBranchRef.current = graphStructure.branchRecords;
-  latestRef.current = { nodes: graphStructure.nodes, viewport };
+  latestRef.current = { view: graphStructure, viewport };
   const labelInterval = viewportDimensions.width
     ? viewportDimensions.width / BASE_SCALE
     : DEFAULT_LABEL_INTERVAL;
 
+  useReportLabelInterval(labelInterval);
+
   const labels = useMemo(
-    () =>
-      computeLabelPlacements(
-        graphStructure.nodes,
-        graphStructure.branchLanes,
-        graphStructure.branches,
-        labelInterval
-      ),
+    () => labelsFor(graphStructure, labelInterval),
     [graphStructure, labelInterval]
   );
 
-  const graphBounds = useMemo(
-    () => computeGraphBounds(graphStructure.nodes),
-    [graphStructure.nodes]
-  );
+  const graphBounds = graphStructure.summary.graphBounds;
 
   // Track previous bounds to avoid unnecessary updates
   const prevBoundsRef = useRef<IGraphBounds | null>(null);
@@ -313,27 +364,16 @@ export const RevisionsGraphConnected = ({
       (branch) => branch.id === currentBranchId
     );
 
-    if (!activeBranch) {
-      const allNodes = Object.values(graphStructure.nodes);
-      if (allNodes.length === 0) return null;
-      return allNodes.sort((a, b) => b.x - a.x)[0]; // newest node
-    }
-
-    const branchNodes = Object.values(graphStructure.nodes).filter(
-      (node) => node.branchId === activeBranch.id
+    // A branch's label node is one of its nodes, so the newest node of the
+    // branch also covers a branch with only a label.
+    return (
+      (activeBranch
+        ? newestNodeOfBranch(graphStructure, activeBranch.id)
+        : newestNode(graphStructure)) ?? null
     );
+  }, [currentBranchId, graphStructure, branches]);
 
-    if (branchNodes.length > 0) {
-      return branchNodes.sort((a, b) => b.x - a.x)[0];
-    } else {
-      const branchLabelNode = Object.values(graphStructure.nodes).find(
-        (node) =>
-          node.type === GraphNodeType.BRANCH_LABEL &&
-          node.branchId === activeBranch.id
-      );
-      return branchLabelNode || null;
-    }
-  }, [currentBranchId, graphStructure.nodes, branches]);
+  const [nodeLookup] = useState(() => createNodeLookup(latestRef));
 
   const currentBranchLatest = branches.find(
     (b) => b.id === currentBranchId
@@ -360,7 +400,7 @@ export const RevisionsGraphConnected = ({
             currentBranchLoaded,
             allRevisionsLoaded,
             revisionLists,
-            nodes: graphStructure.nodes,
+            nodes: nodeLookup,
             branchRecords: graphStructure.branchRecords,
             listedBranchIds: [...branchList.local, ...branchList.remote].map(
               (b) => b.id
@@ -373,8 +413,9 @@ export const RevisionsGraphConnected = ({
       currentBranchLoaded,
       allRevisionsLoaded,
       revisionLists,
-      graphStructure.nodes,
-      graphStructure.branchRecords,
+      nodeLookup,
+      // nodeLookup reads the latest view; re-resolve when it changes.
+      graphStructure,
       branchList,
       branches,
       parentByBranchId,
@@ -459,26 +500,29 @@ export const RevisionsGraphConnected = ({
     null
   );
 
-  const stopFocusMotion = useCallback(() => {
+  const stopFocusMotion = useStableCallback(() => {
     if (focusPanRef.current !== null) void fitNodesInViewport(null);
     focusPanRef.current = null;
     branchStateController?.clearPulse();
-  }, [branchStateController, fitNodesInViewport]);
+  });
 
-  useEffect(
-    () => () => {
-      focusPanRef.current = null;
-    },
-    []
-  );
+  useEffect(() => resetRefOnCleanup(focusPanRef, null), []);
 
+  // The stable handlers below read these at call time; effects that call them
+  // list them so they still re-run when those values change.
   useEffect(() => {
     if (selectedBranchId === null && selectedRevisionId === null) {
       stopFocusMotion();
     }
-  }, [selectedBranchId, selectedRevisionId, stopFocusMotion]);
+  }, [
+    selectedBranchId,
+    selectedRevisionId,
+    stopFocusMotion,
+    branchStateController,
+    fitNodesInViewport,
+  ]);
 
-  const trackPan = useCallback(
+  const trackPan = useStableCallback(
     (
       seq: number,
       node: TGraphNode,
@@ -498,33 +542,31 @@ export const RevisionsGraphConnected = ({
           }
         }
       );
-    },
-    [fitNodesInViewport, branchStateController]
+    }
   );
 
-  const panToBranchHead = useCallback(
+  const panToBranchHead = useStableCallback(
     (
       branchId: string,
       pulse: boolean,
-      nodes: Record<string, TGraphNode>,
+      view: IGraphView | null,
       vp: IViewportState
     ) => {
-      const head = branchHead(nodes, branchId);
+      const head = view ? branchHeadOf(view, branchId) : undefined;
       if (!head || isNodeInView(head, vp, viewportDimensions)) {
         if (pulse) branchStateController?.pulse(branchId);
         return;
       }
       trackPan(0, head, pulse ? branchId : null);
-    },
-    [viewportDimensions, branchStateController, trackPan]
+    }
   );
 
   const headPanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancelHeadPan = useCallback(() => {
+  const cancelHeadPan = useStableCallback(() => {
     if (headPanTimerRef.current === null) return;
     clearTimeout(headPanTimerRef.current);
     headPanTimerRef.current = null;
-  }, []);
+  });
   useEffect(() => cancelHeadPan, [cancelHeadPan]);
   useEffect(cancelHeadPan, [focusSeq, cancelHeadPan]);
 
@@ -538,20 +580,19 @@ export const RevisionsGraphConnected = ({
   } | null>(null);
   const focusSeqRef = useRef(focusSeq);
   focusSeqRef.current = focusSeq;
-  const isPanWanted = useCallback(
+  const isPanWanted = useStableCallback(
     (state: RootState, branchId: string, armed: IPanArmed) =>
       state.revisionsSlice.focusSeq === armed.seq &&
       state.revisionsSlice.selectedBranchId === branchId &&
       state.revisionsSlice.selectedRevisionId === null &&
-      (branchStateController?.userGestures() ?? 0) === armed.gestures,
-    [branchStateController]
+      (branchStateController?.userGestures() ?? 0) === armed.gestures
   );
   useEffect(() => {
     pendingShiftRef.current = null;
     pendingHeadPanRef.current = null;
   }, [focusSeq]);
 
-  const viewBranch = useCallback(
+  const viewBranch = useStableCallback(
     (
       branchId: string,
       viaLabel: boolean,
@@ -570,8 +611,8 @@ export const RevisionsGraphConnected = ({
       // does not move between the two clicks.
       const panHead = () => {
         if (!panToHead) return;
-        const { nodes, viewport: vp } = latestRef.current;
-        panToBranchHead(branchId, !viaLabel, nodes, vp);
+        const { view, viewport: vp } = latestRef.current;
+        panToBranchHead(branchId, !viaLabel, view, vp);
       };
       const panHeadAfterWindow = () => {
         if (!viaLabel) {
@@ -622,17 +663,7 @@ export const RevisionsGraphConnected = ({
           moveAnchored();
         });
       }, LABEL_DOUBLE_CLICK_WINDOW_MS);
-    },
-    [
-      dispatch,
-      cancelLabelMove,
-      cancelHeadPan,
-      panToBranchHead,
-      isPanWanted,
-      branchStateController,
-      viewedBranchId,
-      viewedBranchTemporarilyRevealed,
-    ]
+    }
   );
 
   useLayoutEffect(() => {
@@ -655,12 +686,7 @@ export const RevisionsGraphConnected = ({
     if (headPan && viewedBranchId === headPan.branchId) {
       dispatch((_dispatch, getState) => {
         if (!isPanWanted(getState(), headPan.branchId, headPan.armed)) return;
-        panToBranchHead(
-          headPan.branchId,
-          headPan.pulse,
-          graphStructure.nodes,
-          vp
-        );
+        panToBranchHead(headPan.branchId, headPan.pulse, graphStructure, vp);
       });
     }
   }, [
@@ -670,6 +696,9 @@ export const RevisionsGraphConnected = ({
     panToBranchHead,
     isPanWanted,
     dispatch,
+    viewportDimensions,
+    branchStateController,
+    fitNodesInViewport,
   ]);
 
   useEffect(() => {
@@ -739,6 +768,7 @@ export const RevisionsGraphConnected = ({
     selectBranchLane,
     stopFocusMotion,
     trackPan,
+    fitNodesInViewport,
     onRevisionSelected,
     dispatch,
   ]);
@@ -787,29 +817,19 @@ export const RevisionsGraphConnected = ({
       ? -Infinity
       : -viewport.x / viewport.scale - CULL_BUFFER_PX;
 
-  const culledGraph = useMemo(
+  const culledLayout = useMemo(
     () =>
-      cullGraph({
+      cullCompactGraph({
         bounds: visibilityBounds,
-        layout: graphStructure,
+        view: graphStructure,
         labels,
-        icons: graphStructure.archiveIcons,
         branchesWithColorById,
       }),
     [visibilityBounds, graphStructure, labels, branchesWithColorById]
   );
+  const culledGraph = culledLayout.culled;
 
-  const loadedRevisionXBounds = useMemo(() => {
-    let min = Infinity;
-    let max = -Infinity;
-    for (const node of Object.values(graphStructure.nodes)) {
-      if (node.type !== GraphNodeType.REVISION) continue;
-      if (node.x < min) min = node.x;
-      if (node.x > max) max = node.x;
-    }
-    if (min === Infinity || max === -Infinity) return null;
-    return { min, max };
-  }, [graphStructure.nodes]);
+  const loadedRevisionXBounds = graphStructure.summary.revisionXBounds;
 
   useEffect(() => {
     // Gated on allRevisionsLoaded — first progressive load is delayed until Path 3 collapses remote-archived lanes.
@@ -944,28 +964,21 @@ export const RevisionsGraphConnected = ({
     return byId;
   }, [branches]);
 
-  const isOtherUsersPersonalBranch = useCallback(
-    (branchId: string): boolean => {
-      if (!currentUser) return false;
-      const branch =
-        branchesById[branchId] ??
-        (Object.prototype.hasOwnProperty.call(archivedBranches, branchId)
-          ? archivedBranches[branchId]
-          : undefined);
-      if (!branch) return false;
-      return isPersonal(branch) && branch.creator !== currentUser.id;
-    },
-    [branchesById, archivedBranches, currentUser]
+  const isOtherUsersPersonalBranch = useStableCallback(
+    (branchId: string): boolean =>
+      isOtherUsersPersonal(
+        branchId,
+        branchesById,
+        archivedBranches,
+        currentUser
+      )
   );
 
-  const isSelectableBranch = useCallback(
-    (branchId: string): boolean => {
-      const branch = branches.find((b) => b.id === branchId);
-      if (!branch || !isPersonal(branch)) return true;
-      return !!currentUser && branch.creator === currentUser.id;
-    },
-    [branches, currentUser]
-  );
+  const isSelectableBranch = useStableCallback((branchId: string): boolean => {
+    const branch = branches.find((b) => b.id === branchId);
+    if (!branch || !isPersonal(branch)) return true;
+    return !!currentUser && branch.creator === currentUser.id;
+  });
 
   const hoverPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -978,16 +991,9 @@ export const RevisionsGraphConnected = ({
     if (!menuOpen) hoverPreviewNodeIdRef.current = null;
   }, [menuOpen]);
 
-  useEffect(
-    () => () => {
-      if (hoverPreviewTimerRef.current !== null) {
-        clearTimeout(hoverPreviewTimerRef.current);
-      }
-    },
-    []
-  );
+  useEffect(() => clearTimerRefOnCleanup(hoverPreviewTimerRef), []);
 
-  const triggerMenu = useCallback(
+  const triggerMenu = useStableCallback(
     (context: ClickContext, anchor: Omit<MenuState, "context" | "content">) => {
       if (!onMenuTrigger) return;
       hoverPreviewNodeIdRef.current = null;
@@ -997,11 +1003,10 @@ export const RevisionsGraphConnected = ({
       } catch (error) {
         console.error("Error in onMenuTrigger callback:", error);
       }
-    },
-    [onMenuTrigger, onMenuStateChange]
+    }
   );
 
-  const applySelection = useCallback(
+  const applySelection = useStableCallback(
     (
       branchId: string,
       revisionId: string | null,
@@ -1015,17 +1020,10 @@ export const RevisionsGraphConnected = ({
       viewBranch(branchId, viaLabel, anchorNodeId, panToHead);
       dispatch(setSelection(selection));
       notifyRevisionSelected(onRevisionSelected, selection);
-    },
-    [
-      dispatch,
-      onRevisionSelected,
-      isSelectableBranch,
-      stopFocusMotion,
-      viewBranch,
-    ]
+    }
   );
 
-  const selectRevision = useCallback(
+  const selectRevision = useStableCallback(
     (
       event: React.MouseEvent,
       branchId: string,
@@ -1039,11 +1037,10 @@ export const RevisionsGraphConnected = ({
         revisionId === null,
         revisionId ?? labelAnchorNodeId
       );
-    },
-    [applySelection]
+    }
   );
 
-  const viewBranchFromGraph = useCallback(
+  const viewBranchFromGraph = useStableCallback(
     (branchId: string, viaLabel: boolean, anchorNodeId?: string) => {
       if (!branchesWithColorById[branchId] || !isSelectableBranch(branchId))
         return;
@@ -1058,21 +1055,10 @@ export const RevisionsGraphConnected = ({
       } catch (error) {
         console.error("Error in onBranchLabelClick callback:", error);
       }
-    },
-    [
-      applySelection,
-      branchStateController,
-      branchesWithColorById,
-      dispatch,
-      isSelectableBranch,
-      onBranchLabelClick,
-      selectBranchLane,
-    ]
+    }
   );
-  const viewBranchFromGraphRef = useRef(viewBranchFromGraph);
-  viewBranchFromGraphRef.current = viewBranchFromGraph;
 
-  const buildBranchClickPayload = useCallback(
+  const buildBranchClickPayload = useStableCallback(
     (branchId: string, anchorNodeId?: string) => {
       const branchData = branchesWithColorById[branchId];
       if (!branchData) return null;
@@ -1106,24 +1092,16 @@ export const RevisionsGraphConnected = ({
           currentUser
         ),
         isViewedBranch: branchId === viewedBranchId,
-        viewBranch: () =>
-          viewBranchFromGraphRef.current(branchId, false, anchorNodeId),
+        viewBranch: createViewBranch(
+          viewBranchFromGraph,
+          branchId,
+          anchorNodeId
+        ),
       };
-    },
-    [
-      viewedBranchId,
-      branchesWithColorById,
-      revealedArchivedBranchIdLookup,
-      currentBranchId,
-      currentlyTrackedBranch?.id,
-      t,
-      branches,
-      archivedBranches,
-      currentUser,
-    ]
+    }
   );
 
-  const buildNodeContext = useCallback(
+  const buildNodeContext = useStableCallback(
     (node: IRevisionNode): ClickContext => {
       const branchData = branchesWithColorById[node.branchId];
       if (!branchData) {
@@ -1171,21 +1149,10 @@ export const RevisionsGraphConnected = ({
           rewoundRevisionId,
         }),
       };
-    },
-    [
-      branchesWithColorById,
-      users,
-      userColorsById,
-      currentBranchId,
-      currentlyTrackedBranch?.id,
-      currentRevisionId,
-      rewoundRevisionId,
-      revealedArchivedBranchIdLookup,
-      t,
-    ]
+    }
   );
 
-  const handleNodeClick = useCallback(
+  const handleNodeClick = useStableCallback(
     (node: IRevisionNode, event: React.MouseEvent) => {
       if (isOtherUsersPersonalBranch(node.branchId)) return;
       if (event.button !== 0) return;
@@ -1193,17 +1160,10 @@ export const RevisionsGraphConnected = ({
       if (nodeMenuTrigger === "click") {
         triggerMenu(buildNodeContext(node), event);
       }
-    },
-    [
-      isOtherUsersPersonalBranch,
-      selectRevision,
-      nodeMenuTrigger,
-      triggerMenu,
-      buildNodeContext,
-    ]
+    }
   );
 
-  const handleNodeMouseEnter = useCallback(
+  const handleNodeMouseEnter = useStableCallback(
     (node: IRevisionNode, event: React.MouseEvent<SVGGElement>) => {
       if (hoverPreviewTimerRef.current !== null) {
         clearTimeout(hoverPreviewTimerRef.current);
@@ -1226,26 +1186,22 @@ export const RevisionsGraphConnected = ({
         });
         hoverPreviewNodeIdRef.current = node.id;
       }, NODE_PREVIEW_DELAY_MS);
-    },
-    [nodeMenuTrigger, isOtherUsersPersonalBranch, triggerMenu, buildNodeContext]
+    }
   );
 
-  const handleNodeMouseLeave = useCallback(
-    (node: IRevisionNode) => {
-      if (hoverPreviewTimerRef.current !== null) {
-        clearTimeout(hoverPreviewTimerRef.current);
-        hoverPreviewTimerRef.current = null;
-      }
-      if (hoverPreviewNodeIdRef.current === node.id) {
-        hoverPreviewNodeIdRef.current = null;
-        onMenuStateChange(null);
-        menuOpenRef.current = false;
-      }
-    },
-    [onMenuStateChange]
-  );
+  const handleNodeMouseLeave = useStableCallback((node: IRevisionNode) => {
+    if (hoverPreviewTimerRef.current !== null) {
+      clearTimeout(hoverPreviewTimerRef.current);
+      hoverPreviewTimerRef.current = null;
+    }
+    if (hoverPreviewNodeIdRef.current === node.id) {
+      hoverPreviewNodeIdRef.current = null;
+      onMenuStateChange(null);
+      menuOpenRef.current = false;
+    }
+  });
 
-  const handleArchiveIconClick = useCallback(
+  const handleArchiveIconClick = useStableCallback(
     (icon: IArchiveIcon, event: React.MouseEvent) => {
       if (event.button !== 0) return;
       cancelHeadPan();
@@ -1261,21 +1217,19 @@ export const RevisionsGraphConnected = ({
           ? revealArchivedBranches(payload)
           : hideArchivedBranches(payload)
       );
-    },
-    [dispatch, cancelHeadPan, revealedArchivedBranchIdLookup]
+    }
   );
 
-  const handleBranchLabelClick = useCallback(
+  const handleBranchLabelClick = useStableCallback(
     (branchId: string, anchorNodeId: string, event: React.MouseEvent) => {
       if (isOtherUsersPersonalBranch(branchId)) return;
       const payload = buildBranchClickPayload(branchId, anchorNodeId);
       if (!payload) return;
       triggerMenu({ type: ClickContextType.BRANCH_LABEL, ...payload }, event);
-    },
-    [isOtherUsersPersonalBranch, buildBranchClickPayload, triggerMenu]
+    }
   );
 
-  const handleBranchLabelDoubleClick = useCallback(
+  const handleBranchLabelDoubleClick = useStableCallback(
     (branchId: string, event: React.MouseEvent) => {
       if (event.button !== 0) return;
       cancelHeadPan();
@@ -1289,42 +1243,27 @@ export const RevisionsGraphConnected = ({
       } catch (error) {
         console.error("Error in onSwitchBranchRequest callback:", error);
       }
-    },
-    [
-      branchStateController,
-      cancelHeadPan,
-      isOtherUsersPersonalBranch,
-      buildBranchClickPayload,
-      onSwitchBranchRequest,
-    ]
+    }
   );
 
   // No pan inside the double-click window: both clicks land here first, and
   // moving the label under the cursor would drop the dblclick.
-  const handleBranchLabelPrimaryClick = useCallback(
+  const handleBranchLabelPrimaryClick = useStableCallback(
     (branchId: string, anchorNodeId: string, event: React.MouseEvent) => {
       if (!onBranchLabelClick && !onRevisionSelected && !onSwitchBranchRequest)
         return;
       if (event.button !== 0 || isOtherUsersPersonalBranch(branchId)) return;
       viewBranchFromGraph(branchId, true, anchorNodeId);
-    },
-    [
-      isOtherUsersPersonalBranch,
-      onBranchLabelClick,
-      onRevisionSelected,
-      onSwitchBranchRequest,
-      viewBranchFromGraph,
-    ]
+    }
   );
 
-  const handleEdgeClick = useCallback(
+  const handleEdgeClick = useStableCallback(
     (branchId: string, event: React.MouseEvent) => {
       if (isOtherUsersPersonalBranch(branchId)) return;
       const payload = buildBranchClickPayload(branchId);
       if (!payload) return;
       triggerMenu({ type: ClickContextType.EDGE, ...payload }, event);
-    },
-    [isOtherUsersPersonalBranch, buildBranchClickPayload, triggerMenu]
+    }
   );
 
   const revisionUserDataById = useMemo(() => {
@@ -1347,19 +1286,24 @@ export const RevisionsGraphConnected = ({
 
   const otherUsersPersonalBranchIds = useMemo(() => {
     const lookup: Record<string, true> = Object.create(null);
+    const isOther = (id: string) =>
+      isOtherUsersPersonal(id, branchesById, archivedBranches, currentUser);
     for (const b of branches) {
-      if (isOtherUsersPersonalBranch(b.id)) lookup[b.id] = true;
+      if (isOther(b.id)) lookup[b.id] = true;
     }
     for (const id of revealedArchivedBranchIds) {
-      if (isOtherUsersPersonalBranch(id)) lookup[id] = true;
+      if (isOther(id)) lookup[id] = true;
     }
     return lookup;
-  }, [branches, revealedArchivedBranchIds, isOtherUsersPersonalBranch]);
+  }, [
+    branches,
+    revealedArchivedBranchIds,
+    branchesById,
+    archivedBranches,
+    currentUser,
+  ]);
 
-  const translate = useCallback(
-    (key: string, options?: { name: string }) => t(key, options),
-    [t]
-  );
+  const translate = useMemo(() => createTranslate(t), [t]);
 
   const appearanceContext: IAppearanceContext = useMemo(
     () => ({
@@ -1411,11 +1355,7 @@ export const RevisionsGraphConnected = ({
     ]
   );
 
-  const edgesById = useMemo(() => {
-    const index: Record<string, IRenderEdge> = Object.create(null);
-    for (const edge of graphStructure.edges) index[edge.id] = edge;
-    return index;
-  }, [graphStructure.edges]);
+  const { edgesById } = culledLayout;
 
   const labelsByKey = useMemo(() => {
     const index: Record<string, IRenderLabelPlacement> = Object.create(null);
@@ -1424,8 +1364,8 @@ export const RevisionsGraphConnected = ({
   }, [labels]);
 
   const appearanceLayout = useMemo(
-    () => ({ nodes: graphStructure.nodes, edgesById, labelsByKey }),
-    [graphStructure.nodes, edgesById, labelsByKey]
+    () => ({ nodes: culledLayout.nodes, edgesById, labelsByKey }),
+    [culledLayout.nodes, edgesById, labelsByKey]
   );
 
   const appearanceCache = useMemo(
@@ -1454,11 +1394,11 @@ export const RevisionsGraphConnected = ({
     [viewport.scale]
   );
 
-  const clearBranchHover = useCallback(() => {
+  const clearBranchHover = useStableCallback(() => {
     branchStateController?.setHovered(null);
-  }, [branchStateController]);
+  });
 
-  const handleBranchPointerOver = useCallback(
+  const handleBranchPointerOver = useStableCallback(
     (event: React.PointerEvent) => {
       const target = event.target as Element;
       const group =
@@ -1470,15 +1410,14 @@ export const RevisionsGraphConnected = ({
           ? group.getAttribute("data-branch-id")
           : null
       );
-    },
-    [branchStateController]
+    }
   );
 
   const renderEdge = (edgeId: string, ownerLaneY: number) => {
     const edge = edgesById[edgeId];
     if (!edge) return null;
-    const fromNode = graphStructure.nodes[edge.from];
-    const toNode = graphStructure.nodes[edge.to];
+    const fromNode = culledLayout.nodes[edge.from];
+    const toNode = culledLayout.nodes[edge.to];
     const appearance = appearanceCache.get("edge", edgeId);
     if (!fromNode || !toNode || !appearance) return null;
     const anchorNodeId =
@@ -1515,7 +1454,7 @@ export const RevisionsGraphConnected = ({
   };
 
   const renderNode = (nodeId: string, laneY: number) => {
-    const node = graphStructure.nodes[nodeId];
+    const node = culledLayout.nodes[nodeId];
     const appearance = appearanceCache.get("node", nodeId);
     if (!node || !appearance) return null;
     if (node.type === GraphNodeType.REVISION) {

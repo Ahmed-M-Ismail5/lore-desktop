@@ -974,8 +974,17 @@ const assignBranchingNodes = (
   }
 };
 
+// Only the fields read below: the main thread recomputes labels from the
+// compact layout after a width change, without full revision nodes.
+export type TLabelSourceNode =
+  | Pick<
+      IRevisionNode,
+      "id" | "type" | "x" | "branchId" | "isBranchingPoint" | "isMergingPoint"
+    >
+  | Pick<IBranchLabelNode, "type">;
+
 export const computeLabelPlacements = (
-  nodes: Record<string, TGraphNode>,
+  nodes: Record<string, TLabelSourceNode> | TLabelSourceNode[],
   branchLanes: IBranchLanes,
   branches: IBranchListEntry[],
   labelInterval: number
@@ -984,8 +993,10 @@ export const computeLabelPlacements = (
 
   // Pre-group revision nodes by branchId (O(R) once, instead of O(R) per branch).
   // REVISION-only: the branchNodes.length === 0 guard below depends on it.
-  const revisionNodesByBranch: Record<string, IRevisionNode[]> =
-    Object.create(null);
+  const revisionNodesByBranch: Record<
+    string,
+    Extract<TLabelSourceNode, { id: string }>[]
+  > = Object.create(null);
   for (const node of Object.values(nodes)) {
     if (node.type === GraphNodeType.REVISION) {
       (revisionNodesByBranch[node.branchId] ??= []).push(node);

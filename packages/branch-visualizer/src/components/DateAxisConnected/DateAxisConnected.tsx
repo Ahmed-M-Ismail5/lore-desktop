@@ -63,14 +63,14 @@ export const DateAxisConnected = ({
   const partition = useMemo(
     () =>
       nextDateAxisPartition(
-        graphStructure.nodes,
+        graphStructure.summary.days,
         settledScale,
         locale,
         [archivedBranches, revealedArchivedBranchIds, filters, branchIds],
         partitionRef.current
       ),
     [
-      graphStructure.nodes,
+      graphStructure.summary.days,
       settledScale,
       locale,
       archivedBranches,

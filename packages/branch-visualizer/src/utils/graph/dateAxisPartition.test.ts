@@ -19,6 +19,27 @@ import type { IRevisionMetadata } from "../../state/actions/revisionHistory";
 import type { TGraphNode } from "../../types/types";
 
 // jsdom has no 2D context, so the real measurer returns 0 and everything fits.
+// The layout sends one day grouping per build; reuse it per nodes object so
+// "same layout" keeps the same days reference, as one build does.
+const daysByNodes = new WeakMap<object, ReturnType<typeof groupNodesByDay>>();
+const daysOf = (nodes: Record<string, TGraphNode>) => {
+  let days = daysByNodes.get(nodes);
+  if (!days) {
+    days = groupNodesByDay(nodes);
+    daysByNodes.set(nodes, days);
+  }
+  return days;
+};
+const partitionOf = (
+  nodes: Record<string, TGraphNode>,
+  ...rest: Parameters<typeof nextDateAxisPartition> extends [
+    unknown,
+    ...infer R,
+  ]
+    ? R
+    : never
+) => nextDateAxisPartition(daysOf(nodes), ...rest);
+
 const PX_PER_CHAR = 7;
 
 const stubTextMetrics = () => {
@@ -94,13 +115,13 @@ describe("nextDateAxisPartition", () => {
   it("walks from scratch with no previous partition", () => {
     const nodes = nodesFor(BASE);
 
-    expect(nextDateAxisPartition(nodes, 1, "en-US").buckets).toEqual(
+    expect(partitionOf(nodes, 1, "en-US").buckets).toEqual(
       computeDateBuckets(nodes, 1, "en-US")
     );
   });
 
   it("patches when revisions arrive, keeping the pinned membership", () => {
-    const first = nextDateAxisPartition(nodesFor(BASE), 1, "en-US");
+    const first = partitionOf(nodesFor(BASE), 1, "en-US");
 
     // A teammate's Aug 4 commit lands inside the middle bucket's coverage.
     clearLabelWidthCache();
@@ -110,13 +131,7 @@ describe("nextDateAxisPartition", () => {
       [day(8, 2), 4],
       [day(8, 1), 4],
     ]);
-    const patched = nextDateAxisPartition(
-      withArrival,
-      1,
-      "en-US",
-      [],
-      first
-    ).buckets;
+    const patched = partitionOf(withArrival, 1, "en-US", [], first).buckets;
 
     expect(patched.length).toBe(first.buckets.length);
     expect(patched[1].label).toBe(`Aug 2${EN_DASH}4, 2024`);
@@ -127,18 +142,18 @@ describe("nextDateAxisPartition", () => {
   });
 
   it("rebuilds on a zoom settle rather than patching the old partition", () => {
-    const first = nextDateAxisPartition(nodesFor(BASE), 1, "en-US");
+    const first = partitionOf(nodesFor(BASE), 1, "en-US");
     const nodes = nodesFor(BASE);
 
     clearLabelWidthCache();
-    const zoomed = nextDateAxisPartition(nodes, 0.2, "en-US", [], first);
+    const zoomed = partitionOf(nodes, 0.2, "en-US", [], first);
 
     clearLabelWidthCache();
     expect(zoomed.buckets).toEqual(computeDateBuckets(nodes, 0.2, "en-US"));
   });
 
   it("rebuilds on a locale change, since label widths move the boundaries", () => {
-    const first = nextDateAxisPartition(nodesFor(NARROW), 1, "en-US");
+    const first = partitionOf(nodesFor(NARROW), 1, "en-US");
     expect(first.buckets.map((b: IDateBucket) => b.label)).toEqual([
       `Feb 24${EN_DASH}25, 2024`,
       "Feb 19, 2024",
@@ -149,7 +164,7 @@ describe("nextDateAxisPartition", () => {
     // fewer bucket fits. Relabelling in place would leave three narrow panels.
     clearLabelWidthCache();
     const nodes = nodesFor(NARROW);
-    const translated = nextDateAxisPartition(nodes, 1, "ja", [], first);
+    const translated = partitionOf(nodes, 1, "ja", [], first);
 
     expect(translated.buckets).toHaveLength(2);
     clearLabelWidthCache();
@@ -158,13 +173,13 @@ describe("nextDateAxisPartition", () => {
 
   it("rebuilds when a day disappears, since pinned membership no longer holds", () => {
     // Hiding an archived branch or deleting a branch removes commits.
-    const first = nextDateAxisPartition(nodesFor(NARROW), 1, "en-US");
+    const first = partitionOf(nodesFor(NARROW), 1, "en-US");
     const fewer = nodesFor(
       NARROW.filter(([d]) => d.getTime() !== day(2, 24).getTime())
     );
 
     clearLabelWidthCache();
-    const rebuilt = nextDateAxisPartition(fewer, 1, "en-US", [], first);
+    const rebuilt = partitionOf(fewer, 1, "en-US", [], first);
 
     // Patching would have kept all three labels, including `Feb 24 - 25` for a
     // day that no longer holds a commit, on panels three slots narrower.
@@ -178,20 +193,14 @@ describe("nextDateAxisPartition", () => {
 
   it("treats a view-dep list of a different length as a change", () => {
     const marker = ["b9"];
-    const first = nextDateAxisPartition(nodesFor(BASE), 1, "en-US", [marker]);
+    const first = partitionOf(nodesFor(BASE), 1, "en-US", [marker]);
     // Same scale and locale, so the dep list is the only thing that changed.
     const appended = nodesFor([[day(8, 8), 1], ...BASE]);
 
     // Growing the list has to count too: comparing only the shorter list's
     // entries would report a match and patch a partition built without the dep.
     clearLabelWidthCache();
-    const grown = nextDateAxisPartition(
-      appended,
-      1,
-      "en-US",
-      [marker, marker],
-      first
-    );
+    const grown = partitionOf(appended, 1, "en-US", [marker, marker], first);
 
     expect(grown.viewDeps).toHaveLength(2);
     clearLabelWidthCache();
@@ -203,15 +212,13 @@ describe("nextDateAxisPartition", () => {
     // the day set alone cannot tell it apart from a background arrival.
     const noneRevealed: string[] = [];
     const revealed = ["b9"];
-    const first = nextDateAxisPartition(nodesFor(BASE), 1, "en-US", [
-      noneRevealed,
-    ]);
+    const first = partitionOf(nodesFor(BASE), 1, "en-US", [noneRevealed]);
     // An appended day is where pinning provably diverges from a rebuild: it
     // earns its own panel, where a rebuild would fold it into a week.
     const withRevealed = nodesFor([[day(8, 8), 1], ...BASE]);
 
     clearLabelWidthCache();
-    const patchedAnyway = nextDateAxisPartition(
+    const patchedAnyway = partitionOf(
       withRevealed,
       1,
       "en-US",
@@ -219,13 +226,7 @@ describe("nextDateAxisPartition", () => {
       first
     );
     clearLabelWidthCache();
-    const rebuilt = nextDateAxisPartition(
-      withRevealed,
-      1,
-      "en-US",
-      [revealed],
-      first
-    );
+    const rebuilt = partitionOf(withRevealed, 1, "en-US", [revealed], first);
 
     clearLabelWidthCache();
     expect(rebuilt.buckets).toEqual(
@@ -237,10 +238,10 @@ describe("nextDateAxisPartition", () => {
 
   it("reuses the day grouping when the layout has not changed", () => {
     const nodes = nodesFor(NARROW);
-    const first = nextDateAxisPartition(nodes, 1, "en-US");
+    const first = partitionOf(nodes, 1, "en-US");
 
     clearLabelWidthCache();
-    const zoomed = nextDateAxisPartition(nodes, 0.6, "en-US", [], first);
+    const zoomed = partitionOf(nodes, 0.6, "en-US", [], first);
 
     // Same reference, so grouping is skipped rather than repeated.
     expect(zoomed.days).toBe(first.days);
@@ -249,7 +250,7 @@ describe("nextDateAxisPartition", () => {
   });
 
   it("regroups when the layout changed, so geometry never goes stale", () => {
-    const first = nextDateAxisPartition(nodesFor(NARROW), 1, "en-US");
+    const first = partitionOf(nodesFor(NARROW), 1, "en-US");
     // Feb 12 goes from two commits to five, shifting everything newer three slots.
     const moved = nodesFor([
       [day(2, 25), 1],
@@ -259,13 +260,13 @@ describe("nextDateAxisPartition", () => {
     ]);
 
     clearLabelWidthCache();
-    const patched = nextDateAxisPartition(moved, 1, "en-US", [], first);
+    const patched = partitionOf(moved, 1, "en-US", [], first);
 
     expect(patched.days).not.toBe(first.days);
     expect(patched.days[0].maxX).toBe(first.days[0].maxX + 3 * NODE_DISTANCE);
     // Carrying the old reference forward would make the next call reuse a
     // grouping built for a layout two steps back.
-    expect(patched.nodes).toBe(moved);
+    expect(patched.days).toBe(daysOf(moved));
   });
 
   describe("branchMembershipKey", () => {
@@ -304,13 +305,13 @@ describe("nextDateAxisPartition", () => {
   });
 
   it("patches a commit even though the branch list object changed", () => {
-    const first = nextDateAxisPartition(nodesFor(BASE), 1, "en-US", [
+    const first = partitionOf(nodesFor(BASE), 1, "en-US", [
       branchMembershipKey([{ id: "b1" }]),
     ]);
     const appended = nodesFor([[day(8, 8), 1], ...BASE]);
 
     clearLabelWidthCache();
-    const patched = nextDateAxisPartition(
+    const patched = partitionOf(
       appended,
       1,
       "en-US",
@@ -331,12 +332,12 @@ describe("nextDateAxisPartition", () => {
 
   it("carries its inputs forward so the next call can compare against them", () => {
     const nodes = nodesFor(BASE);
-    const partition = nextDateAxisPartition(nodes, 0.4, "ja", [1, 2]);
+    const partition = partitionOf(nodes, 0.4, "ja", [1, 2]);
 
     expect(partition.scale).toBe(0.4);
     expect(partition.locale).toBe("ja");
     expect(partition.viewDeps).toEqual([1, 2]);
-    expect(partition.nodes).toBe(nodes);
+    expect(partition.days).toBe(daysOf(nodes));
     expect(partition.days.map((d) => d.dayMs)).toEqual([
       day(8, 7).getTime(),
       day(8, 2).getTime(),

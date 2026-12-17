@@ -12,20 +12,20 @@ import { loreBranchListEntry } from "../../state/slices/branchesSlice";
 import { loreRevisionHistoryBatch } from "../../state/slices/revisionsSlice";
 import { rootReducer } from "../../state/store";
 import { createBranchStateController } from "../../utils/graph/branchStateController";
-import { cullGraph } from "../../utils/graph/culling";
+import { cullCompactGraph } from "../../utils/graph/compactCull";
 import { GraphLayoutProviderConnected } from "../GraphLayoutProviderConnected/GraphLayoutProviderConnected";
 import { BranchStateControllerContext } from "../GraphViewport/BranchStateControllerContext";
 
 import type { IRevisionMetadata } from "../../state/actions/revisionHistory";
-import type * as culling from "../../utils/graph/culling";
+import type * as compactCull from "../../utils/graph/compactCull";
 import type {
   LoreBranchListEntryEventData,
   LoreRevisionHistoryEntryEventData,
 } from "@lore-vcs/sdk/types/events";
 
-vi.mock("../../utils/graph/culling", async (importOriginal) => {
-  const actual = await importOriginal<typeof culling>();
-  return { ...actual, cullGraph: vi.fn(actual.cullGraph) };
+vi.mock("../../utils/graph/compactCull", async (importOriginal) => {
+  const actual = await importOriginal<typeof compactCull>();
+  return { ...actual, cullCompactGraph: vi.fn(actual.cullCompactGraph) };
 });
 
 const ZERO_REVISION_ID = "0".repeat(64);
@@ -116,7 +116,7 @@ describe("RevisionsGraphConnected culling cadence", () => {
   });
 
   beforeEach(() => {
-    vi.mocked(cullGraph).mockClear();
+    vi.mocked(cullCompactGraph).mockClear();
   });
 
   const setup = () => {
@@ -129,7 +129,7 @@ describe("RevisionsGraphConnected culling cadence", () => {
       viewport: { x: number; y: number; scale: number },
       dimensions = BASE_DIMENSIONS
     ) => view.rerender(graphElement(store, controller, viewport, dimensions));
-    const culls = () => vi.mocked(cullGraph).mock.calls.length;
+    const culls = () => vi.mocked(cullCompactGraph).mock.calls.length;
     return { store, rerenderWith, culls };
   };
 

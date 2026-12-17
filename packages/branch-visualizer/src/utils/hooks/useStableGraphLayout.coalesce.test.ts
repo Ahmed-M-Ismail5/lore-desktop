@@ -9,6 +9,7 @@ import { act, renderHook } from "@testing-library/react";
 
 import { useStableGraphLayout } from "./useStableGraphLayout";
 import * as graphLayoutModule from "../graph/graphLayout";
+import { materializeGraphView } from "../graph/graphView";
 
 import type { IRevisionMetadata } from "../../state/actions/revisionHistory";
 import type { IBranchListEntry } from "../../state/selectors/selectBranches";
@@ -88,7 +89,9 @@ describe("useStableGraphLayout coalescing", () => {
     });
     const callsAfterSettle = spy.mock.calls.length;
     expect(callsAfterSettle).toBeLessThan(5);
-    expect(Object.keys(result.current.nodes).length).toBeGreaterThanOrEqual(10);
+    expect(
+      Object.keys(materializeGraphView(result.current).nodes).length
+    ).toBeGreaterThanOrEqual(10);
   });
 
   it("does not rebuild per tick for 2000 branches and stays fast", () => {
@@ -112,7 +115,14 @@ describe("useStableGraphLayout coalescing", () => {
 
     expect(spy.mock.calls.length).toBeLessThan(ticks + 1);
     expect(performance.now() - start).toBeLessThan(15000);
-    expect(result.current.nodes).toBeDefined();
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    const revisionIds = Object.keys(
+      materializeGraphView(result.current).nodes
+    ).filter((id) => id.startsWith("r-"));
+    expect(revisionIds).toHaveLength(200 * (ticks + 1));
   });
 
   it("applies immediately when sourceKey changes even if branch and revision counts grow", () => {
@@ -166,6 +176,6 @@ describe("useStableGraphLayout coalescing", () => {
       sourceKey: "repo-b",
     });
     expect(spy).toHaveBeenCalledTimes(2);
-    expect(result.current.nodes["r-b4"]).toBeDefined();
+    expect(materializeGraphView(result.current).nodes["r-b4"]).toBeDefined();
   });
 });

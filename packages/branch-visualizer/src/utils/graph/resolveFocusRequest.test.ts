@@ -6,7 +6,10 @@ import { describe, expect, it } from "vitest";
 import { resolveFocusRequest } from "./resolveFocusRequest";
 import { GraphNodeType } from "../../types/types";
 
-import type { IResolveFocusRequestArgs } from "./resolveFocusRequest";
+import type {
+  INodeLookup,
+  IResolveFocusRequestArgs,
+} from "./resolveFocusRequest";
 import type { TGraphNode } from "../../types/types";
 
 const revisionNode = (id: string, branchId: string, x: number) =>
@@ -32,6 +35,21 @@ const labelNode = (branchId: string, x: number) =>
 const lookup = <T>(entries: Record<string, T>) =>
   Object.assign(Object.create(null) as Record<string, T>, entries);
 
+// The record semantics the resolver had before it took a lookup.
+const nodeLookup = (nodes: Record<string, TGraphNode>): INodeLookup => ({
+  get: (nodeId) => nodes[nodeId],
+  head: (branchId) => {
+    let head: TGraphNode | undefined;
+    let label: TGraphNode | undefined;
+    for (const node of Object.values(nodes)) {
+      if (node.branchId !== branchId) continue;
+      if (node.type === GraphNodeType.BRANCH_LABEL) label = node;
+      else if (!head || node.x > head.x) head = node;
+    }
+    return head ?? label;
+  },
+});
+
 const base = (
   overrides: Partial<IResolveFocusRequestArgs> = {}
 ): IResolveFocusRequestArgs => ({
@@ -42,7 +60,7 @@ const base = (
     local: { b1: { r1: {}, r2: {} }, b2: { s1: {} } },
     remote: {},
   },
-  nodes: lookup({
+  nodes: nodeLookup({
     r1: revisionNode("r1", "b1", 0),
     r2: revisionNode("r2", "b1", 100),
     s1: revisionNode("s1", "b2", 50),
@@ -100,7 +118,7 @@ describe("resolveFocusRequest", () => {
   it("a revision loaded under the remote list counts as loaded", () => {
     const args = withRequest("b1", "r9", {
       revisionLists: { local: {}, remote: { b1: { r9: {} } } },
-      nodes: lookup({ r9: revisionNode("r9", "b1", 5) }),
+      nodes: nodeLookup({ r9: revisionNode("r9", "b1", 5) }),
     });
 
     expect(resolveFocusRequest(args)).toMatchObject({
@@ -229,9 +247,7 @@ describe("resolveFocusRequest", () => {
 
   it("waits when the lane exists but the target node has not been laid out", () => {
     expect(
-      resolveFocusRequest(
-        withRequest("b1", "r1", { nodes: lookup<TGraphNode>({}) })
-      )
+      resolveFocusRequest(withRequest("b1", "r1", { nodes: nodeLookup({}) }))
     ).toEqual({ type: "wait" });
   });
 

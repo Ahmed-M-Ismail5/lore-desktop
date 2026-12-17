@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useContext, useLayoutEffect, useMemo } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { useAppSelector } from "../../state/hooks";
 import {
@@ -12,6 +18,8 @@ import { selectRevealedArchivedBranchIds } from "../../state/selectors/selectRev
 import { selectRevisions } from "../../state/selectors/selectRevisions";
 import { selectCurrentUser } from "../../state/selectors/selectUsers";
 import { findEffectiveSyncedBranchId } from "../../utils/findEffectiveSyncedBranchId";
+import { DEFAULT_LABEL_INTERVAL } from "../../utils/graph/constants";
+import { useContentStableBranches } from "../../utils/hooks/useContentStableBranches";
 import { useStableGraphLayout } from "../../utils/hooks/useStableGraphLayout";
 import {
   recordGraphRenderCommitted,
@@ -19,12 +27,15 @@ import {
 } from "../../utils/revisionFetchTelemetry";
 
 import type { RootState } from "../../state/store";
-import type { buildGraphLayout } from "../../utils/graph/graphLayout";
+import type { IGraphView } from "../../utils/graph/graphView";
 import type { PropsWithChildren } from "react";
 
-type TGraphStructure = ReturnType<typeof buildGraphLayout>;
-
-const GraphLayoutContext = createContext<TGraphStructure | null>(null);
+const GraphLayoutContext = createContext<IGraphView | null>(null);
+// The renderer's current label interval (it follows the viewport width); a
+// build reads it when sent so its labels usually need no main-thread pass.
+const LabelIntervalContext = createContext<{ current: number }>({
+  current: DEFAULT_LABEL_INTERVAL,
+});
 
 interface IGraphLayoutProviderProps {
   reuseLanes?: boolean;
@@ -37,7 +48,7 @@ export const GraphLayoutProviderConnected = ({
   recordGraphRenderStarted();
   useLayoutEffect(recordGraphRenderCommitted);
 
-  const branches = useAppSelector(selectBranches);
+  const branches = useContentStableBranches(useAppSelector(selectBranches));
   const revisions = useAppSelector(selectRevisions);
   const currentUser = useAppSelector(selectCurrentUser);
   const currentBranchId = useAppSelector(selectCurrentBranchId);
@@ -74,6 +85,7 @@ export const GraphLayoutProviderConnected = ({
     [currentBranchId, branches, archivedBranches]
   );
 
+  const labelIntervalRef = useRef(DEFAULT_LABEL_INTERVAL);
   const graphStructure = useStableGraphLayout(
     revisions,
     branches,
@@ -85,17 +97,20 @@ export const GraphLayoutProviderConnected = ({
     currentRevisionId,
     reuseLanes,
     layoutAnchorNodeId,
-    layoutSourceKey
+    layoutSourceKey,
+    labelIntervalRef
   );
 
   return (
-    <GraphLayoutContext.Provider value={graphStructure}>
-      {children}
-    </GraphLayoutContext.Provider>
+    <LabelIntervalContext.Provider value={labelIntervalRef}>
+      <GraphLayoutContext.Provider value={graphStructure}>
+        {children}
+      </GraphLayoutContext.Provider>
+    </LabelIntervalContext.Provider>
   );
 };
 
-export const useGraphLayoutContext = (): TGraphStructure => {
+export const useGraphLayoutContext = (): IGraphView => {
   const graphStructure = useContext(GraphLayoutContext);
   if (graphStructure === null) {
     throw new Error(
@@ -103,4 +118,11 @@ export const useGraphLayoutContext = (): TGraphStructure => {
     );
   }
   return graphStructure;
+};
+
+export const useReportLabelInterval = (labelInterval: number): void => {
+  const labelIntervalRef = useContext(LabelIntervalContext);
+  useLayoutEffect(() => {
+    labelIntervalRef.current = labelInterval;
+  }, [labelIntervalRef, labelInterval]);
 };

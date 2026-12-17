@@ -2,16 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { applyPatch } from "./applyPatch";
-import { groupNodesByDay } from "./groupNodesByDay";
 import { walkDays } from "./walkDays";
 
 import type { IDayGroup } from "./groupNodesByDay";
 import type { IDateBucket } from "./walkDays";
-import type { TGraphNode } from "../../types/types";
 
 export interface IDateAxisPartition {
   buckets: IDateBucket[];
-  nodes: Record<string, TGraphNode>;
   days: IDayGroup[];
   scale: number;
   locale: string;
@@ -42,14 +39,12 @@ const holdsEveryDayOf = (days: IDayGroup[], previous: IDayGroup[]) => {
 };
 
 export const nextDateAxisPartition = (
-  nodes: Record<string, TGraphNode>,
+  days: IDayGroup[],
   scale: number,
   locale: string,
   viewDeps: readonly unknown[] = [],
   previous: IDateAxisPartition | null = null
 ): IDateAxisPartition => {
-  const days =
-    previous?.nodes === nodes ? previous.days : groupNodesByDay(nodes);
   const canPatch =
     previous !== null &&
     previous.scale === scale &&
@@ -61,7 +56,6 @@ export const nextDateAxisPartition = (
     buckets: canPatch
       ? applyPatch(previous, days, scale, locale)
       : walkDays(days, scale, locale),
-    nodes,
     days,
     scale,
     locale,

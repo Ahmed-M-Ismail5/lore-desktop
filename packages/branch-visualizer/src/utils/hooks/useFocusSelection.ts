@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
+
+import { useStableCallback } from "./useStableCallback";
 
 import type { IBranchStateController } from "../graph/branchStateController";
 import type { IBranchRenderRecord } from "../graph/renderTypes";
@@ -21,11 +23,8 @@ export const useFocusSelection = (
     controller.setSelected(selectedBranchIdRef.current);
   }, [controller, branchRecords]);
 
-  return useCallback(
-    (branchId: string) => {
-      selectedBranchIdRef.current = branchId;
-      controller?.setSelected(branchId);
-    },
-    [controller]
-  );
+  return useStableCallback((branchId: string) => {
+    selectedBranchIdRef.current = branchId;
+    controller?.setSelected(branchId);
+  });
 };

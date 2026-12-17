@@ -553,3 +553,90 @@ describe("BranchSidebar — large list virtualization", () => {
     expect(screen.getByText("child-000")).toBeTruthy();
   });
 });
+
+describe("BranchSidebar — horizontal scrolling for deep nesting", () => {
+  it("sizes the list to its widest row so the scroller can overflow", () => {
+    const names = ["a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e"];
+    const branches = names.map((name, i) =>
+      live(name, i > 0 ? names[i - 1] : undefined)
+    );
+    const { container } = render(
+      <BranchSidebar
+        branches={branches}
+        archivedBranches={[]}
+        usersById={{}}
+        busyBranchId={null}
+        selectedBranchId={null}
+        revealRequest={null}
+        onSelectBranch={vi.fn()}
+      />
+    );
+    const list = container.querySelector("ul");
+    expect(list).not.toBeNull();
+    expect(list?.style.minWidth).toBe("max-content");
+  });
+
+  it("renders a deep leaf once its ancestors are expanded", () => {
+    const names = ["a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e"];
+    const branches = names.map((name, i) =>
+      live(name, i > 0 ? names[i - 1] : undefined)
+    );
+    render(<BranchSidebar branches={branches} onFocusBranch={vi.fn()} />);
+    for (const n of ["a", "a/b", "a/b/c", "a/b/c/d"]) {
+      const btn = screen.queryByLabelText(`Expand ${n}`);
+      if (btn) fireEvent.click(btn);
+    }
+    expect(screen.getByText("a/b/c/d/e")).toBeTruthy();
+  });
+
+  it("keeps the width floor constant while the window scrolls", () => {
+    const longName = "a".repeat(80);
+    const branches = [
+      live("main"),
+      ...Array.from({ length: 250 }, (_, i) =>
+        live(i === 0 ? longName : `child-${i}`, "main")
+      ),
+    ];
+    const { container } = render(
+      <div style={{ height: 300, overflow: "auto" }}>
+        <BranchSidebar branches={branches} onFocusBranch={vi.fn()} />
+      </div>
+    );
+    const floorWidth = () =>
+      container.querySelector<HTMLElement>(
+        '[data-testid="branch-list-width-floor"]'
+      )?.style.width;
+    expect(screen.getByText(longName)).toBeTruthy();
+    const before = floorWidth();
+    const scroller = container.firstElementChild as HTMLElement;
+    Object.defineProperty(scroller, "clientHeight", { value: 300 });
+    act(() => {
+      scroller.scrollTop = 28 * 200;
+      fireEvent.scroll(scroller);
+    });
+    expect(screen.queryByText(longName)).toBeNull();
+    expect(before).toBeTruthy();
+    expect(floorWidth()).toBe(before);
+  });
+
+  it("keeps a width floor in virtualized lists independent of the mounted window", () => {
+    const longName = "x".repeat(80);
+    const branches = [
+      live("main"),
+      ...Array.from({ length: 250 }, (_, i) =>
+        live(i === 249 ? longName : `child-${i}`, "main")
+      ),
+    ];
+    const { container } = render(
+      <BranchSidebar branches={branches} onFocusBranch={vi.fn()} />
+    );
+    expect(screen.queryByText(longName)).toBeNull();
+    const floor = container.querySelector<HTMLElement>(
+      '[data-testid="branch-list-width-floor"]'
+    );
+    expect(floor).not.toBeNull();
+    expect(parseInt(floor?.style.width ?? "0", 10)).toBeGreaterThan(
+      longName.length * 8
+    );
+  });
+});

@@ -6,11 +6,8 @@ import { memo, type CSSProperties, type JSX } from "react";
 
 import { useBranchExplorerTranslation } from "../i18n";
 
-// Sticky so the toggle stays reachable while a long branch list scrolls under it.
 const containerStyle: CSSProperties = {
-  position: "sticky",
-  top: 0,
-  zIndex: 1,
+  flexShrink: 0,
   padding: "8px 12px",
   background: themeVars.color.background.default,
 };

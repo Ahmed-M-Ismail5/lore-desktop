@@ -152,7 +152,18 @@ const bodyStyle: CSSProperties = { display: "flex", flex: 1, minHeight: 0 };
 const sidebarStyle: CSSProperties = {
   width: 280,
   borderRight: `1px solid ${themeVars.color.border.subtle}`,
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
+};
+
+// The remote toggle sits outside this scroller so horizontal scrolling never
+// moves it; `position: relative` makes the list's offsetTop scroller-relative.
+const sidebarScrollerStyle: CSSProperties = {
+  flex: 1,
+  minHeight: 0,
   overflow: "auto",
+  position: "relative",
 };
 
 // Own stacking context: the visualizer's loading overlay (z-index 100) would
@@ -766,19 +777,24 @@ export default function BranchExplorerPage(): JSX.Element {
               onSetRemoteEnabled={onSetRemoteEnabled}
             />
           ) : null}
-          <BranchSidebar
-            branches={branches}
-            archivedBranches={archivedBranches}
-            usersById={usersById}
-            busyBranchId={mutatingBranchId}
-            selectedBranchId={selectedBranchId}
-            revealRequest={revealRequest}
-            onSelectBranch={setSelectedBranchId}
-            onFocusBranch={handleFocusBranch}
-            onSwitchBranch={handleSwitchBranch}
-            onMergeBranch={handleMergeBranch}
-            onRequestDelete={handleRequestDelete}
-          />
+          <div
+            data-testid="branch-explorer-sidebar-scroller"
+            style={sidebarScrollerStyle}
+          >
+            <BranchSidebar
+              branches={branches}
+              archivedBranches={archivedBranches}
+              usersById={usersById}
+              busyBranchId={mutatingBranchId}
+              selectedBranchId={selectedBranchId}
+              revealRequest={revealRequest}
+              onSelectBranch={setSelectedBranchId}
+              onFocusBranch={handleFocusBranch}
+              onSwitchBranch={handleSwitchBranch}
+              onMergeBranch={handleMergeBranch}
+              onRequestDelete={handleRequestDelete}
+            />
+          </div>
         </div>
         <SidebarResizeHandle sidebarRef={sidebarRef} />
         <div

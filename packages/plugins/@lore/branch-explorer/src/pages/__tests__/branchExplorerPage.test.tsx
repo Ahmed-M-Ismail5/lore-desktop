@@ -782,6 +782,31 @@ describe("BranchExplorerPage", () => {
   });
 
   // An empty bridge settles as a repo with no revisions, so no loading overlay remains.
+  it("lets the branch sidebar scroll horizontally and vertically", async () => {
+    const { bridge } = makeBridge();
+
+    await act(async () => {
+      renderWithBridge(<BranchExplorerPage />, bridge);
+    });
+
+    const scroller = screen.getByTestId("branch-explorer-sidebar-scroller");
+    expect(scroller.style.overflow).toBe("auto");
+    expect(screen.getByLabelText("Branch list").style.overflow).toBe("hidden");
+  });
+
+  it("keeps the remote toggle outside the horizontal scroller", async () => {
+    const { bridge } = makeBridge();
+
+    await act(async () => {
+      renderWithBridge(<BranchExplorerPage />, bridge);
+    });
+
+    const scroller = screen.getByTestId("branch-explorer-sidebar-scroller");
+    const toggle = screen.getByRole("button", { name: "Remote" });
+    expect(scroller.contains(toggle)).toBe(false);
+    expect(screen.getByLabelText("Branch list").contains(toggle)).toBe(true);
+  });
+
   it("isolates the visualizer pane so its overlays cannot stack above host menus", async () => {
     const { bridge } = makeBridge();
 

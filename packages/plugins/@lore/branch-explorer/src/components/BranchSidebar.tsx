@@ -40,6 +40,9 @@ const BADGE_GAP = 8;
 const VIRTUAL_ROW_HEIGHT = 28;
 const VIRTUAL_OVERSCAN = 12;
 const VIRTUALIZE_THRESHOLD = 100;
+const ESTIMATED_CHAR_WIDTH = 8;
+const ESTIMATED_WIDE_CHAR_WIDTH = 18;
+const ROW_TRAILING_ALLOWANCE = 72;
 
 // Accent is reserved for the selected/focused row; right-click greys the
 // row, matching the host file tree.
@@ -53,8 +56,12 @@ const CONTEXT_BACKGROUND = themeVars.color.neutral[400];
 
 const LIST_VERTICAL_PADDING = 4;
 
+// max-content keeps deeply indented rows from shrinking into ellipsis, so the
+// sidebar scroller overflows horizontally; rows still fill the list width.
+// Virtualized lists add a width-floor row so the range ignores the mounted window.
 const listStyle: CSSProperties = {
   listStyle: "none",
+  minWidth: "max-content",
   margin: 0,
   padding: `${LIST_VERTICAL_PADDING}px 0`,
 };
@@ -198,6 +205,37 @@ function currentBranchAncestorKeys(
   return keys;
 }
 
+// Over-estimates on purpose: an undershoot lets the list shrink and clamp
+// scrollLeft when the widest row unmounts. Non-ASCII and capital M/W can be
+// far wider than the average glyph.
+function estimateLabelWidth(label: string): number {
+  let w = 0;
+  for (const ch of label) {
+    w +=
+      ch.charCodeAt(0) > 127 || ch === "M" || ch === "W"
+        ? ESTIMATED_WIDE_CHAR_WIDTH
+        : ESTIMATED_CHAR_WIDTH;
+  }
+  return w;
+}
+
+function revealLabelHorizontally(scroller: HTMLElement, row: Element) {
+  // The cluster stretches across the row; the text is its first child and
+  // is sized to the name.
+  const label = row.querySelector("[data-branch-label]")?.firstElementChild;
+  if (!label) return;
+  // Exclude the border and any vertical scrollbar from the visible edges.
+  const rect = scroller.getBoundingClientRect();
+  const viewLeft = rect.left + scroller.clientLeft;
+  const viewRight = viewLeft + scroller.clientWidth;
+  const box = label.getBoundingClientRect();
+  if (box.left < viewLeft) {
+    scroller.scrollLeft += box.left - viewLeft;
+  } else if (box.right > viewRight) {
+    scroller.scrollLeft += Math.min(box.right - viewRight, box.left - viewLeft);
+  }
+}
+
 export interface BranchSidebarProps {
   readonly branches: readonly BranchInfo[];
   // Locally-deleted tombstones; each live orphan nests under an
@@ -278,6 +316,7 @@ export function BranchSidebar({
   // Seq of the last request served, so later renders (branch updates, user
   // toggles) never scroll again.
   const servedRevealSeqRef = useRef<number | null>(null);
+  const pendingHorizontalRevealRef = useRef<string | null>(null);
   const [scrollWindow, setScrollWindow] = useState({
     scrollTop: 0,
     viewportHeight: 0,
@@ -288,6 +327,20 @@ export function BranchSidebar({
     [tree, expanded, revealedKeys]
   );
   const shouldVirtualize = flatRows.length >= VIRTUALIZE_THRESHOLD;
+  const virtualWidthFloor = useMemo(() => {
+    if (!shouldVirtualize) return 0;
+    let floor = 0;
+    for (const row of flatRows) {
+      const w =
+        ROW_PADDING_X * 2 +
+        row.depth * ROW_INDENT_PER_DEPTH +
+        TWISTY_WIDTH +
+        estimateLabelWidth(row.node.label) +
+        ROW_TRAILING_ALLOWANCE;
+      if (w > floor) floor = w;
+    }
+    return floor;
+  }, [flatRows, shouldVirtualize]);
 
   useEffect(() => {
     if (!shouldVirtualize) {
@@ -365,18 +418,36 @@ export function BranchSidebar({
           scroller.scrollTop = Math.max(0, rowBottom - scroller.clientHeight);
         }
       }
+      pendingHorizontalRevealRef.current = revealRequest.branchId;
       return;
     }
     // Compared by value rather than built into a selector: ids are not
     // guaranteed selector-safe.
     const rows = listRef.current?.querySelectorAll("[data-branch-row-id]");
-    Array.from(rows ?? [])
-      .find(
-        (row) =>
-          row.getAttribute("data-branch-row-id") === revealRequest.branchId
-      )
-      ?.scrollIntoView({ block: "nearest" });
+    const target = Array.from(rows ?? []).find(
+      (row) => row.getAttribute("data-branch-row-id") === revealRequest.branchId
+    );
+    if (!target) return;
+    // The full-width row never needs horizontal scrolling for the browser, so
+    // the label is aligned separately.
+    target.scrollIntoView({ block: "nearest" });
+    const scroller = listRef.current?.parentElement;
+    if (scroller) revealLabelHorizontally(scroller, target);
   }, [revealRequest, tree, expanded, revealedKeys, shouldVirtualize, flatRows]);
+
+  // Runs every render: the target row mounts only after the vertical scroll
+  // updates the virtual window, so wait until its label exists.
+  useLayoutEffect(() => {
+    const branchId = pendingHorizontalRevealRef.current;
+    const scroller = listRef.current?.parentElement;
+    if (!branchId || !scroller) return;
+    const row = Array.from(
+      listRef.current?.querySelectorAll("[data-branch-row-id]") ?? []
+    ).find((el) => el.getAttribute("data-branch-row-id") === branchId);
+    if (!row) return;
+    pendingHorizontalRevealRef.current = null;
+    revealLabelHorizontally(scroller, row);
+  });
 
   const handleFocus = useCallback(
     (branch: BranchInfo) => {
@@ -443,7 +514,9 @@ export function BranchSidebar({
   let virtualEnd = flatRows.length;
   let topSpacerHeight = 0;
   let bottomSpacerHeight = 0;
+  let widthFloor = 0;
   if (shouldVirtualize) {
+    widthFloor = virtualWidthFloor;
     const viewport = scrollWindow.viewportHeight || 600;
     const listTop = listRef.current?.offsetTop ?? 0;
     const localScrollTop = Math.max(
@@ -468,6 +541,11 @@ export function BranchSidebar({
       <ul style={listStyle} ref={listRef}>
         {shouldVirtualize ? (
           <>
+            <li
+              aria-hidden
+              data-testid="branch-list-width-floor"
+              style={{ height: 0, width: widthFloor, listStyle: "none" }}
+            />
             {topSpacerHeight > 0 ? (
               <li
                 aria-hidden
@@ -765,7 +843,7 @@ const BranchTreeRow = memo(function BranchTreeRow({
       ) : (
         <div aria-hidden style={twistyContainerStyle} />
       )}
-      <div style={labelClusterStyle}>
+      <div data-branch-label style={labelClusterStyle}>
         <Text variant="uiSM" overflow="ellipsis" noWrap style={labelTextStyle}>
           {node.label}
         </Text>

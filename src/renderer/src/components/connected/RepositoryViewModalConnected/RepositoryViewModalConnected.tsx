@@ -334,6 +334,7 @@ export const RepositoryViewModalConnected = ({
   const [checkError, setCheckError] = useState<string | null>(null);
   const [localChangesUnchecked, setLocalChangesUnchecked] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
+  const [changesFound, setChangesFound] = useState(0);
   const [isApplying, setIsApplying] = useState(false);
   const [applyError, setApplyError] = useState<ApplyErrorState | null>(null);
   const [isResumedApply, setIsResumedApply] = useState(false);
@@ -434,8 +435,8 @@ export const RepositoryViewModalConnected = ({
   // started (debounce delay, or overlap) can tell it's stale and skip
   // applying its result over a fresher one.
   const checkGenerationRef = useRef(0);
-  // The local-changes scan a newer check replaces is aborted, not left to run.
-  const inFlightLocalChangesRef = useRef<{ abort: () => void } | null>(null);
+  // The calls of a check a newer one replaces are aborted, not left to run.
+  const inFlightChecksRef = useRef<{ abort: () => void } | null>(null);
 
   // Core of the pre-apply checks, extracted so handleApply can also run it
   // immediately and undebounced, right before Apply fires — the debounced
@@ -474,7 +475,8 @@ export const RepositoryViewModalConnected = ({
       const droppedFolders = isUnrepresentable
         ? []
         : parsedDroppedFolders.filter((folder) => !isAlreadyOutOfView(folder));
-      inFlightLocalChangesRef.current?.abort();
+      inFlightChecksRef.current?.abort();
+      setChangesFound(0);
       const localChangesCheck = dispatch(
         loreRepositoryViewCheckLocalChanges({
           repositoryPath,
@@ -483,21 +485,33 @@ export const RepositoryViewModalConnected = ({
           scanEverything: isUnrepresentable || scanEverything,
         })
       );
-      inFlightLocalChangesRef.current = localChangesCheck;
+      const dryRun = dispatch(
+        loreRepositoryViewDryRun({
+          repositoryPath,
+          revision,
+          viewRules: rules,
+          // revisionSync (called directly, not via loreRevisionSync)
+          // acquires the remote resolving the target — dials the
+          // lores://localhost placeholder and hangs otherwise (redux.md).
+          offline: isLocalOnly,
+          onChangesFound: (count) => {
+            if (generation === checkGenerationRef.current) {
+              setChangesFound(count);
+            }
+          },
+        })
+      );
+      const inFlightChecks = {
+        abort: () => {
+          localChangesCheck.abort();
+          dryRun.abort();
+        },
+      };
+      inFlightChecksRef.current = inFlightChecks;
       try {
         const [{ changes, tooLargeToCheck }, summary] = await Promise.all([
           localChangesCheck.unwrap(),
-          dispatch(
-            loreRepositoryViewDryRun({
-              repositoryPath,
-              revision,
-              viewRules: rules,
-              // revisionSync (called directly, not via loreRevisionSync)
-              // acquires the remote resolving the target — dials the
-              // lores://localhost placeholder and hangs otherwise (redux.md).
-              offline: isLocalOnly,
-            })
-          ).unwrap(),
+          dryRun.unwrap(),
         ]);
         if (generation !== checkGenerationRef.current) {
           return { status: "stale" };
@@ -528,9 +542,9 @@ export const RepositoryViewModalConnected = ({
         setCheckError(message);
         return { status: "error", message };
       } finally {
-        localChangesCheck.abort();
-        if (inFlightLocalChangesRef.current === localChangesCheck) {
-          inFlightLocalChangesRef.current = null;
+        inFlightChecks.abort();
+        if (inFlightChecksRef.current === inFlightChecks) {
+          inFlightChecksRef.current = null;
         }
         if (generation === checkGenerationRef.current) setIsChecking(false);
       }
@@ -574,7 +588,7 @@ export const RepositoryViewModalConnected = ({
   useLayoutEffect(() => {
     return () => {
       checkGenerationRef.current += 1;
-      inFlightLocalChangesRef.current?.abort();
+      inFlightChecksRef.current?.abort();
     };
   }, []);
 
@@ -588,7 +602,7 @@ export const RepositoryViewModalConnected = ({
   useLayoutEffect(() => {
     if (!isOpen) {
       checkGenerationRef.current += 1;
-      inFlightLocalChangesRef.current?.abort();
+      inFlightChecksRef.current?.abort();
     }
   }, [isOpen]);
 
@@ -601,8 +615,9 @@ export const RepositoryViewModalConnected = ({
     // A prior error (and Retry label) described the request that failed,
     // not whatever's edited next.
     setApplyError(null);
+    setChangesFound(0);
     if (!hasChanges) {
-      inFlightLocalChangesRef.current?.abort();
+      inFlightChecksRef.current?.abort();
       setIsChecking(false);
       setLocalChanges(null);
       setLocalChangesUnchecked(false);
@@ -960,7 +975,11 @@ export const RepositoryViewModalConnected = ({
         <div css={footerContentStyle}>
           <ProgressIndicator aria-label={t("repositoryView.footer.checking")} />
           <Text variant="paragraphSM">
-            {t("repositoryView.footer.checking")}
+            {changesFound > 0
+              ? t("repositoryView.footer.checkingFound", {
+                  count: changesFound,
+                })
+              : t("repositoryView.footer.checking")}
           </Text>
         </div>
       );
@@ -1030,6 +1049,7 @@ export const RepositoryViewModalConnected = ({
     hasBlockingLocalChanges,
     hasChanges,
     isChecking,
+    changesFound,
     localChanges,
     localChangesUnchecked,
     t,

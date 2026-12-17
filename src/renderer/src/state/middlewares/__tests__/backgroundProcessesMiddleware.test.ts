@@ -154,12 +154,20 @@ describe("backgroundProcessesMiddleware — clone rows", () => {
       .filter((action) => action?.type?.includes("addBackgroundProcess"))
       .map((action) => action.payload);
 
-  it("adds no running row: the clone command's activity row shows it", async () => {
+  it("adds one running progress row named for the repository, starting at finding files", async () => {
     const { dispatch, invoke } = setup();
 
     await invoke(cloneAction("pending", { repositoryName: "org/my-repo" }));
 
-    expect(addedRows(dispatch)).toEqual([]);
+    expect(addedRows(dispatch)).toEqual([
+      expect.objectContaining({
+        id: "req-1",
+        status: ProcessStatus.RUNNING,
+        messageKey: "clone.toast.cloningRepository",
+        messageParams: { repositoryName: "org/my-repo" },
+        progress: { phase: "discovering" },
+      }),
+    ]);
   });
 
   it("names the repository on the failed row so concurrent clones can be told apart", async () => {
@@ -168,14 +176,14 @@ describe("backgroundProcessesMiddleware — clone rows", () => {
     await invoke(cloneAction("pending", { repositoryName: "org/my-repo" }));
     await invoke(cloneAction("rejected", { repositoryName: "org/my-repo" }));
 
-    expect(addedRows(dispatch)).toEqual([
+    expect(addedRows(dispatch).at(-1)).toEqual(
       expect.objectContaining({
         status: ProcessStatus.FAILED,
         messageKey: "clone.toast.cloningRepository",
         messageParams: { repositoryName: "org/my-repo" },
         errorMessage: "permission denied",
-      }),
-    ]);
+      })
+    );
   });
 
   it("falls back to the generic label without a repository name", async () => {

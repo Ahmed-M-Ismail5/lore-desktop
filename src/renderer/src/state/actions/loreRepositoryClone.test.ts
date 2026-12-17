@@ -3,9 +3,11 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
+import { cancelProgressRowRequest } from "@renderer/utils/progressRowCancel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryClone } from "./loreRepositoryClone";
+import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
 
 import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
 
@@ -230,6 +232,52 @@ describe("loreRepositoryClone transient-failure retry", () => {
   });
 });
 
+describe("loreRepositoryClone Stop during partial-clone cleanup", () => {
+  it.each([
+    { case: "a non-retryable failure", errors: ["Repository not found"] },
+    {
+      case: "the last of its retries",
+      errors: [REPORTED_ERROR, REPORTED_ERROR, REPORTED_ERROR],
+    },
+    { case: "a failed cleanup", errors: [REPORTED_ERROR], cleanupFails: true },
+  ])("ends as a cancellation after $case", async ({ errors, cleanupFails }) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cloneCalls = cloneFailsWith(...errors);
+    let finishCleanup: (() => void) | undefined;
+    cleanupPartialCloneMock.mockImplementation(() =>
+      cloneCalls() < errors.length
+        ? Promise.resolve()
+        : new Promise<void>((resolve, reject) => {
+            finishCleanup = cleanupFails
+              ? () => reject(new Error("Refused to clean up"))
+              : resolve;
+          })
+    );
+
+    // The dock row's Stop: aborting the thunk itself would reject it as an
+    // AbortError on its own, whatever the clone then throws.
+    const promise = loreRepositoryClone({
+      repositoryUrl: REPOSITORY_URL,
+      serverUrl: SERVER_URL,
+      localPath: "/tmp/clone-stop-during-cleanup",
+      showProgress: true,
+    })(
+      vi.fn().mockReturnValue({ unwrap: () => Promise.resolve(undefined) }),
+      vi.fn(),
+      undefined
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(finishCleanup).toBeDefined();
+    cancelProgressRowRequest(promise.requestId);
+    finishCleanup?.();
+    const action = await promise;
+
+    expect(cloneCalls()).toBe(errors.length);
+    expect(action.error?.name).toBe("AbortError");
+  });
+});
+
 describe("loreRepositoryClone argument forwarding", () => {
   it("forwards bare in loreLibArgs and viewRules at the top level", async () => {
     let capturedLoreLibArgs: Record<string, unknown> | undefined;
@@ -326,21 +374,45 @@ describe("loreRepositoryClone argument forwarding", () => {
   });
 });
 
-describe("loreRepositoryClone activity row", () => {
-  const run = () =>
-    loreRepositoryClone({
+describe("loreRepositoryClone progress row", () => {
+  const run = (dispatch = vi.fn(), serverUrl = SERVER_URL) => {
+    dispatch.mockImplementation((action: unknown) =>
+      typeof action === "function"
+        ? { unwrap: () => Promise.resolve(undefined) }
+        : action
+    );
+    const promise = loreRepositoryClone({
       repositoryName: "org/repo",
       repositoryUrl: REPOSITORY_URL,
-      serverUrl: SERVER_URL,
+      serverUrl,
       localPath: "/tmp/clone-progress",
       showProgress: true,
-    })(
-      vi.fn().mockReturnValue({ unwrap: () => Promise.resolve(undefined) }),
-      vi.fn(),
-      undefined
-    );
+    })(dispatch, vi.fn(), undefined);
+    return { promise, requestId: promise.requestId };
+  };
 
-  it("leaves every attempt to the activity row, with only its owner as metadata", async () => {
+  const reportedProgress = (dispatch: ReturnType<typeof vi.fn>) =>
+    dispatch.mock.calls
+      .map(([action]) => action)
+      .filter((action) => setBackgroundProcessProgress.match(action))
+      .map((action) => action.payload);
+
+  const cloneProgress = (count: Record<string, number>) =>
+    ({
+      tag: LoreEventTag.REPOSITORY_CLONE_PROGRESS,
+      data: {
+        count: {
+          fileComplete: 0,
+          fileCount: 0,
+          bytesTransferred: 0,
+          bytesTotal: 0,
+          discoveryComplete: 0,
+          ...count,
+        },
+      },
+    }) as never;
+
+  it("owns every attempt's command, so no activity row duplicates the clone, with only its owner as metadata", async () => {
     vi.useFakeTimers();
     const attempts: Array<{ id: string; owned: boolean; metadata: unknown }> =
       [];
@@ -361,14 +433,182 @@ describe("loreRepositoryClone activity row", () => {
       }
     );
 
-    const promise = run();
+    const { promise } = run();
     await vi.advanceTimersByTimeAsync(5_000);
     await promise;
 
     expect(attempts).toHaveLength(2);
-    expect(attempts.map((a) => a.owned)).toEqual([false, false]);
+    expect(attempts.map((a) => a.owned)).toEqual([true, true]);
     expect(attempts[0].id).not.toBe(attempts[1].id);
     expect(attempts[0].metadata).toEqual({ cloneOwner: expect.any(String) });
     expect(attempts[1].metadata).toEqual(attempts[0].metadata);
+  });
+
+  it("reports finding files, then bytes downloaded, then opening the repository", async () => {
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryClone") {
+          return authOk(options);
+        }
+        options.onEvent?.(cloneProgress({}));
+        options.onEvent?.(
+          cloneProgress({
+            discoveryComplete: 1,
+            fileCount: 20,
+            fileComplete: 5,
+            bytesTransferred: 4_200_000,
+            bytesTotal: 16_300_000,
+          })
+        );
+        options.onEvent?.({
+          tag: LoreEventTag.REPOSITORY_CLONE_END,
+          data: {},
+        } as never);
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const dispatch = vi.fn();
+
+    const { promise, requestId } = run(dispatch);
+    await promise;
+
+    expect(reportedProgress(dispatch)).toEqual([
+      { id: requestId, progress: { phase: "discovering" } },
+      {
+        id: requestId,
+        progress: {
+          phase: "writing",
+          value: 26,
+          filesDone: 5,
+          filesTotal: 20,
+          bytesDone: 4_200_000,
+          bytesTotal: 16_300_000,
+        },
+      },
+      { id: requestId, progress: { phase: "finishing" } },
+      { id: requestId, progress: { phase: "finishing" } },
+    ]);
+  });
+
+  it("stays indeterminate when a clone reports no totals", async () => {
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryClone") {
+          return authOk(options);
+        }
+        options.onEvent?.(cloneProgress({ discoveryComplete: 1 }));
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const dispatch = vi.fn();
+
+    const { promise } = run(dispatch);
+    await promise;
+
+    for (const { progress } of reportedProgress(dispatch)) {
+      expect(progress.value).toBeUndefined();
+    }
+  });
+
+  it("goes back to finding files when a dropped connection restarts the clone", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryClone") {
+          return authOk(options);
+        }
+        if (calls++ > 0) return Promise.resolve({ status: 0 });
+        options.onEvent?.(
+          cloneProgress({
+            discoveryComplete: 1,
+            bytesTransferred: 10,
+            bytesTotal: 100,
+          })
+        );
+        return Promise.reject(new Error(REPORTED_ERROR));
+      }
+    );
+    const dispatch = vi.fn();
+
+    const { promise } = run(dispatch);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await promise;
+
+    expect(reportedProgress(dispatch).map(({ progress }) => progress)).toEqual([
+      expect.objectContaining({ phase: "writing", value: 10 }),
+      { phase: "discovering" },
+      { phase: "finishing" },
+    ]);
+  });
+
+  it("aborts the whole clone from the row's Cancel: kills the attempt and removes the partial clone", async () => {
+    let cloneCommandId: string | undefined;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryClone") {
+          return authOk(options);
+        }
+        cloneCommandId = options.args.commandId;
+        return new Promise((_resolve, reject) => {
+          loreCancelMock.mockImplementation(() =>
+            reject(new Error("aborted (worker terminated)"))
+          );
+        });
+      }
+    );
+
+    const { promise, requestId } = run();
+    await vi.waitFor(() => expect(cloneCommandId).toBeTruthy());
+    cancelProgressRowRequest(requestId);
+    const action = await promise;
+
+    expect(loreCancelMock).toHaveBeenCalledWith(cloneCommandId);
+    expect(loreCancelMock).not.toHaveBeenCalledWith(requestId);
+    expect(cleanupPartialCloneMock).toHaveBeenCalledWith(
+      "/tmp/clone-progress",
+      expect.any(String)
+    );
+    expect((action as { error?: { name?: string } }).error?.name).toBe(
+      "AbortError"
+    );
+  });
+
+  it("aborts from the row's Cancel while sign-in is still pending, without starting a clone", async () => {
+    awaitLoreInvokeMock.mockImplementation(() => new Promise(() => {}));
+
+    // Its own server: the sign-in it leaves pending is shared per server.
+    const { promise, requestId } = run(
+      vi.fn(),
+      "https://pending-sign-in.example.com"
+    );
+    await Promise.resolve();
+    cancelProgressRowRequest(requestId);
+    const action = await promise;
+
+    expect((action as { error?: { name?: string } }).error?.name).toBe(
+      "AbortError"
+    );
+    expect(
+      awaitLoreInvokeMock.mock.calls.some(
+        ([options]) => options.args.loreLibCall === "repositoryClone"
+      )
+    ).toBe(false);
+  });
+
+  it("aborts a retry's backoff from the row's Cancel without waiting it out", async () => {
+    vi.useFakeTimers();
+    const attemptCount = cloneFailsWith(REPORTED_ERROR);
+
+    const { promise, requestId } = run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attemptCount()).toBe(1);
+    cancelProgressRowRequest(requestId);
+    const action = await promise;
+
+    expect(attemptCount()).toBe(1);
+    expect((action as { error?: { name?: string } }).error?.name).toBe(
+      "AbortError"
+    );
   });
 });

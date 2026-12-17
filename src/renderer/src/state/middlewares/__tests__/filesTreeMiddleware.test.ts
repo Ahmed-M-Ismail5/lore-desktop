@@ -550,7 +550,10 @@ describe("filesTreeMiddleware — LOCATION_CHANGE cache guard", () => {
   });
 
   describe("refresh after a repository load", () => {
-    const loadFulfilled = { type: "lore/loadRepository/fulfilled", payload: {} };
+    const loadFulfilled = {
+      type: "lore/loadRepository/fulfilled",
+      payload: {},
+    };
     const replaceCount = (dispatch: ReturnType<typeof vi.fn>) =>
       dispatchedTypes(dispatch).filter((t) => t === replace("/").type).length;
 

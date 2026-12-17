@@ -236,6 +236,7 @@ const listFilesUnwrap = vi.fn();
 
 const checkLocalChangesUnwrap = vi.fn();
 const dryRunUnwrap = vi.fn();
+const dryRunAbort = vi.fn();
 const applyUnwrap = vi.fn();
 
 vi.mock("@renderer/state/actions/loreRepositoryViewListFiles", () => ({
@@ -264,6 +265,7 @@ vi.mock("@renderer/state/actions/loreRepositoryViewDryRun", () => ({
   loreRepositoryViewDryRun: (args: unknown) => ({
     type: "dryRun",
     args,
+    abort: dryRunAbort,
     unwrap: dryRunUnwrap,
   }),
 }));
@@ -344,6 +346,7 @@ beforeEach(() => {
   listFilesUnwrap.mockReset().mockResolvedValue([]);
   checkLocalChangesUnwrap.mockReset().mockResolvedValue([]);
   checkLocalChangesAbort.mockReset();
+  dryRunAbort.mockReset();
   dryRunUnwrap.mockReset().mockResolvedValue({
     addFileCount: 0,
     addByteCount: 0,
@@ -519,6 +522,86 @@ describe("RepositoryViewModalConnected", () => {
     });
 
     expect(checkLocalChangesAbort).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a pending dry run when a newer check replaces it", async () => {
+    // Every check hangs, so only the supersession, not a settled check's
+    // cleanup, can abort the first one.
+    dryRunUnwrap.mockImplementation(() => new Promise(() => {}));
+
+    await act(async () => {
+      renderModal();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(dryRunUnwrap).toHaveBeenCalledTimes(1);
+    });
+    expect(dryRunAbort).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(dryRunUnwrap.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(dryRunAbort).toHaveBeenCalled();
+  });
+
+  it("cancels a pending dry run when the dialog closes while staying mounted", async () => {
+    dryRunUnwrap.mockImplementationOnce(() => new Promise(() => {}));
+
+    const { rerender } = render(
+      <RepositoryViewModalConnected isOpen onClose={onClose} />
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(dryRunUnwrap).toHaveBeenCalledTimes(1);
+    });
+    expect(dryRunAbort).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rerender(
+        <RepositoryViewModalConnected isOpen={false} onClose={onClose} />
+      );
+    });
+
+    expect(dryRunAbort).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the running count of changes the dry run has found while checking", async () => {
+    dryRunUnwrap.mockImplementationOnce(() => new Promise(() => {}));
+
+    await act(async () => {
+      renderModal();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(dryRunUnwrap).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText("repositoryView.footer.checking")).toBeTruthy();
+
+    const dryRunCall = dispatchMock.mock.calls.find(
+      ([action]) => (action as { type?: string })?.type === "dryRun"
+    );
+    const { onChangesFound } = (
+      dryRunCall![0] as { args: { onChangesFound: (count: number) => void } }
+    ).args;
+    await act(async () => {
+      onChangesFound(1240);
+    });
+
+    expect(
+      screen.getByText('repositoryView.footer.checkingFound:{"count":1240}')
+    ).toBeTruthy();
   });
 
   it("aborts a pending local-changes scan when the rules return to the starting view", async () => {

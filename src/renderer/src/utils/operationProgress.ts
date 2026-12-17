@@ -80,6 +80,38 @@ export function nextPushProgress(
   return current;
 }
 
+// Seeded at the clone's /pending and again before each retry: a retry starts
+// from scratch, and advance() never moves a phase back.
+export const initialCloneProgress: SyncProgress = { phase: "discovering" };
+
+// A clone streams one command; its totals are only meaningful once discovery
+// is complete, and CLONE_END is followed by opening the new repository.
+export function nextCloneProgress(
+  current: SyncProgress,
+  event: LoreEvent
+): SyncProgress {
+  if (event.tag === LoreEventTag.REPOSITORY_CLONE_END) {
+    return advance(current, { phase: "finishing" });
+  }
+  if (event.tag !== LoreEventTag.REPOSITORY_CLONE_PROGRESS) return current;
+  const { count } = event.data;
+  if (!count.discoveryComplete) {
+    return advance(current, { phase: "discovering" });
+  }
+  return advance(current, {
+    phase: "writing",
+    value: measuredPercent(
+      count.bytesTransferred,
+      count.bytesTotal,
+      count.fileComplete,
+      count.fileCount
+    ),
+    filesDone: count.fileComplete,
+    filesTotal: count.fileCount,
+    ...bytesFields(count.bytesTransferred, count.bytesTotal),
+  });
+}
+
 // Merge realizes files like a sync, then commits when nothing conflicts; the
 // commit's own counts restart, so it shows as the closing phase.
 export function nextMergeProgress(

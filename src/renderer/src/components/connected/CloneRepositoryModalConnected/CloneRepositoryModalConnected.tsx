@@ -161,6 +161,13 @@ export function CloneRepositoryModalConnected({
   // overwrite a newer attempt's state (same pattern as ViewFilterTree's
   // pinGenerationRef).
   const readGenerationRef = useRef(0);
+  // The remote-revision bare clone shows no dock row, so the dialog cancels it
+  // itself when a newer read replaces it or the dialog closes.
+  const inFlightResolveRef = useRef<{ abort: () => void } | null>(null);
+  const cancelResolve = useCallback(() => {
+    inFlightResolveRef.current?.abort();
+    inFlightResolveRef.current = null;
+  }, []);
   // Raw "Start from" text behind the last read, so an unchanged blur can
   // skip a needless re-read.
   const lastReadRevisionRef = useRef("");
@@ -213,6 +220,7 @@ export function CloneRepositoryModalConnected({
     setRepoOptions([]);
     setIsLoadingRepos(false);
     readGenerationRef.current += 1;
+    cancelResolve();
     lastReadRevisionRef.current = "";
     lastReadRepositoryUrlRef.current = "";
     setReadStatus("idle");
@@ -226,7 +234,15 @@ export function CloneRepositoryModalConnected({
     setStartFromRevision("");
     setTreeSelections(EMPTY_SELECTIONS);
     setChooseFoldersError(undefined);
-  }, [reset]);
+  }, [reset, cancelResolve]);
+
+  useEffect(() => {
+    if (isOpen) return;
+    readGenerationRef.current += 1;
+    cancelResolve();
+  }, [isOpen, cancelResolve]);
+
+  useEffect(() => cancelResolve, [cancelResolve]);
 
   // Resolves {repository, revision} and lists named views before any real
   // clone exists — the data behind the Repository view dropdown's named
@@ -261,13 +277,20 @@ export function CloneRepositoryModalConnected({
 
       const normalizedRevision = normalizeRevisionSpec(revision);
       try {
-        const pin = await dispatch(
+        cancelResolve();
+        const resolve = dispatch(
           loreResolveRemoteRevision({
             repositoryUrl,
             serverUrl,
             revision: normalizedRevision || undefined,
           })
-        ).unwrap();
+        );
+        inFlightResolveRef.current = resolve;
+        const pin = await resolve.unwrap().finally(() => {
+          if (inFlightResolveRef.current === resolve) {
+            inFlightResolveRef.current = null;
+          }
+        });
         if (readGenerationRef.current !== generation) return;
 
         const views = await dispatch(
@@ -340,7 +363,7 @@ export function CloneRepositoryModalConnected({
         setReadStatus("failed");
       }
     },
-    [dispatch, repositoryView, t]
+    [dispatch, repositoryView, t, cancelResolve]
   );
 
   const handleClose = useCallback(() => {
@@ -355,6 +378,7 @@ export function CloneRepositoryModalConnected({
       setIsLoadingRepos(true);
       // A new server invalidates any read for the old server/repository pair.
       readGenerationRef.current += 1;
+      cancelResolve();
       setReadStatus("idle");
       setResolvedTarget(undefined);
       setNamedViews([]);
@@ -373,7 +397,7 @@ export function CloneRepositoryModalConnected({
         setIsLoadingRepos(false);
       }
     },
-    [dispatch, setValue]
+    [dispatch, setValue, cancelResolve]
   );
 
   // repo-prop case: server and repository are already fixed, so reading can

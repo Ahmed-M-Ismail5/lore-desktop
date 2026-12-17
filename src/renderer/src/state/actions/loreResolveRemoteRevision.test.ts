@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreResolveRemoteRevision } from "./loreResolveRemoteRevision";
@@ -186,10 +187,33 @@ describe("loreResolveRemoteRevision", () => {
     // A clone killed mid-flight never produced a valid repository —
     // deleteScratchClone would refuse it; cleanupPartialClone is the one
     // authorised to remove it, under the same commandId the clone ran with.
-    expect(cleanupPartialCloneMock).toHaveBeenCalledWith(
-      SCRATCH_PATH,
-      cloneCommandId
+    await vi.waitFor(() =>
+      expect(cleanupPartialCloneMock).toHaveBeenCalledWith(
+        SCRATCH_PATH,
+        cloneCommandId
+      )
     );
+    expect(deleteScratchCloneMock).not.toHaveBeenCalled();
+  });
+
+  it("never invokes the bare clone when aborted during scratch allocation", async () => {
+    let finishAllocation: (path: string) => void = () => {};
+    createScratchCloneDirectoryMock.mockReturnValueOnce(
+      new Promise<string>((resolve) => (finishAllocation = resolve))
+    );
+
+    const promise = start();
+    await vi.waitFor(() =>
+      expect(createScratchCloneDirectoryMock).toHaveBeenCalled()
+    );
+    promise.abort();
+    finishAllocation(SCRATCH_PATH);
+    const action = await promise;
+
+    expect(loreResolveRemoteRevision.rejected.match(action)).toBe(true);
+    expect(action.error?.name).toBe("AbortError");
+    expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
+    expect(cleanupPartialCloneMock).not.toHaveBeenCalled();
     expect(deleteScratchCloneMock).not.toHaveBeenCalled();
   });
 
@@ -205,9 +229,9 @@ describe("loreResolveRemoteRevision", () => {
     );
 
     const promise = start();
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(resolveRepositoryRevisionMock).toHaveBeenCalled()
+    );
 
     promise.abort();
     const action = await promise;
@@ -217,7 +241,24 @@ describe("loreResolveRemoteRevision", () => {
     // The clone itself succeeded — only the read afterward was aborted — so
     // the scratch directory is a real repository and deleteScratchClone (not
     // cleanupPartialClone) is the one authorised to remove it.
-    expect(deleteScratchCloneMock).toHaveBeenCalledWith(SCRATCH_PATH);
+    await vi.waitFor(() =>
+      expect(deleteScratchCloneMock).toHaveBeenCalledWith(SCRATCH_PATH)
+    );
     expect(cleanupPartialCloneMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the bare clone out of the dock's activity rows while it runs", async () => {
+    let cloneCommandId: string | undefined;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        cloneCommandId = options.args.commandId;
+        return new Promise(() => {});
+      }
+    );
+
+    void start();
+    await vi.waitFor(() => expect(cloneCommandId).toBeTruthy());
+
+    expect(isProgressRowCommand(cloneCommandId!)).toBe(true);
   });
 });

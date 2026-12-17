@@ -231,15 +231,26 @@ export function createSyncProgressReporter(
 }
 
 // Reports deltas of a growing count at most once per window, so requests
-// sharing a row can sum them; flush() sends the remainder on settle.
+// sharing a row can sum them; flush() sends the remainder on settle. With
+// trailing, a delta held back by the window is sent when it closes; cancel()
+// stops that timer and must run when the caller settles or aborts.
 export function createCountReporter(
   report: (delta: number) => void,
-  minIntervalMs = PROGRESS_REPORT_INTERVAL_MS
-): { add: (count: number) => void; flush: () => void } {
+  minIntervalMs = PROGRESS_REPORT_INTERVAL_MS,
+  { trailing = false }: { trailing?: boolean } = {}
+): { add: (count: number) => void; flush: () => void; cancel: () => void } {
   let pending = 0;
   let reportedAt = -Infinity;
+  let trailingTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancel = () => {
+    if (trailingTimer === undefined) return;
+    clearTimeout(trailingTimer);
+    trailingTimer = undefined;
+  };
 
   const flush = () => {
+    cancel();
     if (pending === 0) return;
     const delta = pending;
     pending = 0;
@@ -251,10 +262,21 @@ export function createCountReporter(
       if (count <= 0) return;
       pending += count;
       const now = Date.now();
-      if (now - reportedAt < minIntervalMs) return;
+      const sinceReport = now - reportedAt;
+      if (sinceReport < minIntervalMs) {
+        if (trailing && trailingTimer === undefined) {
+          trailingTimer = setTimeout(() => {
+            trailingTimer = undefined;
+            reportedAt = Date.now();
+            flush();
+          }, minIntervalMs - sinceReport);
+        }
+        return;
+      }
       reportedAt = now;
       flush();
     },
     flush,
+    cancel,
   };
 }

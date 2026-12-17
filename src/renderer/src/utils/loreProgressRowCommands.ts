@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Invoke args carry no requestId, so this is the only link from a Lore command
-// back to the request whose backgroundProcesses toast row already shows it.
+// back to the request whose backgroundProcesses toast row, or dialog, already
+// shows it.
 // Keyed by commandId (runtime-controlled ulid).
 const progressRowCommands: Record<string, true> = Object.create(null);
 

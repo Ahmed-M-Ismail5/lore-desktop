@@ -22,6 +22,7 @@ import {
   awaitLoreInvoke,
   createAbortError,
 } from "@renderer/utils/awaitLoreInvoke";
+import { runProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { ulid } from "ulid";
 
 import { ensureAuthenticated } from "./ensureAuthenticated";
@@ -47,20 +48,28 @@ export const loreResolveRemoteRevision = createAsyncThunk<
     if (signal.aborted) throw createAbortError();
 
     const scratchPath = await window.api.createScratchCloneDirectory();
+    // An abort during allocation fired before the cancel listener below, and
+    // the invoke takes no signal, so the clone would run unowned. The
+    // allocator leaves no clone directory, so there is nothing to clean up.
+    if (signal.aborted) throw createAbortError();
     const commandId = ulid();
     let cloned = false;
     try {
       const onAbort = () => window.api.loreCancel(commandId);
       signal.addEventListener("abort", onAbort);
       try {
-        await awaitLoreInvoke<LoreRepositoryCloneArgs>({
-          args: {
-            commandId,
-            loreLibCall: "repositoryClone",
-            repositoryPath: scratchPath,
-            loreLibArgs: { repositoryUrl, bare: true, revision },
-          },
-        });
+        // The Clone dialog owns this call and cancels it on close or when a
+        // newer read replaces it, so the dock must not show it.
+        await runProgressRowCommand({ commandId, ownsRow: true, signal }, () =>
+          awaitLoreInvoke<LoreRepositoryCloneArgs>({
+            args: {
+              commandId,
+              loreLibCall: "repositoryClone",
+              repositoryPath: scratchPath,
+              loreLibArgs: { repositoryUrl, bare: true, revision },
+            },
+          })
+        );
         cloned = true;
       } catch (err) {
         if (signal.aborted) throw createAbortError();

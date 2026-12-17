@@ -284,7 +284,10 @@ export const ConflictResultMonacoEditor = memo(
         const mayFinalize =
           scheduledRevision === undefined ||
           scheduledRevision === getFileWriteRevision(repositoryId, savePath);
-        const supersedeAtSave = getFileSupersedeRevision(repositoryId, savePath);
+        const supersedeAtSave = getFileSupersedeRevision(
+          repositoryId,
+          savePath
+        );
         // Captures the request so a replay after a failed abort does not
         // depend on the live editor, which may show another file by then.
         const submit = (

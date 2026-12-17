@@ -174,6 +174,9 @@ const revisionHistoryWorkers = new Set<Electron.UtilityProcess>();
 // worker's exit handler, which cannot otherwise tell a requested kill from a
 // crash — this set is what marks their results cancelled rather than failed.
 const cancelRequested = new Set<string>();
+// Dedicated workers cancelled before they spawned: kill() has no process to
+// signal yet, so the kill is issued from the spawn event instead.
+const killOnSpawn = new Set<Electron.UtilityProcess>();
 // Retired workers that still had commands in flight, killed once the last one
 // resolves, with the reason they were retired for.
 const retiring = new Map<Electron.UtilityProcess, WorkerExitReason>();
@@ -333,6 +336,7 @@ function createWorker(
   child.on("spawn", () => {
     info.pid = child.pid;
     spawnCounts[role]++;
+    if (killOnSpawn.delete(child)) killWorker(child, "cancel-kill");
     if (info.pid === undefined) return;
     notifyLifecycle({
       type: "spawn",
@@ -371,11 +375,22 @@ function createWorker(
       // entry leaks whenever both sides flagged the same cancel.
       const managerCancelled = cancelRequested.delete(msg.commandId);
       const cancelled = Boolean(msg.cancelled) || managerCancelled;
-      p.resolve({
-        status: msg.status,
-        errorMessage: msg.errorMessage,
-        ...(cancelled ? { cancelled } : {}),
-      });
+      // A clone that finished despite its cancel-kill must not open the
+      // repository; the kill may also have failed, so resolve here rather than
+      // wait for an exit that may never come.
+      if (dedicated && exitReasons.get(child) === "cancel-kill") {
+        p.resolve({
+          status: 1,
+          errorMessage: "aborted (worker terminated)",
+          cancelled: true,
+        });
+      } else {
+        p.resolve({
+          status: msg.status,
+          errorMessage: msg.errorMessage,
+          ...(cancelled ? { cancelled } : {}),
+        });
+      }
       // A dedicated worker handles exactly one command; retire it now so clone
       // workers don't accumulate.
       if (dedicated) {
@@ -427,6 +442,7 @@ function createWorker(
     retiring.delete(child);
     tainted.delete(child);
     terminating.delete(child);
+    killOnSpawn.delete(child);
     for (const [commandId, owner] of Object.entries(ownerWorker)) {
       if (owner !== child) continue;
       delete ownerWorker[commandId];
@@ -540,7 +556,12 @@ export function cancel(commandId: string, reason?: LoreCancelReason): void {
   if (dedicatedWorkers.has(owner)) {
     // Clone: kill the process so the native clone actually stops. The exit
     // handler resolves the pending as aborted.
-    killWorker(owner, "cancel-kill");
+    if (owner.pid === undefined) {
+      markExitReason(owner, "cancel-kill");
+      killOnSpawn.add(owner);
+    } else {
+      killWorker(owner, "cancel-kill");
+    }
   } else if (revisionHistoryWorkers.has(owner)) {
     // Ask for the graceful stop first: if a sibling command is still wanted the
     // worker must survive, and breaking only this stream is all we can do.

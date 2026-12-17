@@ -142,6 +142,10 @@ function cloneOwnerOf(args: InvokeArguments, senderId: number): string {
 // stream), and only the view that started a command may cancel it.
 const MAX_COMMAND_ID_LENGTH = 256;
 const commandCallers: Record<string, number> = Object.create(null);
+// A cancel that arrives while main is still preparing a command (target
+// confirmation, clone settings, view file) finds no worker to stop, and the
+// renderer sends it only once; remembered here so dispatch is skipped.
+const cancelledBeforeDispatch: Record<string, true> = Object.create(null);
 
 function isUsableCommandId(commandId: unknown): commandId is string {
   return (
@@ -477,6 +481,7 @@ export function initLoreIPC(
         );
       }
       delete commandCallers[rawArgs.commandId];
+      delete cancelledBeforeDispatch[rawArgs.commandId];
       settleHandleWork();
     }
   };
@@ -899,6 +904,8 @@ export function initLoreIPC(
         errorLogMessage = `Not ${isMove ? "moved" : "deleted"}: ${args.repositoryPath} did not respond within ${SOURCE_LOOKUP_TIMEOUT_MS / 1000}s`;
       } else if (refusal) {
         errorLogMessage = refusal;
+      } else if (isCancellable(args) && cancelledBeforeDispatch[commandId]) {
+        cancelled = true;
       } else if (isCancellable(args)) {
         // Run cancellable calls in a worker so they can be killed on quit.
         observe(() => timeline?.mark(commandId, "dispatched"));
@@ -1186,6 +1193,7 @@ export function initLoreIPC(
         return;
       }
       observe(() => observability?.timeline.cancelRequested(commandId));
+      cancelledBeforeDispatch[commandId] = true;
       cancel(commandId, parseLoreCancelReason(reason));
     }
   );

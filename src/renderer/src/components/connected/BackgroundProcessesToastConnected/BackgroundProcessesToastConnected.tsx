@@ -20,6 +20,7 @@ import {
 import { selectLongRunningOperationRows } from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { formatFileSize } from "@renderer/utils/formatFileSize";
+import { cancelProgressRowRequest } from "@renderer/utils/progressRowCancel";
 import { memo, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -82,6 +83,23 @@ const phaseMessageKeys: Record<SyncPhase, string> = {
   finishing: "toast.progress.finishing",
 };
 
+// Phases named for what the operation does, where the sync wording misleads.
+const phaseMessageKeysByType: Record<
+  string,
+  Partial<Record<SyncPhase, string>>
+> = {
+  "lore/repositoryClone": {
+    discovering: "clone.toast.progress.discovering",
+    writing: "clone.toast.progress.downloading",
+    finishing: "clone.toast.progress.opening",
+  },
+};
+
+const phaseMessageKey = (baseType: string, phase: SyncPhase) =>
+  (Object.hasOwn(phaseMessageKeysByType, baseType)
+    ? phaseMessageKeysByType[baseType][phase]
+    : undefined) ?? phaseMessageKeys[phase];
+
 const countMessageKeys: Record<ProgressCountKind, string> = {
   staged: "toast.progress.staged",
   unstaged: "toast.progress.unstaged",
@@ -89,7 +107,11 @@ const countMessageKeys: Record<ProgressCountKind, string> = {
   revisions: "toast.progress.revisions",
 };
 
-function progressDetail(progress: SyncProgress, t: TFunction): string {
+function progressDetail(
+  progress: SyncProgress,
+  baseType: string,
+  t: TFunction
+): string {
   const isMeasuring =
     progress.phase === "writing" || progress.phase === "uploading";
   // Bytes first: when there is a byte total the bar is measured in bytes too.
@@ -110,15 +132,17 @@ function progressDetail(progress: SyncProgress, t: TFunction): string {
       count: progress.processed,
     });
   }
-  return t(phaseMessageKeys[progress.phase]);
+  return t(phaseMessageKey(baseType, progress.phase));
 }
 
 // The FAILED row fills its bar to signal the end of the operation, not 100% of
 // anything; suppressing the formatter keeps "100%" off it.
 const hideProgressValue = () => null;
 
-// Scans run under their requestId as lore commandId, so loreCancel stops them.
-const CANCELLABLE_TYPES = new Set(["lore/repositoryScan"]);
+const CANCELLABLE_TYPES = new Set([
+  "lore/repositoryScan",
+  "lore/repositoryClone",
+]);
 
 const cancelButtonSize = themeVars.size.dimension.px[20];
 // EDS high-density label row height (internal token); the app is high-density globally.
@@ -137,6 +161,13 @@ const cancelButtonStyle: CssProps = {
   width: cancelButtonSize,
 };
 
+// Keeps the elapsed seconds off the percentage on the label row.
+const progressIndicatorStyle: CssProps = {
+  "& > :first-child": {
+    columnGap: spacing(1),
+  },
+};
+
 const progressIndicatorCancellableStyle: CssProps = {
   "& > :first-child": {
     paddingRight: `calc(${cancelButtonSize} + ${spacing(1)})`,
@@ -152,10 +183,10 @@ const CancelProcessButton = memo(function CancelProcessButton({
   // A collapsed row stands for several requests; stop them all.
   const handleClick = useCallback(() => {
     for (const requestId of requestIds) {
-      window.api.loreCancel(requestId);
+      cancelProgressRowRequest(requestId);
     }
   }, [requestIds]);
-  const label = t("filesTree.scanBanner.stop");
+  const label = t("toast.stop");
   return (
     <Tooltip label={label}>
       <IconButton
@@ -235,7 +266,12 @@ export const BackgroundProcessesToastConnected = () => {
         const { progress } = row;
         const isFailed = row.status === ProcessStatus.FAILED;
         const isRunning = row.status === ProcessStatus.RUNNING;
-        const isCancellable = isRunning && CANCELLABLE_TYPES.has(row.baseType);
+        // A finishing clone is opening the repository it already wrote, which
+        // a cancel would not undo.
+        const isCancellable =
+          isRunning &&
+          CANCELLABLE_TYPES.has(row.baseType) &&
+          progress?.phase !== "finishing";
         const label = row.messageKey
           ? t(row.messageKey, row.messageParams)
           : t("toast.defaultText", {
@@ -248,6 +284,7 @@ export const BackgroundProcessesToastConnected = () => {
           >
             <ProgressIndicator
               css={[
+                progressIndicatorStyle,
                 isFailed && progressIndicatorErrorStyle,
                 isCancellable && progressIndicatorCancellableStyle,
               ]}
@@ -271,7 +308,7 @@ export const BackgroundProcessesToastConnected = () => {
             ) : null}
             {progress ? (
               <Text css={progressDetailStyle} variant="uiSM" color="secondary">
-                {progressDetail(progress, t)}
+                {progressDetail(progress, row.baseType, t)}
               </Text>
             ) : null}
             {isFailed ? (

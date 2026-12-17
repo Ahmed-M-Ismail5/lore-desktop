@@ -13,6 +13,7 @@ import {
 } from "./actions/filesTreeLoadFile";
 import { hydrateState } from "./actions/hydrateState";
 import { loreFileWrite } from "./actions/loreFileWrite";
+import { loreRepositoryViewDryRun } from "./actions/loreRepositoryViewDryRun";
 import { resetState } from "./actions/resetState";
 import { scopedStateRestored } from "./actions/scopedStateRestored";
 import { autoUpdatesMiddleware } from "./middlewares/autoUpdatesMiddleware";
@@ -184,6 +185,10 @@ export const store = configureStore({
           loreFileWrite.pending.type,
           loreFileWrite.fulfilled.type,
           loreFileWrite.rejected.type,
+          // Arg carries the onChangesFound callback
+          loreRepositoryViewDryRun.pending.type,
+          loreRepositoryViewDryRun.fulfilled.type,
+          loreRepositoryViewDryRun.rejected.type,
           // Payload contains ReactNode and ReactElement
           addAlertBanner.type,
           // Payload contains ReactNode and function callbacks

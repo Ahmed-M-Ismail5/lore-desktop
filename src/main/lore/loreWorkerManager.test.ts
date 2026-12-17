@@ -21,7 +21,7 @@ import type { InvokeArguments } from "@shared/invoke";
 
 // Fake UtilityProcess: EventEmitter + postMessage/kill/pid.
 class FakeChild extends EventEmitter {
-  pid = 4242;
+  pid: number | undefined = 4242;
   postMessage = vi.fn();
   kill = vi.fn(() => true);
 }
@@ -996,6 +996,41 @@ describe("cancel", () => {
     expect(child.postMessage).not.toHaveBeenCalledWith({
       type: "cancel",
       commandId: "cmd-1",
+    });
+  });
+
+  // A process that has not spawned has nothing for kill() to signal.
+  it("kills a clone worker cancelled before it spawned once it spawns", async () => {
+    const result = runInWorker(cloneArgs(), vi.fn());
+    const child = getChildren()[0];
+    child.pid = undefined;
+    let killedAfterSpawn = false;
+    child.kill.mockImplementation(() => {
+      if (child.pid === undefined) return false;
+      killedAfterSpawn = true;
+      return true;
+    });
+    cancel("cmd-1");
+    child.pid = 4242;
+    child.emit("spawn");
+    expect(killedAfterSpawn).toBe(true);
+    child.emit("exit", 1);
+    await expect(result).resolves.toMatchObject({
+      status: 1,
+      cancelled: true,
+    });
+  });
+
+  // The kill is best-effort: a worker that survives it and finishes the clone
+  // must still settle the command, as a cancel.
+  it("settles a cancel-killed clone as cancelled when its result arrives without an exit", async () => {
+    const result = runInWorker(cloneArgs(), vi.fn());
+    const child = getChildren()[0];
+    cancel("cmd-1");
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await expect(result).resolves.toMatchObject({
+      status: 1,
+      cancelled: true,
     });
   });
 

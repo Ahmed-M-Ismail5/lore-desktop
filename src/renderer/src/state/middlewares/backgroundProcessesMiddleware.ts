@@ -6,6 +6,7 @@ import {
   type MiddlewareAPI,
   type Action,
 } from "@reduxjs/toolkit";
+import { initialCloneProgress } from "@renderer/utils/operationProgress";
 import { initialSyncProgress } from "@renderer/utils/syncProgress";
 import {
   isLocalModificationsError,
@@ -22,6 +23,7 @@ import {
 } from "../slices/backgroundProcessesSlice";
 
 import type { AppDispatch, RootState } from "../store";
+import type { SyncProgress } from "@renderer/utils/syncProgress";
 
 const ERROR_DISPLAY_DURATION = 5000;
 
@@ -52,10 +54,11 @@ const CANCELLED_AS_SUPERSEDED_TYPES = new Set([
 // Thunks that stream a phase and percentage into their own row (see
 // createSyncProgressReporter). Seeded at /pending so the bar is labelled from
 // the first frame, and so the slice knows the row can't be shared.
-const PROGRESS_REPORTING_TYPES = new Set([
-  "lore/branchSwitch",
-  "lore/revisionSync",
-]);
+const seededProgressByType: Record<string, SyncProgress> = {
+  "lore/branchSwitch": initialSyncProgress,
+  "lore/revisionSync": initialSyncProgress,
+  "lore/repositoryClone": initialCloneProgress,
+};
 
 // Stream their own progress too, but start as the plain indeterminate bar
 // until the first value lands: their first phase is not always the same.
@@ -66,8 +69,6 @@ const UNSEEDED_PROGRESS_REPORTING_TYPES = new Set([
   "lore/branchMergeAbort",
   "lore/fileReset",
 ]);
-
-const ACTIVITY_ROW_TYPES = new Set(["lore/repositoryClone"]);
 
 const messageKeyMap: Record<string, string> = {
   "lore/branchArchive": "branches.toast.archiving",
@@ -186,7 +187,7 @@ export const backgroundProcessesMiddleware: Middleware = (
     const message = getMessage(baseType, action.meta.arg);
     const { requestId } = action.meta;
 
-    if (action.type.endsWith("/pending") && !ACTIVITY_ROW_TYPES.has(baseType)) {
+    if (action.type.endsWith("/pending")) {
       storeApi.dispatch(
         addBackgroundProcess({
           id: requestId,
@@ -195,8 +196,8 @@ export const backgroundProcessesMiddleware: Middleware = (
           startedAt: Date.now(),
           ...message,
           // Spread, not shared: immer freezes whatever lands in state.
-          ...(PROGRESS_REPORTING_TYPES.has(baseType)
-            ? { progress: { ...initialSyncProgress } }
+          ...(Object.hasOwn(seededProgressByType, baseType)
+            ? { progress: { ...seededProgressByType[baseType] } }
             : {}),
           ...(UNSEEDED_PROGRESS_REPORTING_TYPES.has(baseType)
             ? { reportsProgress: true }

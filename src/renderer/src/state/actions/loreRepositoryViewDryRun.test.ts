@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag, LoreFileAction } from "@lore-vcs/sdk/types/enums";
+import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
+import { PROGRESS_REPORT_INTERVAL_MS } from "@renderer/utils/syncProgress";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryViewDryRun } from "./loreRepositoryViewDryRun";
@@ -26,7 +28,132 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const fileEvent = (action: LoreFileAction) => ({
+  tag: LoreEventTag.REVISION_SYNC_FILE,
+  data: { flagFile: true, action, size: 10 },
+});
+
 describe("loreRepositoryViewDryRun", () => {
+  it("keeps its command out of the dock's activity rows and cancellable by the dialog", async () => {
+    let commandId: string | undefined;
+    let signal: AbortSignal | undefined;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        commandId = options.args.commandId;
+        signal = options.signal;
+        return new Promise(() => {});
+      }
+    );
+
+    const promise = loreRepositoryViewDryRun({
+      repositoryPath: REPOSITORY_PATH,
+      revision: REVISION,
+      viewRules: [],
+    })(vi.fn(), vi.fn(), undefined);
+    await vi.waitFor(() => expect(commandId).toBeTruthy());
+
+    expect(isProgressRowCommand(commandId!)).toBe(true);
+    expect(signal?.aborted).toBe(false);
+    promise.abort();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  describe("footer count throttle", () => {
+    const progressEvent = {
+      tag: LoreEventTag.REVISION_SYNC_PROGRESS,
+      data: {},
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: 10_000 });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // Resolves the invoke only when the test says so, so timers can run while
+    // the dry run is still streaming.
+    function startStreaming(onChangesFound: (count: number) => void) {
+      let emit: (event: unknown) => void = () => {};
+      let finish: () => void = () => {};
+      awaitLoreInvokeMock.mockImplementation(
+        (options: AwaitLoreInvokeOptions<unknown>) => {
+          emit = (event) => options.onEvent?.(event as never);
+          return new Promise((resolve) => {
+            finish = () => resolve({ status: 0 });
+          });
+        }
+      );
+      const promise = loreRepositoryViewDryRun({
+        repositoryPath: REPOSITORY_PATH,
+        revision: REVISION,
+        viewRules: [],
+        onChangesFound,
+      })(vi.fn(), vi.fn(), undefined);
+      return {
+        promise,
+        emit: (event: unknown) => emit(event),
+        finish: () => finish(),
+      };
+    }
+
+    it("does not let progress events interleaved with files publish extra counts inside the window", async () => {
+      const onChangesFound = vi.fn();
+      const run = startStreaming(onChangesFound);
+      await vi.waitFor(() => expect(awaitLoreInvokeMock).toHaveBeenCalled());
+
+      run.emit(fileEvent(LoreFileAction.ADD));
+      for (let i = 0; i < 5; i++) {
+        vi.advanceTimersByTime(20);
+        run.emit(progressEvent);
+        run.emit(fileEvent(LoreFileAction.DELETE));
+      }
+
+      expect(onChangesFound.mock.calls).toEqual([[1]]);
+      run.finish();
+      await run.promise;
+    });
+
+    it("publishes the count held back by the window once it closes, while the run continues", async () => {
+      const onChangesFound = vi.fn();
+      const run = startStreaming(onChangesFound);
+      await vi.waitFor(() => expect(awaitLoreInvokeMock).toHaveBeenCalled());
+
+      run.emit(fileEvent(LoreFileAction.ADD));
+      run.emit(fileEvent(LoreFileAction.DELETE));
+      run.emit({
+        tag: LoreEventTag.REVISION_SYNC_FILE,
+        data: { flagFile: false, action: LoreFileAction.ADD, size: 0 },
+      });
+      run.emit(fileEvent(LoreFileAction.ADD));
+      expect(onChangesFound.mock.calls).toEqual([[1]]);
+
+      vi.advanceTimersByTime(PROGRESS_REPORT_INTERVAL_MS);
+      expect(onChangesFound.mock.calls).toEqual([[1], [3]]);
+
+      run.emit(fileEvent(LoreFileAction.ADD));
+      run.finish();
+      await run.promise;
+      expect(onChangesFound.mock.calls).toEqual([[1], [3], [4]]);
+      vi.advanceTimersByTime(PROGRESS_REPORT_INTERVAL_MS);
+      expect(onChangesFound.mock.calls).toEqual([[1], [3], [4]]);
+    });
+
+    it("drops the held-back count when the check is aborted", async () => {
+      const onChangesFound = vi.fn();
+      const run = startStreaming(onChangesFound);
+      await vi.waitFor(() => expect(awaitLoreInvokeMock).toHaveBeenCalled());
+
+      run.emit(fileEvent(LoreFileAction.ADD));
+      run.emit(fileEvent(LoreFileAction.ADD));
+      run.promise.abort();
+      vi.advanceTimersByTime(PROGRESS_REPORT_INTERVAL_MS);
+
+      expect(onChangesFound.mock.calls).toEqual([[1]]);
+    });
+  });
+
   it("passes dryRun, the revision, and viewRules through to the revisionSync invoke", async () => {
     awaitLoreInvokeMock.mockResolvedValue({ status: 0 });
 

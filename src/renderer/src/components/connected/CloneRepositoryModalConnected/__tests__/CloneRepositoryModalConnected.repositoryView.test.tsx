@@ -254,8 +254,9 @@ function dispatchQueue(byType: Record<string, unknown>) {
   dispatchMock.mockImplementation((action: { type: string }) => {
     const result = byType[action.type];
     if (result === undefined)
-      return { unwrap: () => Promise.resolve(undefined) };
+      return { abort: vi.fn(), unwrap: () => Promise.resolve(undefined) };
     return {
+      abort: vi.fn(),
       unwrap: () =>
         result instanceof Error
           ? Promise.reject(result)
@@ -435,6 +436,67 @@ describe("CloneRepositoryModalConnected — repository view reading", () => {
     expect(dispatchMock).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "lore/resolveRemoteRevision" })
     );
+  });
+});
+
+describe("CloneRepositoryModalConnected — cancelling the remote-revision read", () => {
+  const resolveAborts: Array<ReturnType<typeof vi.fn>> = [];
+
+  beforeEach(() => {
+    resolveAborts.length = 0;
+    dispatchMock.mockImplementation((action: { type: string }) => {
+      if (action.type !== "lore/resolveRemoteRevision") {
+        return { abort: vi.fn(), unwrap: () => Promise.resolve([]) };
+      }
+      const abort = vi.fn();
+      resolveAborts.push(abort);
+      return { abort, unwrap: () => new Promise(() => {}) };
+    });
+  });
+
+  const renderReading = (isOpen: boolean) => (
+    <CloneRepositoryModalConnected
+      isOpen={isOpen}
+      onClose={() => {}}
+      repo={{ repositoryName: "repo", serverUrl: "https://server-a" }}
+    />
+  );
+
+  it("cancels a pending read when the dialog closes", async () => {
+    let rerender!: ReturnType<typeof render>["rerender"];
+    await act(async () => {
+      ({ rerender } = render(renderReading(true)));
+    });
+    await waitFor(() => expect(resolveAborts).toHaveLength(1));
+    expect(resolveAborts[0]).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rerender(renderReading(false));
+    });
+
+    expect(resolveAborts[0]).toHaveBeenCalled();
+  });
+
+  it("cancels a pending read when a newer read replaces it", async () => {
+    await act(async () => {
+      render(renderReading(true));
+    });
+    await waitFor(() => expect(resolveAborts).toHaveLength(1));
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("clone.modal.advanced.label"));
+    });
+    const startFrom = screen.getByLabelText("clone.modal.advanced.startFrom");
+    await act(async () => {
+      fireEvent.change(startFrom, { target: { value: "feature-work" } });
+    });
+    await act(async () => {
+      fireEvent.blur(startFrom);
+    });
+
+    await waitFor(() => expect(resolveAborts).toHaveLength(2));
+    expect(resolveAborts[0]).toHaveBeenCalled();
+    expect(resolveAborts[1]).not.toHaveBeenCalled();
   });
 });
 

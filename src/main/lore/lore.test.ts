@@ -1818,6 +1818,7 @@ describe("initLoreIPC — clone target bookkeeping", () => {
     event: IpcMainInvokeEvent,
     args: InvokeArguments
   ) => Promise<LoreInvokeResult>;
+  let ipcMainOn: ReturnType<typeof vi.fn>;
 
   function cloneArgs(): InvokeArguments {
     return makeArgs({
@@ -1832,6 +1833,7 @@ describe("initLoreIPC — clone target bookkeeping", () => {
     vi.clearAllMocks();
     vi.mocked(broadCastEventToViews).mockReturnValue(vi.fn());
     const ipcMain = { handle: vi.fn(), on: vi.fn() };
+    ipcMainOn = ipcMain.on;
     initLoreIPC(
       ipcMain as unknown as Electron.IpcMain,
       () => [],
@@ -1888,6 +1890,51 @@ describe("initLoreIPC — clone target bookkeeping", () => {
       "owner-a",
       false
     );
+  });
+
+  it("never starts the worker when Stop arrives while main prepares the clone", async () => {
+    let finishViewFile: (path: string) => void = () => {};
+    writeViewFileMock.mockReturnValueOnce(
+      new Promise<string>((resolve) => (finishViewFile = resolve))
+    );
+    const sender = makeSender();
+    const done = handler(makeIpcEvent(sender), {
+      ...cloneArgs(),
+      viewRules: ["/Content/"],
+    });
+    await vi.waitFor(() => expect(writeViewFileMock).toHaveBeenCalled());
+
+    const [channel, onCancel] = ipcMainOn.mock.calls[0];
+    expect(channel).toBe(ipcEvent.LORE_INVOKE_CANCEL);
+    onCancel({ sender }, "cmd-1");
+    finishViewFile("/tmp/view-file");
+
+    const result = await done;
+    expect(runInWorkerMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ cancelled: true });
+    expect(result.status).not.toBe(0);
+  });
+
+  it("forgets a pre-dispatch Stop once its command has ended", async () => {
+    let finishViewFile: (path: string) => void = () => {};
+    writeViewFileMock.mockReturnValueOnce(
+      new Promise<string>((resolve) => (finishViewFile = resolve))
+    );
+    const sender = makeSender();
+    const first = handler(makeIpcEvent(sender), {
+      ...cloneArgs(),
+      viewRules: ["/Content/"],
+    });
+    await vi.waitFor(() => expect(writeViewFileMock).toHaveBeenCalled());
+    ipcMainOn.mock.calls[0][1]({ sender }, "cmd-1");
+    finishViewFile("/tmp/view-file");
+    await first;
+
+    runInWorkerMock.mockResolvedValue({ status: 0 });
+    const result = await handler(makeIpcEvent(sender), cloneArgs());
+
+    expect(runInWorkerMock).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe(0);
   });
 
   it("fails without running the clone when another request owns the target", async () => {

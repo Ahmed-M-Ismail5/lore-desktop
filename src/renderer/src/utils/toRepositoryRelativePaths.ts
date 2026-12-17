@@ -28,10 +28,11 @@ export const isInRepository = (repositoryPath: string, path: string): boolean =>
     normalizeRepositoryPath(repositoryPath) ||
   toRepositoryRelativePathOrNull(repositoryPath, path) !== null;
 
-// Write actions carry absolute paths, but the SDK reports and accepts
-// repository-relative ones (repositoryStatus.paths, status file events). Callers
-// may already hold a relative path, so a path outside the repo passes through
-// unchanged rather than being rejected.
+// Write actions carry absolute paths, but status-file events report
+// repository-relative ones, so state is keyed by them. Scoped
+// repositoryStatus.paths are sent in the same form; main makes them absolute
+// before the SDK sees them. Callers may already hold a relative path, so a path
+// outside the repo passes through unchanged rather than being rejected.
 export const toRepositoryRelativePath = (
   repositoryPath: string,
   path: string

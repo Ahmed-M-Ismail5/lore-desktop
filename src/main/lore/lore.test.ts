@@ -3421,6 +3421,28 @@ describe("initLoreIPC — command and repository gate", () => {
       ]);
     });
 
+    // Every repositoryStatus runs in a worker, scoped or not.
+    it("scoped status: hands the worker the absolute paths it checked", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).repositoryStatus = sdkCall;
+      runInWorkerMock.mockResolvedValue({ status: 0, errorMessage: undefined });
+
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+          repositoryPath: loadedRoot,
+          loreLibArgs: { staged: true, paths: ["perf-many/f1.txt"] },
+        })
+      );
+
+      expect(runInWorkerMock.mock.calls[0][0].loreLibArgs).toEqual({
+        staged: true,
+        paths: [path.join(loadedRoot, "perf-many", "f1.txt")],
+      });
+      expect(sdkCall).not.toHaveBeenCalled();
+    });
+
     it("hands a repository-relative path argument on unchanged", async () => {
       const sdkCall = completes();
       vi.mocked(lore).branchInfo = sdkCall;

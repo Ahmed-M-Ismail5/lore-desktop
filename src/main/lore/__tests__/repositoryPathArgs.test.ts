@@ -317,6 +317,63 @@ describe("resolveRepositoryPathArgs", () => {
   });
 });
 
+// The post-write refresh sends repository-relative `paths`; lorelib resolves
+// those against the process cwd, so they must reach it absolute.
+describe("repositoryStatus paths", () => {
+  const status = (loreLibArgs: Record<string, unknown>) =>
+    resolveRepositoryPathArgs(
+      makeArgs({
+        loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+        loreLibArgs,
+      }),
+      roots()
+    );
+
+  it("scoped status: makes relative paths absolute inside the repository", async () => {
+    const resolved = await status({
+      staged: true,
+      local: true,
+      paths: [RELATIVE, "perf-many/f1.txt"],
+    });
+
+    expect(resolved.loreLibArgs).toEqual({
+      staged: true,
+      local: true,
+      paths: [path.join(root, RELATIVE), path.join(root, "perf-many/f1.txt")],
+    });
+  });
+
+  // Staging a deletion triggers this refresh with the deleted file's path.
+  it("scoped status: rewrites a missing file to its absolute path", async () => {
+    const resolved = await status({
+      staged: true,
+      paths: ["Gone/deleted.txt"],
+    });
+
+    expect(resolved.loreLibArgs).toEqual({
+      staged: true,
+      paths: [path.join(root, "Gone/deleted.txt")],
+    });
+  });
+
+  it("scoped status: accepts the repository root itself", async () => {
+    const resolved = await status({ staged: true, paths: [root] });
+
+    expect(resolved.loreLibArgs).toEqual({ staged: true, paths: [root] });
+  });
+
+  // Refusals and absolute-inside acceptance come from the per-mode schema
+  // suite below, which covers repositoryStatus.paths in `repository` mode.
+  it("scoped status: leaves a repo-wide read alone", async () => {
+    const args = makeArgs({
+      loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+      loreLibArgs: { staged: true },
+    });
+
+    expect(await resolveRepositoryPathArgs(args, roots())).toBe(args);
+  });
+});
+
 // fileWrite is the one call that names a destination outside the repository:
 // the source comes out of the repository at a revision, the output goes into
 // main's temp directory for the renderer to read back. An unconfined output is

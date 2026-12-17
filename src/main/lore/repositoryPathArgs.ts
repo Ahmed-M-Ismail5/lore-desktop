@@ -40,9 +40,9 @@ export interface CommandPathArgs {
   // rewritten to absolute path, because lorelib resolves relative paths against
   // the process cwd—rewriting is what makes the check binding.
   readonly repository?: readonly string[];
-  // Fields lorelib resolves against the repository itself: repository-relative
-  // paths, mount keys, and scoped status paths. Checked for containment, then
-  // passed UNCHANGED—an absolute path would change what mount/scope it selects.
+  // Checked for containment, then passed on UNCHANGED, because some of them
+  // (mount keys) must stay repository-relative: an absolute path would change
+  // which mount they select.
   readonly repositoryRelative?: readonly string[];
   // Destinations outside the repository, confined to main's temp directory.
   readonly temp?: readonly string[];
@@ -147,9 +147,11 @@ const PATH_ARG_SCHEMA = {
   repositoryMetadataGet: NO_PATHS,
   repositoryMetadataSet: NO_PATHS,
   repositoryRelease: NO_PATHS,
-  // Scoped status reads: fs watcher and post-write refreshes send repository-relative,
-  // on-demand scan sends absolute, and `scan` walks the filesystem.
-  repositoryStatus: { repositoryRelative: ["paths"] },
+  // Scoped status reads: post-write refreshes send repository-relative, the
+  // on-demand scan absolute, and `scan` walks the filesystem. Lorelib resolves
+  // relative `paths` against the process cwd; status-file events still report
+  // repository-relative paths either way.
+  repositoryStatus: { repository: ["paths"] },
   repositoryStoreImmutableQuery: NO_PATHS,
   repositoryUpdatePath: NO_PATHS,
   repositoryVerifyState: { repositoryRelative: ["path"] },

@@ -43,6 +43,7 @@
   "revisionMenu.revisionActions": "Revision actions",
   "revisionMenu.revisionAt": "{{label}} #{{number}} · {{timestamp}}",
 
+  "newBranch.dialogAriaLabel": "New branch dialog",
   "newBranch.eyebrow": "Create a new branch",
   "newBranch.close": "Close",
   "newBranch.parentBranch": "Parent branch",

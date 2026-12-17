@@ -271,7 +271,7 @@ export function NewBranchModal({
     // EDS theme context to match the host's high-density dialogs.
     <EDSProvider themeClass={highDensityThemeClass}>
       <Modal
-        aria-label="new-branch-dialog"
+        aria-label={t("newBranch.dialogAriaLabel")}
         isOpen={isOpen}
         onOpenChange={(open) => {
           if (!open) onClose();

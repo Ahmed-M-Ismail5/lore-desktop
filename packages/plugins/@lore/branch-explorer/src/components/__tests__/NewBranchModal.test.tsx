@@ -324,7 +324,9 @@ describe("NewBranchModal", () => {
     expect(screen.queryByText("[object Object]")).toBeNull();
     // The modal stays open so the user can read the error and retry.
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("new-branch-dialog")).toBeTruthy();
+    expect(
+      screen.getByRole("dialog", { name: "New branch dialog" })
+    ).toBeTruthy();
   });
 
   it("keeps the input and the error when the current branch flips during a failed create", async () => {

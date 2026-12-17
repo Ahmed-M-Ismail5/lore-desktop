@@ -120,6 +120,9 @@ function makeBridge(
   coldBranchList = false
 ) {
   const disposer = { dispose: vi.fn() };
+  const languageSubscribers: Array<
+    (language: { language: string; locale: string }) => void
+  > = [];
 
   // data.on("repository.branches") subscribers — replay-1: fires immediately
   // with the current value, then on every publishBranches call.
@@ -248,6 +251,7 @@ function makeBridge(
     if (key === "app.language") {
       // REPLAY-1: the host emits its current language immediately, which is
       // what unhides the visualizer's translated text.
+      languageSubscribers.push(cb as (l: typeof appLanguage) => void);
       queueMicrotask(() => cb(appLanguage));
       return disposer;
     }
@@ -389,6 +393,10 @@ function makeBridge(
     mergeBranchSpy,
     syncToRevisionSpy,
     commandsCallSpy,
+    publishLanguage: async (language: { language: string; locale: string }) => {
+      for (const sub of languageSubscribers) sub(language);
+      await flush();
+    },
     publishBranches: async (list: readonly Branch[]) => {
       lastPublishedBranches = list;
       for (const sub of branchesSubscribers) sub(list);
@@ -822,19 +830,90 @@ describe("BranchExplorerPage", () => {
     ).toBe(true);
   });
 
-  it("switches the plugin's own i18next instance from data.on('app.language')", async () => {
-    // Stubbed rather than called through: a real switch would leave the
-    // module-level instance on "fr" for every later test in this file.
-    const changeLanguageSpy = vi
-      .spyOn(branchExplorerI18n, "changeLanguage")
-      .mockImplementation(() => Promise.resolve(branchExplorerI18n.t));
-    const { bridge } = makeBridge({}, { language: "fr", locale: "fr-FR" });
-
-    await act(async () => {
-      renderWithBridge(<BranchExplorerPage />, bridge);
+  describe("host language", () => {
+    afterEach(async () => {
+      await act(async () => {
+        await branchExplorerI18n.changeLanguage("en");
+      });
+      branchExplorerI18n.removeResourceBundle("fr", "translation");
     });
 
-    expect(changeLanguageSpy).toHaveBeenCalledWith("fr");
+    it("re-renders the toolbar and accessible labels when the host language changes", async () => {
+      branchExplorerI18n.addResourceBundle("fr", "translation", {
+        "page.toolbarAriaLabel": "Actions de l'explorateur de branches",
+        "page.reload": "Recharger",
+        "page.newBranch": "Nouvelle branche",
+        "page.branchListAriaLabel": "Liste des branches",
+        "newBranch.dialogAriaLabel": "Boîte de dialogue de nouvelle branche",
+      });
+      const { bridge, publishLanguage } = makeBridge();
+
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, bridge);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "New Branch" }));
+      });
+      expect(
+        await screen.findByRole("dialog", { name: "New branch dialog" })
+      ).toBeTruthy();
+
+      await act(async () => {
+        await publishLanguage({ language: "fr", locale: "fr-FR" });
+      });
+
+      expect(branchExplorerI18n.language).toBe("fr");
+      expect(
+        screen.getByRole("button", { name: "Recharger", hidden: true })
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Nouvelle branche", hidden: true })
+      ).toBeTruthy();
+      expect(
+        screen.getByLabelText("Actions de l'explorateur de branches")
+      ).toBeTruthy();
+      expect(screen.getByLabelText("Liste des branches")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Reload", hidden: true })
+      ).toBeNull();
+      expect(
+        screen.getByRole("dialog", {
+          name: "Boîte de dialogue de nouvelle branche",
+        })
+      ).toBeTruthy();
+
+      await act(async () => {
+        await publishLanguage({ language: "xx", locale: "xx-XX" });
+      });
+
+      expect(
+        screen.getByRole("button", { name: "Reload", hidden: true })
+      ).toBeTruthy();
+      expect(screen.getByLabelText("Branch list")).toBeTruthy();
+      expect(
+        screen.getByRole("dialog", { name: "New branch dialog" })
+      ).toBeTruthy();
+    });
+
+    it("falls back to English text for an unsupported host language", async () => {
+      const { bridge } = makeBridge({}, { language: "xx", locale: "xx-XX" });
+
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, bridge);
+      });
+
+      expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "New Branch" })).toBeTruthy();
+      expect(screen.getByLabelText("Branch Explorer actions")).toBeTruthy();
+      expect(screen.getByLabelText("Branch list")).toBeTruthy();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "New Branch" }));
+      });
+      expect(
+        await screen.findByRole("dialog", { name: "New branch dialog" })
+      ).toBeTruthy();
+    });
   });
 
   it("populates and dedupes the sidebar from data.on('repository.branches')", async () => {
@@ -1351,7 +1430,9 @@ describe("BranchExplorerPage — mutation lifecycle and error posture", () => {
     expect(screen.getByText(message)).toBeDefined();
     expect(screen.queryByText("[object Object]")).toBeNull();
     // The modal stays open so the user can read the error and retry.
-    expect(screen.getByLabelText("new-branch-dialog")).toBeDefined();
+    expect(
+      screen.getByRole("dialog", { name: "New branch dialog" })
+    ).toBeDefined();
   });
 });
 

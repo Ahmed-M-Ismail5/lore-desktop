@@ -1145,6 +1145,119 @@ describe("submitFlowSlice", () => {
       );
     });
 
+    it.each([
+      [ConflictResolutionSide.MANUAL, ConflictResolutionSide.INDETERMINATE],
+      [ConflictResolutionSide.OURS, ConflictResolutionSide.INDETERMINATE],
+    ])(
+      "editor Accept All turns an existing %s resolution into %s",
+      (existing, expected) => {
+        const blocks = (choice: BlockResolutionChoice) => ({
+          "repo-1": {
+            "f.ts": {
+              totalBlocks: 1,
+              choices: { 0: choice },
+            },
+          },
+        });
+        test(
+          {
+            ...initialState,
+            conflictResolutions: { "repo-1": { "f.ts": existing } },
+            blockConflictResolutions: blocks(
+              BlockResolutionChoice.ACCEPT_CURRENT
+            ),
+          },
+          setAllBlockConflictResolutions({
+            repositoryId: "repo-1",
+            filePath: "f.ts",
+            choice: BlockResolutionChoice.ACCEPT_INCOMING,
+            totalBlocks: 1,
+            invalidateManualResolution: true,
+          }),
+          {
+            ...initialState,
+            conflictResolutions: { "repo-1": { "f.ts": expected } },
+            blockConflictResolutions: blocks(
+              BlockResolutionChoice.ACCEPT_INCOMING
+            ),
+          }
+        );
+      }
+    );
+
+    it("editor Accept All keeps MANUAL when only manually edited blocks change", () => {
+      test(
+        {
+          ...initialState,
+          conflictResolutions: {
+            "repo-1": { "f.ts": ConflictResolutionSide.MANUAL },
+          },
+          blockConflictResolutions: {
+            "repo-1": {
+              "f.ts": {
+                totalBlocks: 1,
+                choices: { 0: BlockResolutionChoice.ACCEPT_CURRENT },
+              },
+            },
+          },
+          manuallyEditedBlocks: { "repo-1": { "f.ts": { 0: true } } },
+        },
+        setAllBlockConflictResolutions({
+          repositoryId: "repo-1",
+          filePath: "f.ts",
+          choice: BlockResolutionChoice.ACCEPT_INCOMING,
+          totalBlocks: 1,
+          invalidateManualResolution: true,
+        }),
+        {
+          ...initialState,
+          conflictResolutions: {
+            "repo-1": { "f.ts": ConflictResolutionSide.MANUAL },
+          },
+          blockConflictResolutions: {
+            "repo-1": {
+              "f.ts": {
+                totalBlocks: 1,
+                choices: { 0: BlockResolutionChoice.ACCEPT_INCOMING },
+              },
+            },
+          },
+          manuallyEditedBlocks: { "repo-1": { "f.ts": { 0: true } } },
+        }
+      );
+    });
+
+    it("Accept All without the invalidate flag keeps the existing resolution", () => {
+      test(
+        {
+          ...initialState,
+          conflictResolutions: {
+            "repo-1": { "f.ts": ConflictResolutionSide.MANUAL },
+          },
+        },
+        setAllBlockConflictResolutions({
+          repositoryId: "repo-1",
+          filePath: "f.ts",
+          choice: BlockResolutionChoice.ACCEPT_INCOMING,
+          totalBlocks: 1,
+        }),
+        {
+          ...initialState,
+          conflictResolutions: {
+            "repo-1": { "f.ts": ConflictResolutionSide.MANUAL },
+          },
+          blockConflictResolutions: {
+            "repo-1": {
+              "f.ts": {
+                totalBlocks: 1,
+                choices: { 0: BlockResolutionChoice.ACCEPT_INCOMING },
+              },
+            },
+          },
+        }
+      );
+    });
+
     it("loreLoadRepository.fulfilled prunes block resolutions for files no longer in conflict", () => {
       const payload = {
         id: "repo-1",

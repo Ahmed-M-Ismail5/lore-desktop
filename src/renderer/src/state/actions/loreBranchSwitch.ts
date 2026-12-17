@@ -14,6 +14,11 @@ import {
   maybeOpenLocalChangesDialog,
 } from "./localChangesCollector";
 import { createRowProgressReporter } from "./progressRow";
+import {
+  suspendConflictFileWrites,
+  endConflictWriteSession,
+  resumeConflictFileWrites,
+} from "../middlewares/conflictFileWriteQueue";
 import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
 
 import type { LocalChangesRetryAction } from "../slices/localChangesDialogSlice";
@@ -87,6 +92,11 @@ export const loreBranchSwitch = createAsyncThunk<
     );
     const localChanges = createLocalChangesCollector();
 
+    // A conflict save landing after the switch would overwrite the destination
+    // branch's file; the checkout path cannot tell the branches apart.
+    const inFlightWrites = suspendConflictFileWrites(repositoryId);
+    if (inFlightWrites.length) await Promise.all(inFlightWrites);
+    let switched = false;
     try {
       await awaitLoreInvoke<LoreBranchSwitchArgs>({
         onEvent: (event) => {
@@ -111,6 +121,7 @@ export const loreBranchSwitch = createAsyncThunk<
           },
         },
       });
+      switched = true;
     } catch (error) {
       maybeOpenLocalChangesDialog(
         dispatch,
@@ -126,6 +137,9 @@ export const loreBranchSwitch = createAsyncThunk<
         showProgress && !suppressLocalChangesDialog
       );
       throw error;
+    } finally {
+      if (switched) endConflictWriteSession(repositoryId);
+      resumeConflictFileWrites(repositoryId);
     }
   },
   {

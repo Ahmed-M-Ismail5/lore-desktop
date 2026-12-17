@@ -141,7 +141,11 @@ const buildState = (statusFiles: SliceRepository["statusFiles"]): RootState => {
       isLoadingStagedFolders: false,
       trackedChildren: {},
     },
-    submitFlow: { conflictResolutions: {}, optimisticStaging: {} },
+    submitFlow: {
+      conflictResolutions: {},
+      blockConflictResolutions: {},
+      optimisticStaging: {},
+    },
   }) as unknown as RootState;
 };
 

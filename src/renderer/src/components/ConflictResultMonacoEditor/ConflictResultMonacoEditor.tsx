@@ -3,8 +3,19 @@
 
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { conflictFileSaveFailedAlert } from "@renderer/state/conflictFileSaveFailedAlert";
-import { useAppDispatch } from "@renderer/state/hooks";
+import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import {
+  enqueueFileWrite,
+  setEditorDirty,
+  markWriteUnsaved,
+  getConflictWriteSession,
+  getFileWriteRevision,
+  getFileSupersedeRevision,
+  hasUnsavedWrite,
+  isEditorDirty,
+} from "@renderer/state/middlewares/conflictFileWriteQueue";
 import { setPendingSave } from "@renderer/state/pendingSaveRegistry";
+import { lastLoadedRepositorySelector } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { memo, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -58,7 +69,9 @@ export interface ConflictResultMonacoEditorProps {
   onContentSaved?: (
     content: string,
     blockRanges: ResultBlockRange[],
-    size: number
+    size: number,
+    isLatest: boolean,
+    saved: { repositoryId: string; filePath: string }
   ) => void;
   onScroll: (scrollTop: number, scrollLeft: number) => void;
   externalScrollTop?: number;
@@ -102,6 +115,9 @@ export const ConflictResultMonacoEditor = memo(
     // creation and after each non-programmatic edit).
     const deletedLineNumbersRef = useRef<Set<number>>(new Set());
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const scheduledRevisionRef = useRef<number | undefined>(undefined);
+    const scheduledPathRef = useRef<string | undefined>(undefined);
+    const scheduledSupersedeRef = useRef<number | undefined>(undefined);
     const unchangedCacheRef = useRef(createUnchangedCache());
     const trackedRangesRef = useRef<{ blockIndex: number; rangeId: string }[]>(
       []
@@ -130,8 +146,26 @@ export const ConflictResultMonacoEditor = memo(
     placeholderBlocksRef.current = placeholderBlocks;
     const onBlockManuallyEditedRef = useRef(onBlockManuallyEdited);
     onBlockManuallyEditedRef.current = onBlockManuallyEdited;
+    const loadedRepository = useAppSelector(lastLoadedRepositorySelector);
+    const repositoryRef = useRef({ repositoryId: "", repositoryPath: "" });
+    repositoryRef.current = {
+      repositoryId: loadedRepository?.id ?? "",
+      repositoryPath: loadedRepository?.repositoryPath ?? "",
+    };
     const onContentEditedRef = useRef(onContentEdited);
     onContentEditedRef.current = onContentEdited;
+    const sessionRef = useRef<{ repositoryId: string; session: number } | null>(
+      null
+    );
+    if (
+      sessionRef.current?.repositoryId !== repositoryRef.current.repositoryId
+    ) {
+      sessionRef.current = {
+        repositoryId: repositoryRef.current.repositoryId,
+        session: getConflictWriteSession(repositoryRef.current.repositoryId),
+      };
+    }
+
     const onContentSavedRef = useRef(onContentSaved);
     onContentSavedRef.current = onContentSaved;
     const onBlockResetToBaseRef = useRef(onBlockResetToBase);
@@ -175,9 +209,25 @@ export const ConflictResultMonacoEditor = memo(
     );
 
     const flushSave = useCallback(
-      (editor: monaco.editor.IStandaloneCodeEditor) => {
+      (
+        editor: monaco.editor.IStandaloneCodeEditor,
+        scheduledRevision?: number,
+        originPath?: string
+      ) => {
         const model = editor.getModel();
-        const savePath = filePathRef.current.replace(/^\//, "");
+        const savePath = (originPath ?? filePathRef.current).replace(/^\//, "");
+        if (
+          scheduledRevision !== undefined &&
+          scheduledSupersedeRef.current !== undefined &&
+          scheduledSupersedeRef.current !==
+            getFileSupersedeRevision(
+              repositoryRef.current.repositoryId,
+              savePath
+            )
+        ) {
+          scheduledSupersedeRef.current = undefined;
+          return;
+        }
         const savedContent = getContentForSave(editor);
         // Placeholders are dropped only from the disk copy so saved block ranges
         // still match the editor copy on remount.
@@ -227,19 +277,65 @@ export const ConflictResultMonacoEditor = memo(
           }
         }
 
-        const savePromise = window.api
-          .saveRepositoryFile(savePath, diskContent)
-          .then((size) => {
-            onContentSavedRef.current?.(
-              savedContent,
-              adjustedBlockRanges,
-              size
-            );
-          })
-          .catch((error: unknown) => {
-            console.error(error);
-            dispatch(conflictFileSaveFailedAlert(savePath));
-          }) as Promise<void>;
+        const { repositoryId, repositoryPath } = repositoryRef.current;
+        const session = sessionRef.current?.session;
+        // An invalidation (e.g. Unresolve) between scheduling and this flush
+        // still lets the content save, but it must not finalize the file.
+        const mayFinalize =
+          scheduledRevision === undefined ||
+          scheduledRevision === getFileWriteRevision(repositoryId, savePath);
+        const supersedeAtSave = getFileSupersedeRevision(repositoryId, savePath);
+        // Captures the request so a replay after a failed abort does not
+        // depend on the live editor, which may show another file by then.
+        const submit = (
+          replayMayFinalize = true,
+          renewedAccept = false
+        ): Promise<void> =>
+          enqueueFileWrite(
+            repositoryId,
+            savePath,
+            () =>
+              window.api.saveRepositoryFile(
+                savePath,
+                diskContent,
+                repositoryPath
+              ),
+            session,
+            submit
+          )
+            .then((saved) => {
+              if (!saved) return;
+              const {
+                size,
+                isLatest,
+                wroteCurrentContent,
+                acceptedWhilePending,
+              } = saved;
+              if (wroteCurrentContent)
+                setEditorDirty(repositoryId, savePath, false);
+              // A whole-file choice cleared the draft snapshot; republishing
+              // this save would restore it.
+              if (
+                getFileSupersedeRevision(repositoryId, savePath) !==
+                supersedeAtSave
+              )
+                return;
+              onContentSavedRef.current?.(
+                savedContent,
+                adjustedBlockRanges,
+                size,
+                (isLatest &&
+                  replayMayFinalize &&
+                  (mayFinalize || renewedAccept)) ||
+                  acceptedWhilePending,
+                { repositoryId, filePath: savePath }
+              );
+            })
+            .catch((error: unknown) => {
+              console.error(error);
+              dispatch(conflictFileSaveFailedAlert(savePath));
+            });
+        const savePromise = submit();
         setPendingSave(savePath, savePromise);
       },
       [dispatch, getContentForSave]
@@ -248,9 +344,24 @@ export const ConflictResultMonacoEditor = memo(
     const saveToFile = useCallback(
       (editor: monaco.editor.IStandaloneCodeEditor) => {
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        const scheduledRevision = getFileWriteRevision(
+          repositoryRef.current.repositoryId,
+          filePathRef.current.replace(/^\//, "")
+        );
+        markWriteUnsaved(
+          repositoryRef.current.repositoryId,
+          filePathRef.current.replace(/^\//, "")
+        );
+        scheduledRevisionRef.current = scheduledRevision;
+        scheduledSupersedeRef.current = getFileSupersedeRevision(
+          repositoryRef.current.repositoryId,
+          filePathRef.current.replace(/^\//, "")
+        );
+        const scheduledPath = filePathRef.current;
+        scheduledPathRef.current = scheduledPath;
         saveTimerRef.current = setTimeout(() => {
           saveTimerRef.current = null;
-          flushSave(editor);
+          flushSave(editor, scheduledRevision, scheduledPath);
         }, SAVE_DEBOUNCE_MS);
       },
       [flushSave]
@@ -491,6 +602,16 @@ export const ConflictResultMonacoEditor = memo(
           })
         );
 
+        // Content mounted mid-save predates the pending write; reload once it lands.
+        staleMountRef.current = hasUnsavedWrite(
+          repositoryRef.current.repositoryId,
+          filePath.replace(/^\//, "")
+        );
+        // Typing into the stale model would write old block text back to disk.
+        if (staleMountRef.current) {
+          editor.updateOptions({ readOnly: true });
+        }
+
         // Set initial content
         const model = editor.getModel();
         if (model) {
@@ -616,7 +737,11 @@ export const ConflictResultMonacoEditor = memo(
             if (saveTimerRef.current) {
               clearTimeout(saveTimerRef.current);
               saveTimerRef.current = null;
-              flushSave(editor);
+              flushSave(
+                editor,
+                scheduledRevisionRef.current,
+                scheduledPathRef.current
+              );
             }
           })
         );
@@ -650,7 +775,12 @@ export const ConflictResultMonacoEditor = memo(
     // the definitive signal that the base conflict data changed and the
     // editor must do a full reload.
     const prevFilePathRef = useRef(filePath);
+    const staleMountRef = useRef(false);
     const prevRevisionRef = useRef(conflictContentRevision);
+    const syncedSupersedeRef = useRef<{ path: string; revision: number }>({
+      path: "",
+      revision: 0,
+    });
     useEffect(() => {
       const editor = editorRef.current;
       const monacoInstance = monacoRef.current;
@@ -667,7 +797,80 @@ export const ConflictResultMonacoEditor = memo(
       // setValue would wipe in-flight user edits. Tracked ranges and
       // decorations still need to refresh below so edits outside conflict
       // blocks get the correct insert/delete highlights.
-      const didReload = fileChanged || revisionChanged;
+      let didReload = fileChanged || revisionChanged;
+
+      // A whole-file choice replaced the draft: reload from its content and
+      // discard the draft instead of flushing or re-saving it.
+      const supersedePath = filePath.replace(/^\//, "");
+      const supersedeRevision = getFileSupersedeRevision(
+        repositoryRef.current.repositoryId,
+        supersedePath
+      );
+      const synced = syncedSupersedeRef.current;
+      const superseded =
+        !fileChanged &&
+        synced.path === supersedePath &&
+        synced.revision !== supersedeRevision;
+      syncedSupersedeRef.current = {
+        path: supersedePath,
+        revision: supersedeRevision,
+      };
+      if (superseded) {
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        didReload = true;
+        prevBlockResolutionsRef.current = blockResolutions;
+      }
+
+      // A same-file revision bump keeps the model while a write is pending or
+      // in flight: it holds the newer result and setValue would restore stale text.
+      if (
+        didReload &&
+        !fileChanged &&
+        !superseded &&
+        hasUnsavedWrite(
+          repositoryRef.current.repositoryId,
+          filePath.replace(/^\//, "")
+        )
+      ) {
+        didReload = false;
+      }
+
+      if (fileChanged) {
+        const locked = hasUnsavedWrite(
+          repositoryRef.current.repositoryId,
+          filePath.replace(/^\//, "")
+        );
+        if (locked !== staleMountRef.current) {
+          staleMountRef.current = locked;
+          editor.updateOptions({ readOnly: locked });
+        }
+      }
+
+      if (staleMountRef.current && !didReload) {
+        const key = filePath.replace(/^\//, "");
+        const { repositoryId } = repositoryRef.current;
+        if (!hasUnsavedWrite(repositoryId, key)) {
+          staleMountRef.current = false;
+          editor.updateOptions({ readOnly: false });
+          if (!isEditorDirty(repositoryId, key)) {
+            didReload = true;
+            prevBlockResolutionsRef.current = blockResolutions;
+          }
+        }
+      }
+
+      if (didReload && saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        flushSave(
+          editor,
+          scheduledRevisionRef.current,
+          scheduledPathRef.current
+        );
+      }
 
       if (didReload) {
         unchangedCacheRef.current = createUnchangedCache();
@@ -723,6 +926,7 @@ export const ConflictResultMonacoEditor = memo(
       updateDecorations,
       updateViewZones,
       handleResetToBase,
+      flushSave,
       t,
     ]);
 
@@ -731,6 +935,10 @@ export const ConflictResultMonacoEditor = memo(
       const editor = editorRef.current;
       const monacoInstance = monacoRef.current;
       if (!editor || !monacoInstance) return;
+
+      // The read-only stale model rejects executeEdits; applying nothing and
+      // saving it would write the old snapshot over the pending draft.
+      if (staleMountRef.current && prevFilePathRef.current === filePath) return;
 
       const prevResolutions = prevBlockResolutionsRef.current;
       prevBlockResolutionsRef.current = blockResolutions;
@@ -833,7 +1041,11 @@ export const ConflictResultMonacoEditor = memo(
           saveTimerRef.current = null;
           const editor = editorRef.current;
           if (editor) {
-            flushSave(editor);
+            flushSave(
+              editor,
+              scheduledRevisionRef.current,
+              scheduledPathRef.current
+            );
           }
         }
         disposablesRef.current.forEach((d) => d.dispose());

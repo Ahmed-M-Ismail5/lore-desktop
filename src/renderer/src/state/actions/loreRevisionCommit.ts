@@ -16,6 +16,7 @@ import { loreBranchMergeResolveTheirs } from "./loreBranchMergeResolveTheirs";
 import { loreFileStage } from "./loreFileStage";
 import { loreFileUnstage } from "./loreFileUnstage";
 import { createRowProgressReporter, progressRowIdFor } from "./progressRow";
+import { clearEditorDivergence } from "../middlewares/conflictFileWriteQueue";
 
 import type { RootState } from "../store";
 import type { LoreRevisionCommitArgs } from "@lore-vcs/sdk/types/args";
@@ -177,4 +178,7 @@ export const loreRevisionCommit = createAsyncThunk<
     },
     errorFallback: "Error during revision commit",
   });
+
+  // Divergence flags must not leak into a later merge at the same paths.
+  clearEditorDivergence(repositoryId);
 });

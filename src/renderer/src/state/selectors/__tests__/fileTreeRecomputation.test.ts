@@ -78,7 +78,11 @@ const filesTreeState = {
   isLoadingStagedFolders: false,
   trackedChildren: {},
 };
-const submitFlowState = { conflictResolutions: {}, optimisticStaging: {} };
+const submitFlowState = {
+  conflictResolutions: {},
+  blockConflictResolutions: {},
+  optimisticStaging: {},
+};
 
 const buildState = (
   repositories: ReturnType<typeof repositoriesReducer>

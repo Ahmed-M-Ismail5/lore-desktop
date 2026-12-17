@@ -51,6 +51,7 @@ const buildState = (
     },
     submitFlow: {
       conflictResolutions: {},
+      blockConflictResolutions: {},
       optimisticStaging: Object.keys(optimisticStaging).length
         ? { [REPO_ID]: optimisticStaging }
         : {},

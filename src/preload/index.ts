@@ -105,7 +105,11 @@ export interface Api {
     path: string,
     options?: { force?: boolean }
   ): Promise<FsFile>;
-  saveRepositoryFile(path: string, content: string): Promise<number>;
+  saveRepositoryFile(
+    path: string,
+    content: string,
+    expectedRepositoryPath?: string
+  ): Promise<number>;
   downloadRepositoryAsset(path: string): Promise<void>;
   showRepositoryItemInFolder(path: string): Promise<void>;
   openRepositoryItem(path: string): Promise<void>;
@@ -333,8 +337,13 @@ const api: Api = {
   unloadRepository: () => ipcRenderer.invoke(ipcEvent.UNLOAD_REPOSITORY),
   loadRepositoryFile: (path, options) =>
     ipcRenderer.invoke(ipcEvent.LOAD_REPOSITORY_FILE, path, options),
-  saveRepositoryFile: (path, content) =>
-    ipcRenderer.invoke(ipcEvent.SAVE_REPOSITORY_FILE, path, content),
+  saveRepositoryFile: (path, content, expectedRepositoryPath) =>
+    ipcRenderer.invoke(
+      ipcEvent.SAVE_REPOSITORY_FILE,
+      path,
+      content,
+      expectedRepositoryPath
+    ),
   downloadRepositoryAsset: (path) =>
     ipcRenderer.invoke(ipcEvent.DOWNLOAD_REPOSITORY_ASSET, path),
   showRepositoryItemInFolder: (path) =>

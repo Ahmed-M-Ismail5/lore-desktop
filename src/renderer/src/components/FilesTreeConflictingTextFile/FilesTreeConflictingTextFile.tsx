@@ -312,7 +312,12 @@ export interface IFilesTreeConflictingTextFileProps {
   manuallyEditedBlocks?: Record<number, true>;
   onBlockManuallyEdited?: (blockIndex: number) => void;
   onContentEdited?: () => void;
-  onContentSaved?: (content: string, size: number) => void;
+  onContentSaved?: (
+    content: string,
+    size: number,
+    isLatest: boolean,
+    saved: { repositoryId: string; filePath: string }
+  ) => void;
   onBlockResetToBase?: (blockIndex: number) => void;
   conflictContentRevision?: number;
   conflictEditedContent?: string;
@@ -702,11 +707,19 @@ export const FilesTreeConflictingTextFile = ({
   }, [filePath]);
 
   const handleResultContentSaved = useCallback(
-    (content: string, blockRanges: ResultBlockRange[], size: number) => {
-      storedBlockRangesRef.current = blockRanges;
-      onContentSaved?.(content, size);
+    (
+      content: string,
+      blockRanges: ResultBlockRange[],
+      size: number,
+      isLatest: boolean,
+      saved: { repositoryId: string; filePath: string }
+    ) => {
+      if (saved.filePath === filePath.replace(/^\//, "")) {
+        storedBlockRangesRef.current = blockRanges;
+      }
+      onContentSaved?.(content, size, isLatest, saved);
     },
-    [onContentSaved]
+    [onContentSaved, filePath]
   );
 
   // Build augmented content that includes non-conflict deleted lines

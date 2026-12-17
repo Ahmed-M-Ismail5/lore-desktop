@@ -108,7 +108,11 @@ const buildState = (
       isLoadingStagedFolders: false,
       trackedChildren: { [REVISION]: trackedChildren },
     },
-    submitFlow: { conflictResolutions: {}, optimisticStaging: {} },
+    submitFlow: {
+      conflictResolutions: {},
+      blockConflictResolutions: {},
+      optimisticStaging: {},
+    },
   } as unknown as RootState;
 };
 

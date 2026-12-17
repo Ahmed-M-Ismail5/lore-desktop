@@ -295,18 +295,47 @@ const submitFlowSlice = createSlice({
         filePath: string;
         choice: BlockResolutionChoice;
         totalBlocks: number;
+        invalidateManualResolution?: boolean;
       }>
     ) => {
-      const { repositoryId, filePath, choice, totalBlocks } = action.payload;
+      const {
+        repositoryId,
+        filePath,
+        choice,
+        totalBlocks,
+        invalidateManualResolution,
+      } = action.payload;
 
       const repoBlockResolutions = (state.blockConflictResolutions[
         repositoryId
       ] ??= {});
+      const previous = repoBlockResolutions[filePath];
+      // Monaco rewrites only blocks that are not manually edited and whose
+      // choice changed; if none, no save would restore the resolution.
+      const editedBlocks = state.manuallyEditedBlocks[repositoryId]?.[filePath];
+      const isNoOp =
+        previous?.totalBlocks === totalBlocks &&
+        Array.from({ length: totalBlocks }, (_, i) => i).every(
+          (i) => editedBlocks?.[i] || previous.choices[i] === choice
+        );
       const choices: Record<number, BlockResolutionChoice> = {};
       for (let i = 0; i < totalBlocks; i++) {
         choices[i] = choice;
       }
       repoBlockResolutions[filePath] = { totalBlocks, choices };
+
+      // The replacement content is not saved yet; the middleware records
+      // MANUAL again once it is. A whole-file side no longer matches the
+      // saved result either, so commit must not resolve from it.
+      const repoResolutions = state.conflictResolutions[repositoryId];
+      if (
+        invalidateManualResolution &&
+        !isNoOp &&
+        repoResolutions?.[filePath] &&
+        repoResolutions[filePath] !== ConflictResolutionSide.INDETERMINATE
+      ) {
+        repoResolutions[filePath] = ConflictResolutionSide.INDETERMINATE;
+      }
     },
     setAllBlockConflictResolutionsForFiles: (
       state,

@@ -55,7 +55,11 @@ function stateWith(
     // Read by lastLoadedRepositoryStagingCountSelector's own inputs
     // (selectLastLoadedRepositoryStatusFileIndexes) regardless of whether
     // anything is staged.
-    submitFlow: { conflictResolutions: {}, optimisticStaging: {} },
+    submitFlow: {
+      conflictResolutions: {},
+      blockConflictResolutions: {},
+      optimisticStaging: {},
+    },
   } as unknown as RootState;
 }
 

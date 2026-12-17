@@ -60,6 +60,7 @@ describe("conflictFileWriteMiddleware", () => {
   beforeEach(() => {
     vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
       id: "repo-1",
+      repositoryPath: "/repos/one",
       statusRevision: { revisionLocal: REVISION },
     } as SliceRepository);
     vi.stubGlobal("window", { api: { saveRepositoryFile } });
@@ -101,6 +102,10 @@ describe("conflictFileWriteMiddleware", () => {
       ConflictResolutionSide.THEIRS
     );
 
-    expect(saveRepositoryFile).toHaveBeenCalledWith(FILE_PATH, "y\n");
+    expect(saveRepositoryFile).toHaveBeenCalledWith(
+      FILE_PATH,
+      "y\n",
+      "/repos/one"
+    );
   });
 });

@@ -115,6 +115,12 @@ describe("generic file IPC and repository metadata", () => {
     );
   });
 
+  it("refuses to save for a different repository than the loaded one", async () => {
+    await expect(
+      call(ipcEvent.SAVE_REPOSITORY_FILE, "notes.md", "x", "/other/repo")
+    ).rejects.toThrow("Repository changed");
+  });
+
   it("refuses to list a metadata folder", async () => {
     await expect(call(ipcEvent.GET_REPOSITORY_FS, 1, ".lore")).rejects.toThrow(
       "repository metadata"

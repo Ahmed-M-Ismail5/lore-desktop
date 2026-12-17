@@ -53,6 +53,7 @@ const run = (
       list: {
         "repo-hash": {
           id: "repo-1",
+          repositoryPath: "/repos/one",
           statusRevision: { revisionLocal: "hash-1" },
         },
       },
@@ -93,7 +94,11 @@ describe("conflictFileWriteMiddleware batch resolution", () => {
     );
 
     expect(saveRepositoryFile).toHaveBeenCalledTimes(3);
-    expect(saveRepositoryFile).toHaveBeenCalledWith("a.txt", "a\n");
+    expect(saveRepositoryFile).toHaveBeenCalledWith(
+      "a.txt",
+      "a\n",
+      expect.any(String)
+    );
     const blockActions = dispatch.mock.calls.filter(
       ([action]) =>
         setAllBlockConflictResolutionsForFiles.match(action) ||
@@ -107,14 +112,15 @@ describe("conflictFileWriteMiddleware batch resolution", () => {
     ]);
   });
 
-  it("saves the merged text of the open file once, with the side the batch picked", () => {
+  it("saves the merged text of the open file once, with the side the batch picked", async () => {
     run(["a.txt", "b.txt", "c.txt"], ConflictResolutionSide.THEIRS, "b.txt");
+    await vi.waitFor(() => expect(saveRepositoryFile).toHaveBeenCalledTimes(4));
 
     expect(saveRepositoryFile.mock.calls).toEqual([
-      ["a.txt", "b\n"],
-      ["b.txt", "b\n"],
-      ["c.txt", "b\n"],
-      ["b.txt", "b\n"],
+      ["a.txt", "b\n", expect.any(String)],
+      ["b.txt", "b\n", expect.any(String)],
+      ["c.txt", "b\n", expect.any(String)],
+      ["b.txt", "b\n", expect.any(String)],
     ]);
   });
 

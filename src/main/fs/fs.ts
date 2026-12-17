@@ -181,10 +181,24 @@ export function initFsIPC(
 
   ipcMain.handle(
     ipcEvent.SAVE_REPOSITORY_FILE,
-    async (_event, filePath: string, content: string) =>
+    async (
+      _event,
+      filePath: string,
+      content: string,
+      expectedRepositoryPath?: string
+    ) => {
+      // A deferred save queued before a repository switch must not land in
+      // the newly loaded repository.
+      if (
+        expectedRepositoryPath !== undefined &&
+        path.resolve(expectedRepositoryPath) !== path.resolve(repositoryPath)
+      ) {
+        throw new Error("Repository changed before the file was saved");
+      }
       // The leaf is opened no-follow; a concurrent swap of an ancestor directory
       // could still escape, which O_NOFOLLOW on the leaf cannot close.
-      saveRepositoryFile(repositoryPath, filePath, content)
+      return saveRepositoryFile(repositoryPath, filePath, content);
+    }
   );
 
   ipcMain.handle(

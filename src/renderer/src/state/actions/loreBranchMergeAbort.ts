@@ -8,6 +8,11 @@ import { nextDeletionAwareSyncProgress } from "@renderer/utils/syncProgress";
 import { ulid } from "ulid";
 
 import { createRowProgressReporter, progressRowIdFor } from "./progressRow";
+import {
+  drainConflictFileWrites,
+  endConflictWriteSession,
+  resumeConflictFileWrites,
+} from "../middlewares/conflictFileWriteQueue";
 
 import type { RootState } from "../store";
 import type { LoreBranchMergeAbortArgs } from "@lore-vcs/sdk/types/args";
@@ -35,23 +40,33 @@ export const loreBranchMergeAbort = createAsyncThunk<
       state.submitFlow.conflictOriginalContents[repositoryId] ?? {};
     const tempFilePaths = Object.keys(originalContents);
 
-    await awaitLoreInvoke<LoreBranchMergeAbortArgs>({
-      // Aborting restores the pre-merge files through the sync machinery.
-      onEvent: createRowProgressReporter(
-        dispatch,
-        progressRowIdFor({ showProgress }, requestId),
-        nextDeletionAwareSyncProgress
-      ),
-      args: {
-        commandId: ulid(),
-        loreLibCall: "branchMergeAbort",
-        repositoryPath,
-        loreLibArgs: {},
-        metadata: {
-          repositoryId,
+    // A save landing after the restore would overwrite the pre-merge file.
+    await drainConflictFileWrites(repositoryId);
+
+    let aborted = false;
+    try {
+      await awaitLoreInvoke<LoreBranchMergeAbortArgs>({
+        // Aborting restores the pre-merge files through the sync machinery.
+        onEvent: createRowProgressReporter(
+          dispatch,
+          progressRowIdFor({ showProgress }, requestId),
+          nextDeletionAwareSyncProgress
+        ),
+        args: {
+          commandId: ulid(),
+          loreLibCall: "branchMergeAbort",
+          repositoryPath,
+          loreLibArgs: {},
+          metadata: {
+            repositoryId,
+          },
         },
-      },
-    });
+      });
+      aborted = true;
+    } finally {
+      if (aborted) endConflictWriteSession(repositoryId);
+      resumeConflictFileWrites(repositoryId);
+    }
 
     // Clean up temp files
     await removeTempFiles(tempFilePaths);

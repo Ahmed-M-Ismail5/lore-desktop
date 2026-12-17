@@ -8,6 +8,7 @@ import { nextMergeProgress } from "@renderer/utils/operationProgress";
 import { ulid } from "ulid";
 
 import { createRowProgressReporter, progressRowIdFor } from "./progressRow";
+import { clearEditorDivergence } from "../middlewares/conflictFileWriteQueue";
 import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
 
 import type { RootState } from "../store";
@@ -37,6 +38,8 @@ export const loreBranchMerge = createAsyncThunk<
       getState(),
       repositoryPath
     );
+
+    clearEditorDivergence(repositoryId);
 
     await awaitLoreInvoke<LoreBranchMergeStartArgs>({
       onEvent: createRowProgressReporter(

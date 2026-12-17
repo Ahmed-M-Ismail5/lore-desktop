@@ -25,7 +25,16 @@ import {
 import { FilesTreeTextFile } from "@renderer/components/FilesTreeTextFile";
 import { getActiveOperation } from "@renderer/observability/activeOperations";
 import { useFirstVisible } from "@renderer/observability/useFirstVisible";
-import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import {
+  useAppDispatch,
+  useAppSelector,
+  useAppStore,
+} from "@renderer/state/hooks";
+import { markResolvedIfAllBlocksChosen } from "@renderer/state/middlewares/conflictFileWriteMiddleware";
+import {
+  invalidateFileWrites,
+  setEditorDirty,
+} from "@renderer/state/middlewares/conflictFileWriteQueue";
 import { blockConflictResolutionSelector } from "@renderer/state/selectors/blockConflictResolutionSelector";
 import { conflictResolutionSelector } from "@renderer/state/selectors/conflictResolutionSelector";
 import { fileTreeSelectedPathSelector } from "@renderer/state/selectors/fileTreeSelectedPathSelector";
@@ -157,6 +166,7 @@ export const FilesTreeFileConnected = memo(
     const frameContentRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
     const dispatch = useAppDispatch();
+    const store = useAppStore();
     const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
     const repositoryPath = useAppSelector(
       lastLoadedRepositoryRepositoryPathSelector
@@ -340,6 +350,7 @@ export const FilesTreeFileConnected = memo(
           filePath: fileStatus.path,
           choice: BlockResolutionChoice.ACCEPT_CURRENT,
           totalBlocks: fileTextConflict.conflictBlocks.length,
+          invalidateManualResolution: true,
         })
       );
     }, [dispatch, repositoryId, fileStatus?.path, fileTextConflict]);
@@ -353,6 +364,7 @@ export const FilesTreeFileConnected = memo(
           filePath: fileStatus.path,
           choice: BlockResolutionChoice.ACCEPT_INCOMING,
           totalBlocks: fileTextConflict.conflictBlocks.length,
+          invalidateManualResolution: true,
         })
       );
     }, [dispatch, repositoryId, fileStatus?.path, fileTextConflict]);
@@ -438,6 +450,9 @@ export const FilesTreeFileConnected = memo(
 
     const handleContentEdited = useCallback(() => {
       if (!repositoryId || !fileStatus?.path) return;
+      // Pending block saves no longer represent the editor content.
+      invalidateFileWrites(repositoryId, fileStatus.path);
+      setEditorDirty(repositoryId, fileStatus.path, true);
       if (storedResolution === ConflictResolutionSide.INDETERMINATE) return;
 
       dispatch(
@@ -450,24 +465,35 @@ export const FilesTreeFileConnected = memo(
     }, [dispatch, repositoryId, fileStatus?.path, storedResolution]);
 
     const handleContentSaved = useCallback(
-      (savedContent: string, size: number) => {
-        if (!repositoryId || !fileStatus?.path) return;
+      (
+        savedContent: string,
+        size: number,
+        isLatest: boolean,
+        saved: { repositoryId: string; filePath: string }
+      ) => {
+        // Key by the file that was written, not the one now displayed.
+        const { repositoryId: savedRepositoryId, filePath: savedPath } = saved;
         dispatch(
           setConflictEditedContent({
-            repositoryId,
-            filePath: fileStatus.path,
+            repositoryId: savedRepositoryId,
+            filePath: savedPath,
             content: savedContent,
           })
         );
         dispatch(
           setConflictResultFileSize({
-            repositoryId,
-            filePath: fileStatus.path,
+            repositoryId: savedRepositoryId,
+            filePath: savedPath,
             size,
           })
         );
+        // The latest save wrote the exact block choices, so it finalizes them
+        // even when it superseded the middleware's own save.
+        if (isLatest) {
+          markResolvedIfAllBlocksChosen(store, savedRepositoryId, savedPath);
+        }
       },
-      [dispatch, repositoryId, fileStatus?.path]
+      [dispatch, store]
     );
 
     const nothingToShow =

@@ -350,3 +350,52 @@ describe("loreBranchSwitch", () => {
     );
   });
 });
+
+describe("loreBranchSwitch conflict saves", () => {
+  it("waits for an in-flight save, cancels its queued successor and ends the session", async () => {
+    const queue = await import("../middlewares/conflictFileWriteQueue");
+    const mockInvoke = vi.fn().mockResolvedValue({ status: 0 });
+    const originalApi = window.api;
+    window.api = { loreInvoke: mockInvoke } as unknown as typeof window.api;
+    let handler: LoreEventHandler | undefined;
+    (
+      subscribeToCommand as unknown as ReturnType<typeof vi.fn>
+    ).mockImplementation((_id: string, h: LoreEventHandler) => {
+      handler = h;
+      return vi.fn();
+    });
+    try {
+      const session = queue.getConflictWriteSession("repo-sw");
+      let finishFirst!: (n: number) => void;
+      const first = new Promise<number>((r) => {
+        finishFirst = r;
+      });
+      const second = vi.fn(() => Promise.resolve(2));
+      void queue.enqueueFileWrite("repo-sw", "a.txt", () => first);
+      const queued = queue.enqueueFileWrite("repo-sw", "a.txt", second);
+
+      const action = loreBranchSwitch({
+        repositoryPath: "/repo",
+        branch: "other",
+        repositoryId: "repo-sw",
+      })(vi.fn(), makeState, undefined);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(mockInvoke).not.toHaveBeenCalled();
+
+      finishFirst(1);
+      await queued;
+      await vi.waitFor(() => expect(handler).toBeDefined());
+      handler!(makeEvent(LoreEventTag.COMPLETE, { status: 0 }), {
+        commandId: "c",
+        metadata: undefined,
+      });
+      await action;
+
+      expect(second).not.toHaveBeenCalled();
+      expect(queue.getConflictWriteSession("repo-sw")).toBe(session + 1);
+    } finally {
+      queue.resumeConflictFileWrites("repo-sw");
+      window.api = originalApi;
+    }
+  });
+});

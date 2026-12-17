@@ -383,7 +383,7 @@ export const RepositoryRowContent = memo(function RepositoryRowContent({
                 />
               </Tooltip>
             )}
-            {showHoverButtons && onOpenFolder && (
+            {!repo.isCloning && onOpenFolder && (
               <Tooltip label={t("repositories.showInFolder.tooltip")}>
                 <IconButton
                   aria-label={t("repositories.showInFolder.tooltip")}

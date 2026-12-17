@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -37,6 +37,7 @@ const root = normalizeRepositoryPath(
 const repo = path.join(root, "game");
 mkdirSync(repo);
 const repoKey = hashRepositoryPath(repo);
+const caseInsensitiveFs = existsSync(path.join(root, "GAME"));
 
 const askUser = vi.fn(async (_displayPath: string) => true);
 
@@ -79,22 +80,25 @@ describe("confirmRepositoryAdmission", () => {
     expect(rows[legacyKey]).toEqual({ path: repo, source: "confirmed" });
     expect(rows[repoKey]).toEqual({ path: repo, source: "confirmed" });
 
-    expect(openRepositoryFolder(legacyKey)).toEqual({ ok: true });
+    expect(await openRepositoryFolder(legacyKey)).toEqual({ ok: true });
     expect(showItemInFolder).toHaveBeenCalledWith(repo);
   });
 
-  it("admits a legacy key whose path differs from the folder in case", async () => {
-    const mixedCase = path.join(root, "GaMe");
-    const legacyKey = hashRepositoryPath(mixedCase);
+  it.skipIf(!caseInsensitiveFs)(
+    "admits a legacy key whose path differs from the folder in case",
+    async () => {
+      const mixedCase = path.join(root, "GaMe");
+      const legacyKey = hashRepositoryPath(mixedCase);
 
-    expect(
-      await confirmRepositoryAdmission(legacyKey, mixedCase, askUser)
-    ).toEqual({ ok: true });
+      expect(
+        await confirmRepositoryAdmission(legacyKey, mixedCase, askUser)
+      ).toEqual({ ok: true });
 
-    const normalized = normalizeRepositoryPath(mixedCase);
-    expect(openRepositoryFolder(legacyKey)).toEqual({ ok: true });
-    expect(showItemInFolder).toHaveBeenCalledWith(normalized);
-  });
+      const normalized = normalizeRepositoryPath(mixedCase);
+      expect(await openRepositoryFolder(legacyKey)).toEqual({ ok: true });
+      expect(showItemInFolder).toHaveBeenCalledWith(normalized);
+    }
+  );
 
   it("registers nothing when the user cancels", async () => {
     askUser.mockResolvedValue(false);

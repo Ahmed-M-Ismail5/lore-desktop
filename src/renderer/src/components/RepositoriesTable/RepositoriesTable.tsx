@@ -43,7 +43,7 @@ const wrapperStyle: CssProps = {
 };
 
 const rowHoverStyle: CssProps = {
-  "&:hover > *:last-child": {
+  "&:hover > *:last-child, &:focus-within > *:last-child": {
     opacity: 1,
   },
 };

@@ -227,6 +227,21 @@ describe("RepositoriesLocalActionsConnected — open folder", () => {
     expect(banners()).toHaveLength(0);
   });
 
+  it("targets the missing entry's own key when another clone shares its id", async () => {
+    const missing = {
+      ...REPO,
+      repositoryPath: "/repos/gone",
+      isMissing: true,
+    } as SliceRepository;
+    renderActions();
+    await act(() => harness.onOpenFolder!(missing));
+
+    expect(api.openRepositoryFolder).toHaveBeenCalledExactlyOnceWith(
+      hashRepositoryPath("/repos/gone")
+    );
+    expect(api.openRepositoryFolder).not.toHaveBeenCalledWith(REPO_KEY);
+  });
+
   it("has main confirm an unregistered entry, then retries once", async () => {
     api.openRepositoryFolder.mockResolvedValueOnce({
       ok: false,

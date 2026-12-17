@@ -1,6 +1,6 @@
 {
   "name": "lore-desktop",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "The GUI client for Lore version control system",
   "main": "./out/main/index.js",
   "author": "Epic Games, Inc.",

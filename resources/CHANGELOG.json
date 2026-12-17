@@ -1,5 +1,49 @@
 [
   {
+    "version": "0.16.0",
+    "date": "2026-12-17",
+    "features": [
+      "Tightened which Lore commands and file handles the app can reach, reducing what a compromised plugin or renderer page could do",
+      "Plugin zips picked through Browse are now validated as soon as they're added; after a batch install, the dialog closes automatically if every install succeeded and stays open if any failed",
+      "Clicking the cloud badge on an out-of-view file now adds it to the view instead of doing nothing",
+      "The file tree is now fully keyboard-navigable with Tab and the arrow keys",
+      "The Plugins screen's sidebar can now be resized",
+      "Added keyboard navigation to combobox menus",
+      "Added the ability to delete or move a repository instance"
+    ],
+    "fixes": [
+      "Fixed revision info sometimes failing to resolve when it wasn't already cached",
+      "Fixed the app continuing to do work for a repository after it was unloaded",
+      "Using Open folder on a missing repository entry now reveals its nearest existing parent folder instead of doing nothing",
+      "Fixed the conflict count not updating once every conflicting block was accepted",
+      "Fixed URLs in error logs sometimes leaking credentials or query parameters",
+      "Fixed sign-outs not always being detected promptly",
+      "Importing a folder that isn't a Lore repository now shows a clear message instead of confusing instructions to select a .lore folder",
+      "Fixed the file preview showing stale content after switching repositories",
+      "Fixed real-time update notifications sometimes going quiet and not reconnecting",
+      "Fixed the New Branch dialog name not being translated",
+      "The sidebar now scrolls horizontally for deeply nested branches",
+      "Fixed the result/diff editor's syntax colors not matching the preview panel",
+      "A commit summary that's only whitespace is now treated as empty",
+      "Signing in now reuses a still-valid session instead of forcing a re-login after 10 minutes",
+      "Fixed a folder that replaces a same-named file sometimes disappearing from the tree",
+      "Fixed sidebar icons shifting position when the sidebar collapses",
+      "Stopped misleading warning/error log messages from appearing during update downloads",
+      "Plugin load failures now show a clearer, user-friendly error",
+      "Fixed importing a plain, non-Lore folder showing a slow timeout dialog instead of the normal \"not a repository\" message",
+      "Repository-relative images now load correctly in rendered markdown",
+      "Fixed validation of the folder chosen from the Open menu",
+      "Fixed state and conflict backups not carrying over correctly during a move or delete",
+      "Removed a renderer content-security-policy exception that was no longer needed, tightening security",
+      "Revert and Cancel are now disabled while a commit is in progress, preventing a race",
+      "Fixed detection of a folder that was moved back into the repository",
+      "Long paths in view editor warnings now wrap instead of overflowing",
+      "Repositories with no remote now open correctly in local-only mode",
+      "Capped how many bytes and rules a remote view file can contain",
+      "Fixed the repository-open scan sometimes starting before the initial reads finished"
+    ]
+  },
+  {
     "version": "0.15.1",
     "date": "2026-12-15",
     "features": [

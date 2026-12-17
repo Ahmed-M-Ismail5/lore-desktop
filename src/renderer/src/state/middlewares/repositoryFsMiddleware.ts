@@ -575,7 +575,7 @@ export const repositoryFsMiddleware: Middleware =
     };
 
     window.api.onRepositoryFsOverflow(
-      async (_ipcEvent, folder, unknownContents = false) => {
+      async (folder, unknownContents = false) => {
         const state = storeApi.getState();
         const repository = sessionLoaded.current();
         const repositoryPath = repository?.repositoryPath;
@@ -605,206 +605,202 @@ export const repositoryFsMiddleware: Middleware =
       }
     );
 
-    window.api.onRepositoryFsChange(
-      async (_ipcEvent, { added, deleted, modified }) => {
-        const state = storeApi.getState();
-        const repository = sessionLoaded.current();
-        const repositoryPath = repository?.repositoryPath;
-        const selectedFilePath = fileTreeSelectedPathSelector(state);
-        const hashId = repository?.statusRevision?.revisionLocal;
+    window.api.onRepositoryFsChange(async ({ added, deleted, modified }) => {
+      const state = storeApi.getState();
+      const repository = sessionLoaded.current();
+      const repositoryPath = repository?.repositoryPath;
+      const selectedFilePath = fileTreeSelectedPathSelector(state);
+      const hashId = repository?.statusRevision?.revisionLocal;
 
-        if (!repositoryPath || !hashId) return;
+      if (!repositoryPath || !hashId) return;
 
-        const selectedUnslashed = selectedFilePath.startsWith("/")
-          ? selectedFilePath.slice(1)
-          : selectedFilePath;
-        const isConflictInResolution = isConflictFileInResolution(
-          state,
-          repository.id,
-          selectedFilePath
-        );
+      const selectedUnslashed = selectedFilePath.startsWith("/")
+        ? selectedFilePath.slice(1)
+        : selectedFilePath;
+      const isConflictInResolution = isConflictFileInResolution(
+        state,
+        repository.id,
+        selectedFilePath
+      );
 
-        // Filter every category: a batch flushed by the previous repository's
-        // watcher can land after a switch, and its paths would otherwise fall
-        // back to "/" below and list the root.
-        const inRepository = (paths: string[]) =>
-          paths.filter((p) => isInRepository(repositoryPath, p));
-        const addedInRepository = inRepository(added);
-        const modifiedInRepository = inRepository(modified);
-        const deletedInRepository = inRepository(deleted);
-        const allChanged = [
-          ...addedInRepository,
-          ...modifiedInRepository,
-          ...deletedInRepository,
-        ];
-        if (allChanged.length === 0) return;
-        const tree = state.filesTree.list[hashId] ?? [];
-        const dirtyPaths = [
-          ...addedInRepository,
-          ...modifiedInRepository.filter(
-            (p) => !isKnownFolder(tree, relativeToRepo(repositoryPath, p))
-          ),
-          ...deletedInRepository,
-        ];
+      // Filter every category: a batch flushed by the previous repository's
+      // watcher can land after a switch, and its paths would otherwise fall
+      // back to "/" below and list the root.
+      const inRepository = (paths: string[]) =>
+        paths.filter((p) => isInRepository(repositoryPath, p));
+      const addedInRepository = inRepository(added);
+      const modifiedInRepository = inRepository(modified);
+      const deletedInRepository = inRepository(deleted);
+      const allChanged = [
+        ...addedInRepository,
+        ...modifiedInRepository,
+        ...deletedInRepository,
+      ];
+      if (allChanged.length === 0) return;
+      const tree = state.filesTree.list[hashId] ?? [];
+      const dirtyPaths = [
+        ...addedInRepository,
+        ...modifiedInRepository.filter(
+          (p) => !isKnownFolder(tree, relativeToRepo(repositoryPath, p))
+        ),
+        ...deletedInRepository,
+      ];
 
-        // Stale the cache first — even mid-operation: this batch is never
-        // re-delivered, a same-revision switch keeps this bucket, and a
-        // status-read failure below must not leave changed entries trusted.
-        // "/" is relativeToRepo's outside-the-repo fallback, not a file key.
-        const changedRelative = allChanged
-          .map((p) => relativeToRepo(repositoryPath, p))
-          .filter((p) => p !== "/");
-        if (changedRelative.length > 0) {
+      // Stale the cache first — even mid-operation: this batch is never
+      // re-delivered, a same-revision switch keeps this bucket, and a
+      // status-read failure below must not leave changed entries trusted.
+      // "/" is relativeToRepo's outside-the-repo fallback, not a file key.
+      const changedRelative = allChanged
+        .map((p) => relativeToRepo(repositoryPath, p))
+        .filter((p) => p !== "/");
+      if (changedRelative.length > 0) {
+        storeApi.dispatch(invalidateFiles({ hashId, paths: changedRelative }));
+      }
+
+      // Buffer, don't act, during multi-step operations: acting would race
+      // the SDK's transitional state, and refreshRepositoryStatusMiddleware
+      // issues the authoritative read on the terminal action. The buffered
+      // paths flush after that read settles.
+      const bufferChanged = (waitsForPostOpRefresh: boolean) => {
+        if (dirtyPaths.length === 0) return;
+        if (suppressedFsBatch?.repositoryPath !== repositoryPath) {
+          suppressedFsBatch = { repositoryPath, paths: new Set() };
+        }
+        if (waitsForPostOpRefresh) {
+          suppressedFsBatch.waitsForPostOpRefresh = true;
+        }
+        for (const p of dirtyPaths) suppressedFsBatch.paths.add(p);
+        if (suppressedFsBatch.paths.size > MAX_PENDING_PATHS) {
+          foldBufferedPathsIntoOverflow(repositoryPath);
+        }
+      };
+      if (areNonScanOpsInFlight(state)) {
+        bufferChanged(true);
+        return;
+      }
+
+      // Don't reload a conflict file we're resolving: it renders from the
+      // variants + backup, not the working copy. Reloading the file we just
+      // wrote would recompute the selectors and flash the result editor.
+      const reloadCurrentFileIfNeeded = (path: string) => {
+        if (isConflictInResolution) return;
+        const relativePath = relativeToRepo(repositoryPath, path);
+        if (selectedFilePath === relativePath) {
           storeApi.dispatch(
-            invalidateFiles({ hashId, paths: changedRelative })
+            filesTreeLoadFile({
+              hashId,
+              path: safeDecode(selectedFilePath) ?? "",
+              repositoryPath: repository.repositoryPath,
+            })
           );
         }
+      };
 
-        // Buffer, don't act, during multi-step operations: acting would race
-        // the SDK's transitional state, and refreshRepositoryStatusMiddleware
-        // issues the authoritative read on the terminal action. The buffered
-        // paths flush after that read settles.
-        const bufferChanged = (waitsForPostOpRefresh: boolean) => {
-          if (dirtyPaths.length === 0) return;
-          if (suppressedFsBatch?.repositoryPath !== repositoryPath) {
-            suppressedFsBatch = { repositoryPath, paths: new Set() };
-          }
-          if (waitsForPostOpRefresh) {
-            suppressedFsBatch.waitsForPostOpRefresh = true;
-          }
-          for (const p of dirtyPaths) suppressedFsBatch.paths.add(p);
-          if (suppressedFsBatch.paths.size > MAX_PENDING_PATHS) {
-            foldBufferedPathsIntoOverflow(repositoryPath);
-          }
-        };
-        if (areNonScanOpsInFlight(state)) {
-          bufferChanged(true);
-          return;
-        }
+      const affectedDirs = new Set<string>();
+      for (const p of [...addedInRepository, ...deletedInRepository]) {
+        affectedDirs.add(parentDir(p));
+        // Sometimes modified files are detected as added ones
+        reloadCurrentFileIfNeeded(p);
+      }
+      for (const p of modifiedInRepository) {
+        affectedDirs.add(p);
+        reloadCurrentFileIfNeeded(p);
+      }
 
-        // Don't reload a conflict file we're resolving: it renders from the
-        // variants + backup, not the working copy. Reloading the file we just
-        // wrote would recompute the selectors and flash the result editor.
-        const reloadCurrentFileIfNeeded = (path: string) => {
-          if (isConflictInResolution) return;
-          const relativePath = relativeToRepo(repositoryPath, path);
-          if (selectedFilePath === relativePath) {
+      // One mutation: dispatching per directory invalidates the expensive
+      // file-tree selector once per directory. Runs before markDirty: disk
+      // reads don't need it, and it queues behind other lore calls.
+      let listingPaths = [...affectedDirs].map((dir) =>
+        relativeToRepo(repositoryPath, dir)
+      );
+      if (listingPaths.length > MAX_BATCH_LISTINGS) {
+        listingPaths = listingPaths.filter((dir) =>
+          isLoadedDirectory(tree, dir)
+        );
+      }
+      if (listingPaths.length > 0) {
+        storeApi.dispatch(
+          filesTreeListDirectories({ hashId, paths: listingPaths })
+        );
+      }
+
+      if (dirtyPaths.length === 0) return;
+
+      // Only the lore write waits on a scan; the disk reads above don't.
+      if (isScanInFlight(storeApi.getState())) {
+        bufferChanged(false);
+        return;
+      }
+
+      // Mark only changed files dirty so the next status read can skip the
+      // full filesystem scan.
+      if (!(await markDirtyOrWarn(repositoryPath, dirtyPaths))) {
+        return;
+      }
+
+      // checkDirty re-examines the files already marked dirty against the
+      // filesystem (without a full scan) and clears the flag on any whose
+      // content now matches the tracked revision. This handles the case
+      // where a change is reverted in the editor: the revert triggers a
+      // fresh fs change that re-marks the file dirty, and checkDirty then
+      // clears it so the file no longer shows as modified.
+      // Deliberately NOT marked `background` — see backgroundFailureMiddleware
+      // for why watcher-driven reads stay silent.
+      const statusReload = storeApi.dispatch(
+        loreLoadRepository({
+          path: repositoryPath,
+          statusArgs: { staged: true, checkDirty: true },
+          localStatus: true,
+          operation: openFsRefreshOperation(),
+        })
+      );
+
+      // The open conflict file renders from a one-time snapshot
+      // (conflictOriginalContents) plus in-app block choices — resolving it
+      // externally (e.g. `lore branch merge resolve`) clears
+      // flagConflictUnresolved without touching either, so the Result panel
+      // keeps showing it as unresolved even after the status refresh above
+      // makes the sidebar show it resolved. Re-run the same disk-reread +
+      // reconciliation `markFileAsResolved` does when clicked manually.
+      if (isConflictInResolution) {
+        const repositoryId = repository.id;
+        // Promise.resolve, not .then: the mocked dispatch in tests returns a
+        // plain object with .unwrap (not a real promise/thenable).
+        const reconciled = Promise.resolve(statusReload).then(() => {
+          const freshState = storeApi.getState();
+          const freshRepository = lastLoadedRepositorySelector(freshState);
+          const statusFile =
+            freshRepository &&
+            getStatusFilesSummary(freshRepository.statusFiles).byPath[
+              selectedUnslashed
+            ];
+          const alreadyReconciled =
+            conflictResolutionSelector(
+              freshState,
+              repositoryId,
+              selectedUnslashed
+            ) !== ConflictResolutionSide.INDETERMINATE;
+
+          if (
+            statusFile?.flagConflict &&
+            !statusFile.flagConflictUnresolved &&
+            !alreadyReconciled
+          ) {
             storeApi.dispatch(
-              filesTreeLoadFile({
-                hashId,
-                path: safeDecode(selectedFilePath) ?? "",
-                repositoryPath: repository.repositoryPath,
+              markFileAsResolved({
+                repositoryId,
+                filePath: selectedUnslashed,
               })
             );
           }
-        };
-
-        const affectedDirs = new Set<string>();
-        for (const p of [...addedInRepository, ...deletedInRepository]) {
-          affectedDirs.add(parentDir(p));
-          // Sometimes modified files are detected as added ones
-          reloadCurrentFileIfNeeded(p);
-        }
-        for (const p of modifiedInRepository) {
-          affectedDirs.add(p);
-          reloadCurrentFileIfNeeded(p);
-        }
-
-        // One mutation: dispatching per directory invalidates the expensive
-        // file-tree selector once per directory. Runs before markDirty: disk
-        // reads don't need it, and it queues behind other lore calls.
-        let listingPaths = [...affectedDirs].map((dir) =>
-          relativeToRepo(repositoryPath, dir)
-        );
-        if (listingPaths.length > MAX_BATCH_LISTINGS) {
-          listingPaths = listingPaths.filter((dir) =>
-            isLoadedDirectory(tree, dir)
-          );
-        }
-        if (listingPaths.length > 0) {
-          storeApi.dispatch(
-            filesTreeListDirectories({ hashId, paths: listingPaths })
-          );
-        }
-
-        if (dirtyPaths.length === 0) return;
-
-        // Only the lore write waits on a scan; the disk reads above don't.
-        if (isScanInFlight(storeApi.getState())) {
-          bufferChanged(false);
-          return;
-        }
-
-        // Mark only changed files dirty so the next status read can skip the
-        // full filesystem scan.
-        if (!(await markDirtyOrWarn(repositoryPath, dirtyPaths))) {
-          return;
-        }
-
-        // checkDirty re-examines the files already marked dirty against the
-        // filesystem (without a full scan) and clears the flag on any whose
-        // content now matches the tracked revision. This handles the case
-        // where a change is reverted in the editor: the revert triggers a
-        // fresh fs change that re-marks the file dirty, and checkDirty then
-        // clears it so the file no longer shows as modified.
-        // Deliberately NOT marked `background` — see backgroundFailureMiddleware
-        // for why watcher-driven reads stay silent.
-        const statusReload = storeApi.dispatch(
-          loreLoadRepository({
-            path: repositoryPath,
-            statusArgs: { staged: true, checkDirty: true },
-            localStatus: true,
-            operation: openFsRefreshOperation(),
-          })
-        );
-
-        // The open conflict file renders from a one-time snapshot
-        // (conflictOriginalContents) plus in-app block choices — resolving it
-        // externally (e.g. `lore branch merge resolve`) clears
-        // flagConflictUnresolved without touching either, so the Result panel
-        // keeps showing it as unresolved even after the status refresh above
-        // makes the sidebar show it resolved. Re-run the same disk-reread +
-        // reconciliation `markFileAsResolved` does when clicked manually.
-        if (isConflictInResolution) {
-          const repositoryId = repository.id;
-          // Promise.resolve, not .then: the mocked dispatch in tests returns a
-          // plain object with .unwrap (not a real promise/thenable).
-          const reconciled = Promise.resolve(statusReload).then(() => {
-            const freshState = storeApi.getState();
-            const freshRepository = lastLoadedRepositorySelector(freshState);
-            const statusFile =
-              freshRepository &&
-              getStatusFilesSummary(freshRepository.statusFiles).byPath[
-                selectedUnslashed
-              ];
-            const alreadyReconciled =
-              conflictResolutionSelector(
-                freshState,
-                repositoryId,
-                selectedUnslashed
-              ) !== ConflictResolutionSide.INDETERMINATE;
-
-            if (
-              statusFile?.flagConflict &&
-              !statusFile.flagConflictUnresolved &&
-              !alreadyReconciled
-            ) {
-              storeApi.dispatch(
-                markFileAsResolved({
-                  repositoryId,
-                  filePath: selectedUnslashed,
-                })
-              );
-            }
-          });
-          // A throw inside the callback would otherwise surface as an
-          // unhandled rejection on the watcher path.
-          void reconciled.catch(() => {});
-        }
-
-        rescanForIgnoreEdits(allChanged, repository);
+        });
+        // A throw inside the callback would otherwise surface as an
+        // unhandled rejection on the watcher path.
+        void reconciled.catch(() => {});
       }
-    );
+
+      rescanForIgnoreEdits(allChanged, repository);
+    });
 
     return (action) => {
       const result = next(action);

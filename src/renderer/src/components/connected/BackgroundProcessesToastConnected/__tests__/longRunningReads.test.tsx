@@ -121,7 +121,7 @@ describe("BackgroundProcessesToastConnected — long-running reads", () => {
   });
 });
 
-type IpcCallback = (event: unknown, args: unknown) => void;
+type IpcCallback = (args: unknown) => void;
 
 describe("BackgroundProcessesToastConnected — reads that already have a row", () => {
   let deliver: (batch: IpcLoreEventBatch) => void;
@@ -134,17 +134,17 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
       onSetProcessMonitorExpanded: vi.fn(() => vi.fn()),
       sendProcessesStateToConsole: vi.fn(),
       onLoreEvent: vi.fn((cb: IpcCallback) => {
-        deliver = (batch) => cb({}, batch);
+        deliver = (batch) => cb(batch);
         return vi.fn();
       }),
       onLoreInvoke: vi.fn((cb: IpcCallback) => {
         startInvoke = (commandId, loreLibCall) =>
-          cb({}, { commandId, loreLibCall, repositoryPath: REPOSITORY_PATH });
+          cb({ commandId, loreLibCall, repositoryPath: REPOSITORY_PATH });
         return vi.fn();
       }),
       onLoreInFlight: vi.fn(() => vi.fn()),
       onLoreInvokeEnd: vi.fn((cb: IpcCallback) => {
-        endInvoke = (commandId) => cb({}, { commandId });
+        endInvoke = (commandId) => cb({ commandId });
         return vi.fn();
       }),
     };
@@ -315,7 +315,7 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
       let pushSummary!: (commands: unknown[]) => void;
       (window.api as unknown as { onLoreInFlight: unknown }).onLoreInFlight =
         vi.fn((cb: IpcCallback) => {
-          pushSummary = (commands) => cb({}, { commands });
+          pushSummary = (commands) => cb({ commands });
           return vi.fn();
         });
       const store = renderWithMiddlewares();

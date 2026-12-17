@@ -157,13 +157,13 @@ function makeStoreApi(
   return { storeApi, dispatch };
 }
 
-type FsChangeCallback = (
-  ipcEvent: unknown,
-  changes: { added: string[]; deleted: string[]; modified: string[] }
-) => Promise<void> | void;
+type FsChangeCallback = (changes: {
+  added: string[];
+  deleted: string[];
+  modified: string[];
+}) => Promise<void> | void;
 
 type FsOverflowCallback = (
-  ipcEvent: unknown,
   folder: string,
   unknownContents?: boolean
 ) => Promise<void> | void;
@@ -255,7 +255,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree: listedTree });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo/Source", "/repo/Collapsed"],
@@ -271,7 +271,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree: listedTree });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo/Source", "/repo/Source/a.cpp"],
@@ -287,7 +287,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree: listedTree });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: ["/repo/New"],
         deleted: ["/repo/Source"],
         modified: [],
@@ -303,7 +303,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree: listedTree });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo", "/repo/Source/a.cpp"],
@@ -319,7 +319,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree: listedTree });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo/Source"],
@@ -338,7 +338,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo/Source", "/repo/Source/a.cpp"],
@@ -364,7 +364,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
 
     expect(loreMarkDirty).toHaveBeenCalled();
     expect(loreLoadRepository).toHaveBeenCalledWith({
@@ -384,7 +384,7 @@ describe("repositoryFsMiddleware", () => {
         : { unwrap: () => Promise.resolve() }) as never);
     const { fsCallback } = install(storeApi);
 
-    void fsCallback()(null, aChange);
+    void fsCallback()(aChange);
     await Promise.resolve();
 
     expect(filesTreeListDirectories).toHaveBeenCalledWith({
@@ -408,7 +408,7 @@ describe("repositoryFsMiddleware", () => {
     }) as never);
     const { fsCallback } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
 
     expect(loreMarkDirty).toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalledWith(
@@ -438,7 +438,7 @@ describe("repositoryFsMiddleware", () => {
     }) as never);
     const { fsCallback, handler } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
     expect(loreMarkDirty).toHaveBeenCalledTimes(1);
 
     handler({
@@ -485,7 +485,7 @@ describe("repositoryFsMiddleware", () => {
     }) as never);
     const { fsCallback, handler } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
     expect(dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({
         type: expect.stringContaining("addAlertBanner"),
@@ -503,7 +503,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi({ isSwitchingBranch: true });
     const { fsCallback } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
 
     expect(loreMarkDirty).not.toHaveBeenCalled();
     expect(loreLoadRepository).not.toHaveBeenCalled();
@@ -522,7 +522,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi({ [flag]: true });
     const { fsCallback } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
 
     expect(loreMarkDirty).not.toHaveBeenCalled();
     expect(loreLoadRepository).not.toHaveBeenCalled();
@@ -537,7 +537,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback, handler } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
     expect(loreMarkDirty).not.toHaveBeenCalled();
     expect(loreLoadRepository).not.toHaveBeenCalled();
 
@@ -560,7 +560,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback, handler } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
     expect(loreMarkDirty).not.toHaveBeenCalled();
 
     mockRepository({ scanState: "unscanned" });
@@ -577,7 +577,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback, handler } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
     handler({
       type: "lore/repositoryScan/fulfilled",
       meta: { arg: { repositoryPath: "/repo" } },
@@ -592,7 +592,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback, handler } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
     mockRepository({ scanState: "scanned" });
     handler({
       type: "lore/repositoryScan/rejected",
@@ -619,7 +619,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi(flags);
     const { fsCallback, handler } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
     expect(loreMarkDirty).not.toHaveBeenCalled();
 
     flags.isCommitting = false;
@@ -654,7 +654,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
 
     expect(loreMarkDirty).not.toHaveBeenCalled();
     expect(loreLoadRepository).not.toHaveBeenCalled();
@@ -674,7 +674,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback } = install(storeApi);
 
-    await fsCallback()(null, aChange);
+    await fsCallback()(aChange);
 
     expect(loreMarkDirty).toHaveBeenCalled();
   });
@@ -693,7 +693,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       expect(loreMarkDirty).not.toHaveBeenCalled();
 
       flags.isCommitting = false;
@@ -718,7 +718,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
 
       flags.isSyncing = false;
       handler({
@@ -738,7 +738,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       expect(loreMarkDirty).not.toHaveBeenCalled();
 
       mockRepository({ reconcilingCount: 0 });
@@ -763,7 +763,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
 
       mockRepository({ reconcilingCount: 0 });
       handler({ type: "lore/reconcileAppliedRepositoryView/rejected" });
@@ -776,8 +776,8 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
-      await fsCallback()(null, {
+      await fsCallback()(aChange);
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo/b.txt"],
@@ -799,7 +799,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       handler(repoWideReadSettled);
       // Give a would-be flush its microtasks before asserting nothing ran.
       await Promise.resolve();
@@ -815,7 +815,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       flags.isSwitchingBranch = false;
 
       handler({
@@ -836,7 +836,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       flags.isCommitting = false;
 
       handler({
@@ -869,7 +869,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
 
       mockRepository({ repositoryPath: "/other" });
       flags.isCommitting = false;
@@ -885,7 +885,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo/.loreignore"],
@@ -909,7 +909,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [],
         deleted: [],
         modified: ["/repo/.loreignore"],
@@ -953,7 +953,7 @@ describe("repositoryFsMiddleware", () => {
       } as unknown as MiddlewareAPI<AppDispatch, RootState>;
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
 
       flags.isCommitting = false;
       handler(repoWideReadSettled);
@@ -1002,7 +1002,7 @@ describe("repositoryFsMiddleware", () => {
       } as unknown as MiddlewareAPI<AppDispatch, RootState>;
       const { fsCallback, handler } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
 
       flags.isCommitting = false;
       handler(repoWideReadSettled);
@@ -1025,7 +1025,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: ["/repo/new.txt"],
         deleted: ["/repo/gone.txt"],
         modified: ["/repo/src/changed.txt"],
@@ -1041,7 +1041,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: ["/elsewhere/out.txt"],
         deleted: [],
         modified: [],
@@ -1073,7 +1073,7 @@ describe("repositoryFsMiddleware", () => {
       } as unknown as MiddlewareAPI<AppDispatch, RootState>;
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
 
       expect(invalidateFiles).toHaveBeenCalledWith({
         hashId: "hash-1",
@@ -1096,7 +1096,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, ignoreChange);
+      await fsCallback()(ignoreChange);
 
       expect(loreRepositoryScan).toHaveBeenCalledWith({
         reason: "ignore-change",
@@ -1109,7 +1109,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: [] as string[],
         deleted: ["/repo/packages/lib/.urcignore"],
         modified: [] as string[],
@@ -1122,7 +1122,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
 
       expect(loreRepositoryScan).not.toHaveBeenCalled();
     });
@@ -1132,7 +1132,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, ignoreChange);
+      await fsCallback()(ignoreChange);
 
       expect(loreRepositoryScan).not.toHaveBeenCalled();
       // The incremental read still runs.
@@ -1144,7 +1144,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, ignoreChange);
+      await fsCallback()(ignoreChange);
 
       expect(loreRepositoryScan).toHaveBeenCalled();
     });
@@ -1174,9 +1174,9 @@ describe("repositoryFsMiddleware", () => {
       } as unknown as MiddlewareAPI<AppDispatch, RootState>;
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, ignoreChange);
-      await fsCallback()(null, ignoreChange);
-      await fsCallback()(null, ignoreChange);
+      await fsCallback()(ignoreChange);
+      await fsCallback()(ignoreChange);
+      await fsCallback()(ignoreChange);
       expect(loreRepositoryScan).toHaveBeenCalledTimes(1);
 
       resolveScan();
@@ -1190,7 +1190,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, ignoreChange);
+      await fsCallback()(ignoreChange);
       await new Promise((r) => setTimeout(r, 0));
       expect(loreRepositoryScan).not.toHaveBeenCalled();
 
@@ -1205,7 +1205,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, ignoreChange);
+      await fsCallback()(ignoreChange);
 
       expect(loreRepositoryScan).not.toHaveBeenCalled();
     });
@@ -1226,7 +1226,7 @@ describe("repositoryFsMiddleware", () => {
       mockRepository({ repositoryPath });
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
-      await fsCallback()(null, { added, deleted: [], modified: [] });
+      await fsCallback()({ added, deleted: [], modified: [] });
     };
 
     it("refreshes the directory that changed, not the root", async () => {
@@ -1285,7 +1285,7 @@ describe("repositoryFsMiddleware", () => {
       mockRepository({ repositoryPath: "/repo/nested" });
       const { storeApi } = makeStoreApi();
       const { fsCallback } = install(storeApi);
-      await fsCallback()(null, {
+      await fsCallback()({
         added: ["/repo/outside-added.txt", "/repo/nested/src/a.txt"],
         deleted: ["/repo/outside-deleted.txt", "/repo/nested/lib/b.txt"],
         modified: ["/repo/outside-dir", "/repo/nested/docs"],
@@ -1347,7 +1347,7 @@ describe("repositoryFsMiddleware", () => {
       });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       await vi.waitFor(() =>
         expect(markFileAsResolved).toHaveBeenCalledWith({
           repositoryId: "repo-1",
@@ -1372,7 +1372,7 @@ describe("repositoryFsMiddleware", () => {
       });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       // Flush any pending microtasks from the status-reload chain.
       await Promise.resolve();
       await Promise.resolve();
@@ -1396,7 +1396,7 @@ describe("repositoryFsMiddleware", () => {
       });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       await Promise.resolve();
       await Promise.resolve();
 
@@ -1419,7 +1419,7 @@ describe("repositoryFsMiddleware", () => {
       });
       const { fsCallback } = install(storeApi);
 
-      await fsCallback()(null, aChange);
+      await fsCallback()(aChange);
       await Promise.resolve();
       await Promise.resolve();
 
@@ -1463,7 +1463,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree });
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content");
+      await overflowCallback()("/repo/Content");
 
       expect(invalidateFiles).toHaveBeenCalledWith({
         hashId: "hash-1",
@@ -1487,7 +1487,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree });
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo");
+      await overflowCallback()("/repo");
 
       expect(loreRepositoryScan).toHaveBeenCalledWith({
         reason: "watcher-overflow",
@@ -1501,7 +1501,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi, dispatch } = makeStoreApi({ filesTree });
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo");
+      await overflowCallback()("/repo");
 
       expect(loreRepositoryScan).toHaveBeenCalledWith({
         reason: "watcher-overflow",
@@ -1518,7 +1518,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi, dispatch } = makeStoreApi({ filesTree });
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo");
+      await overflowCallback()("/repo");
 
       expect(loreRepositoryScan).not.toHaveBeenCalled();
       expect(dispatch).toHaveBeenCalledWith(
@@ -1535,7 +1535,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi, dispatch } = makeStoreApi({ filesTree });
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo", true);
+      await overflowCallback()("/repo", true);
 
       expect(loreRepositoryScan).not.toHaveBeenCalled();
       expect(dispatch).not.toHaveBeenCalledWith(
@@ -1553,7 +1553,7 @@ describe("repositoryFsMiddleware", () => {
         const { storeApi, dispatch } = makeStoreApi({ filesTree });
         const { overflowCallback } = install(storeApi);
 
-        await overflowCallback()(null, "/repo/Content");
+        await overflowCallback()("/repo/Content");
 
         expect(loreRepositoryScan).not.toHaveBeenCalled();
         expect(dispatch).toHaveBeenCalledWith(
@@ -1577,9 +1577,9 @@ describe("repositoryFsMiddleware", () => {
           : { unwrap: () => Promise.resolve() }) as never);
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content/Maps");
-      await overflowCallback()(null, "/repo/Content/Art");
-      await overflowCallback()(null, "/repo/Content/Maps");
+      await overflowCallback()("/repo/Content/Maps");
+      await overflowCallback()("/repo/Content/Art");
+      await overflowCallback()("/repo/Content/Maps");
       expect(loreRepositoryScan).toHaveBeenCalledTimes(1);
 
       resolveScan();
@@ -1600,7 +1600,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree });
       const { overflowCallback, handler } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content");
+      await overflowCallback()("/repo/Content");
       expect(loreRepositoryScan).not.toHaveBeenCalled();
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
@@ -1636,9 +1636,9 @@ describe("repositoryFsMiddleware", () => {
         deleted: [] as string[],
         modified: [] as string[],
       });
-      await fsCallback()(null, batch(0));
-      await fsCallback()(null, batch(5_000));
-      await fsCallback()(null, {
+      await fsCallback()(batch(0));
+      await fsCallback()(batch(5_000));
+      await fsCallback()({
         added: ["/repo/Content/Maps/m.umap"],
         deleted: [],
         modified: [],
@@ -1671,7 +1671,7 @@ describe("repositoryFsMiddleware", () => {
       });
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content");
+      await overflowCallback()("/repo/Content");
 
       expect(filesTreeLoadFile).not.toHaveBeenCalled();
     });
@@ -1680,7 +1680,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree, isSyncing: true });
       const { overflowCallback, handler } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content");
+      await overflowCallback()("/repo/Content");
       expect(loreRepositoryScan).not.toHaveBeenCalled();
 
       vi.mocked(storeApi.getState).mockReturnValue({
@@ -1704,7 +1704,7 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi({ filesTree });
       const { overflowCallback } = install(storeApi);
 
-      await overflowCallback()(null, "/repo");
+      await overflowCallback()("/repo");
 
       expect(filesTreeLoadFile).not.toHaveBeenCalled();
     });
@@ -1714,8 +1714,8 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi(flags);
       const { overflowCallback, fsCallback, handler } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content");
-      await fsCallback()(null, editOutsideFolder);
+      await overflowCallback()("/repo/Content");
+      await fsCallback()(editOutsideFolder);
 
       flags.isSyncing = false;
       handler(repoWideReadSettled);
@@ -1746,8 +1746,8 @@ describe("repositoryFsMiddleware", () => {
           : { unwrap: () => Promise.resolve() }) as never);
       const { overflowCallback, fsCallback, handler } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content");
-      await fsCallback()(null, editOutsideFolder);
+      await overflowCallback()("/repo/Content");
+      await fsCallback()(editOutsideFolder);
       flags.isSyncing = false;
       handler(repoWideReadSettled);
 
@@ -1774,8 +1774,8 @@ describe("repositoryFsMiddleware", () => {
           : { unwrap: () => Promise.resolve() }) as never);
       const { overflowCallback, fsCallback, handler } = install(storeApi);
 
-      await overflowCallback()(null, "/repo/Content");
-      await fsCallback()(null, editOutsideFolder);
+      await overflowCallback()("/repo/Content");
+      await fsCallback()(editOutsideFolder);
 
       flags.isSyncing = false;
       handler(repoWideReadSettled);
@@ -1835,7 +1835,7 @@ describe("repositoryFsMiddleware", () => {
       "/repo/Collapsed/new.txt"
     );
 
-    await fsCallback()(null, { added, modified: [], deleted: [] });
+    await fsCallback()({ added, modified: [], deleted: [] });
 
     expect(filesTreeListDirectories).toHaveBeenCalledWith({
       hashId: "hash-1",
@@ -1847,7 +1847,7 @@ describe("repositoryFsMiddleware", () => {
     const { storeApi } = makeStoreApi();
     const { fsCallback } = install(storeApi);
 
-    await fsCallback()(null, {
+    await fsCallback()({
       added: ["/repo/Unloaded/f.txt", "/repo/Other/g.txt"],
       modified: [],
       deleted: [],
@@ -1874,8 +1874,8 @@ describe("repositoryFsMiddleware", () => {
         loaded: false,
       });
 
-      await fsCallback()(null, aChange);
-      await overflowCallback()(null, "/repo");
+      await fsCallback()(aChange);
+      await overflowCallback()("/repo");
 
       expect(callCounts()).toBe(0);
       expect(dispatch).not.toHaveBeenCalled();
@@ -1903,8 +1903,8 @@ describe("repositoryFsMiddleware", () => {
       });
       handler(action);
 
-      await fsCallback()(null, aChange);
-      await overflowCallback()(null, "/repo");
+      await fsCallback()(aChange);
+      await overflowCallback()("/repo");
 
       expect(callCounts()).toBe(0);
       expect(dispatch).not.toHaveBeenCalled();
@@ -1921,12 +1921,12 @@ describe("repositoryFsMiddleware", () => {
       });
       handler(loadedAction);
 
-      await overflowCallback()(null, "/repo-b");
+      await overflowCallback()("/repo-b");
       expect(loreRepositoryScan).toHaveBeenCalledWith(
         expect.objectContaining({ repositoryPath: "/repo-b" })
       );
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: ["/repo-b/a.txt"],
         deleted: [],
         modified: [],
@@ -1941,13 +1941,13 @@ describe("repositoryFsMiddleware", () => {
       const { storeApi } = makeStoreApi();
       const { fsCallback, overflowCallback } = install(storeApi);
 
-      await fsCallback()(null, {
+      await fsCallback()({
         added: ["/repo-other/a.txt"],
         deleted: [],
         modified: ["/elsewhere/b.txt"],
       });
-      await overflowCallback()(null, "/repo-other");
-      await overflowCallback()(null, "/elsewhere");
+      await overflowCallback()("/repo-other");
+      await overflowCallback()("/elsewhere");
 
       expect(callCounts()).toBe(0);
     });

@@ -76,12 +76,12 @@ describe("longRunningOperationsMiddleware", () => {
     resetLoreEventDispatcher();
     window.api = {
       onLoreEvent: vi.fn((cb) => {
-        deliver = (batch) => cb({} as never, batch);
+        deliver = (batch) => cb(batch);
         return vi.fn();
       }),
       onLoreInvoke: vi.fn((cb) => {
         startInvoke = (commandId, loreCall) =>
-          cb({} as never, {
+          cb({
             commandId,
             loreLibCall: loreCall,
             repositoryPath: REPOSITORY_PATH,
@@ -89,12 +89,12 @@ describe("longRunningOperationsMiddleware", () => {
           });
         return vi.fn();
       }),
-      onLoreInFlight: vi.fn((cb: (event: never, summary: unknown) => void) => {
-        pushInFlight = (summary) => cb({} as never, summary);
+      onLoreInFlight: vi.fn((cb: (summary: unknown) => void) => {
+        pushInFlight = (summary) => cb(summary);
         return vi.fn();
       }),
       onLoreInvokeEnd: vi.fn((cb) => {
-        endInvoke = (commandId) => cb({} as never, { commandId });
+        endInvoke = (commandId) => cb({ commandId });
         return vi.fn();
       }),
     } as unknown as typeof window.api;

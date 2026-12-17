@@ -120,7 +120,7 @@ const mockLoreInvoke = () => {
   window.api = {
     loreInvoke: vi.fn(() => reply),
     onLoreEvent: vi.fn((cb) => {
-      deliver = (batch) => cb({} as never, batch);
+      deliver = (batch) => cb(batch);
       return () => {};
     }),
     loreCancel: vi.fn(),

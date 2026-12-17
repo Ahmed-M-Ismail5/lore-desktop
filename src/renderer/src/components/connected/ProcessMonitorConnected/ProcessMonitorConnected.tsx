@@ -42,7 +42,7 @@ export const ProcessMonitorConnected = () => {
 
   useEffect(() => {
     const unsubscribe = window.api.onProcessesStateUpdate<IInitialStateType>(
-      (_event, state) => {
+      (state) => {
         setIsExpanded(state.isExpanded);
         setProcesses(state.processes);
       }

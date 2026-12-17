@@ -1135,7 +1135,7 @@ export function attachPluginChannel(params: {
     //
     // This proves the claimed id is in an accepting phase; it does NOT
     // prove the sender is that plugin. Native plugins share one renderer
-    // and the preload exposes ipcRenderer with no channel allowlist, so
+    // and the preload exposes only a fixed channel allowlist (not per plugin), so
     // any of them can post here with another active plugin's id. That is
     // pre-existing and deliberately deferred (ref 22808). Closing it
     // requires per-plugin process isolation across every channel, not a

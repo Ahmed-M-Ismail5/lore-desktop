@@ -166,7 +166,7 @@ function createLoopWiring(): LoopWiring {
     for (const listener of channelListeners) {
       // The runtime's listener signature is (_event, envelope); we pass
       // a dummy event object as the first arg.
-      listener({}, envelope);
+      listener(envelope);
     }
   };
 

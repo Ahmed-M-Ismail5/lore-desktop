@@ -216,7 +216,7 @@ const domain = defineDomain({
 Key facts about `caller`:
 
 - It is the calling plugin's **claimed** id. It is policy-grade, not proof-grade, and is not cryptographically verified.
-- All native plugins share one renderer process, and the preload exposes `ipcRenderer` with no per-plugin channel allowlist, so a plugin can post using another plugin's id.
+- All native plugins share one renderer process, and the preload exposes `ipcRenderer` with one shared channel allowlist, not a per-plugin one, so a plugin can post using another plugin's id.
 - It is safe for logging, metrics, and soft policy. It is **not** safe as an authorization check.
 - It is present on cross-plugin calls and `undefined` for host-provided (main-domain) commands.
 - The host never invokes plugin-registered commands directly. Every invocation originates from a plugin (its own backend, its own renderer, or another plugin).

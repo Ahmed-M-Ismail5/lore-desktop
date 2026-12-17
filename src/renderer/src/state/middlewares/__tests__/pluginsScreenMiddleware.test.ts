@@ -25,7 +25,6 @@ import type {
   PluginMgmtInstallProgressPayload,
 } from "@shared/plugins/pluginManagementIpc";
 import type { PluginRecord } from "@shared/plugins/pluginRecord";
-import type { IpcRendererEvent } from "electron";
 
 // Asserts on the key and its interpolation values rather than the copy, so
 // rewording common.json cannot fail these tests.
@@ -36,15 +35,9 @@ vi.mock("@renderer/utils/i18n", () => ({
   },
 }));
 
-type ChangedListener = (
-  event: IpcRendererEvent,
-  plugins: PluginMgmtChangedPayload
-) => void;
+type ChangedListener = (plugins: PluginMgmtChangedPayload) => void;
 
-type ProgressListener = (
-  event: IpcRendererEvent,
-  progress: PluginMgmtInstallProgressPayload
-) => void;
+type ProgressListener = (progress: PluginMgmtInstallProgressPayload) => void;
 
 let dispatchedActions: UnknownAction[] = [];
 
@@ -154,7 +147,7 @@ describe("pluginsScreenMiddleware", () => {
 
     expect(onPluginMgmtChanged).toHaveBeenCalledTimes(1);
 
-    capturedListener?.({} as IpcRendererEvent, [ALPHA]);
+    capturedListener?.([ALPHA]);
 
     expect(store.getState().pluginsScreen.records).toEqual([ALPHA]);
     expect(store.getState().pluginsScreen.listStatus).toBe("loaded");
@@ -275,7 +268,7 @@ describe("pluginsScreenMiddleware", () => {
       ])
     );
 
-    capturedProgressListener?.({} as IpcRendererEvent, {
+    capturedProgressListener?.({
       installId: "i1",
       phase: "extracting",
       percent: 42,
@@ -285,7 +278,7 @@ describe("pluginsScreenMiddleware", () => {
     expect(item.percent).toBe(42);
 
     const before = store.getState();
-    capturedProgressListener?.({} as IpcRendererEvent, {
+    capturedProgressListener?.({
       installId: "ghost",
       phase: "failed",
       message: "nope",
@@ -298,7 +291,7 @@ describe("pluginsScreenMiddleware", () => {
       const store = makeStore();
       store.dispatch(initStore());
 
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
       const banners = addedBanners();
       expect(banners).toHaveLength(1);
@@ -320,8 +313,8 @@ describe("pluginsScreenMiddleware", () => {
     it("stays quiet when a later snapshot repeats the same error", () => {
       makeStore().dispatch(initStore());
 
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
       expect(addedBanners()).toHaveLength(1);
       expect(observedActionTypes()).toEqual([
@@ -335,8 +328,8 @@ describe("pluginsScreenMiddleware", () => {
       const store = makeStore();
       store.dispatch(initStore());
 
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("worse")]);
+      capturedListener?.([devPlugin("boom")]);
+      capturedListener?.([devPlugin("worse")]);
 
       const messages = addedBanners().map((banner) => String(banner.message));
       expect(messages).toHaveLength(2);
@@ -359,9 +352,9 @@ describe("pluginsScreenMiddleware", () => {
     it("clears the banner once the dev plugin reloads cleanly", () => {
       const store = makeStore();
       store.dispatch(initStore());
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
-      capturedListener?.({} as IpcRendererEvent, [devPlugin()]);
+      capturedListener?.([devPlugin()]);
 
       expect(removedBannerIds()).toEqual(["plugin-dev-reload:beta"]);
       expect(store.getState().alertBanners.alerts).toEqual([]);
@@ -370,9 +363,9 @@ describe("pluginsScreenMiddleware", () => {
     it("clears the banner when the dev plugin leaves the snapshot", () => {
       const store = makeStore();
       store.dispatch(initStore());
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
-      capturedListener?.({} as IpcRendererEvent, [ALPHA]);
+      capturedListener?.([ALPHA]);
 
       expect(removedBannerIds()).toEqual(["plugin-dev-reload:beta"]);
       expect(store.getState().alertBanners.alerts).toEqual([]);
@@ -381,33 +374,25 @@ describe("pluginsScreenMiddleware", () => {
     it("clears the banner when the id returns as a non-dev record", () => {
       const store = makeStore();
       store.dispatch(initStore());
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
-      capturedListener?.({} as IpcRendererEvent, [
-        { ...ALPHA, id: "beta", error: "install broke" },
-      ]);
+      capturedListener?.([{ ...ALPHA, id: "beta", error: "install broke" }]);
 
       expect(removedBannerIds()).toEqual(["plugin-dev-reload:beta"]);
       expect(store.getState().alertBanners.alerts).toEqual([]);
 
       // The entry went with the banner, so a later dev failure is news again.
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
       expect(addedBanners()).toHaveLength(2);
     });
 
     it("clears only the banner of the dev plugin that recovered", () => {
       const store = makeStore();
       store.dispatch(initStore());
-      capturedListener?.({} as IpcRendererEvent, [
-        devPlugin("boom"),
-        devPlugin("bang", "gamma"),
-      ]);
+      capturedListener?.([devPlugin("boom"), devPlugin("bang", "gamma")]);
       expect(addedBanners()).toHaveLength(2);
 
-      capturedListener?.({} as IpcRendererEvent, [
-        devPlugin(),
-        devPlugin("bang", "gamma"),
-      ]);
+      capturedListener?.([devPlugin(), devPlugin("bang", "gamma")]);
 
       expect(removedBannerIds()).toEqual(["plugin-dev-reload:beta"]);
       const { alerts } = store.getState().alertBanners;
@@ -419,7 +404,7 @@ describe("pluginsScreenMiddleware", () => {
     it("clears orphaned dev banners when initStore fires again", () => {
       const store = makeStore();
       store.dispatch(initStore());
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
       store.dispatch(
         addAlertBanner({ id: "unrelated", status: "warning", message: "keep" })
       );
@@ -436,13 +421,13 @@ describe("pluginsScreenMiddleware", () => {
     it("leaves a dismissed banner alone when the error clears", () => {
       const store = makeStore();
       store.dispatch(initStore());
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
       // The dismissal is a dispatch of its own; drop it so the assertions see
       // only what the next snapshot causes.
       store.dispatch(removeAlertBanner("plugin-dev-reload:beta"));
       dispatchedActions = [];
 
-      capturedListener?.({} as IpcRendererEvent, [devPlugin()]);
+      capturedListener?.([devPlugin()]);
 
       expect(observedActionTypes()).toEqual([setPluginRecords.type]);
     });
@@ -450,9 +435,9 @@ describe("pluginsScreenMiddleware", () => {
     it("banners again after the error clears and returns", () => {
       makeStore().dispatch(initStore());
 
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
-      capturedListener?.({} as IpcRendererEvent, [devPlugin()]);
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
+      capturedListener?.([devPlugin()]);
+      capturedListener?.([devPlugin("boom")]);
 
       expect(addedBanners()).toHaveLength(2);
     });
@@ -462,7 +447,7 @@ describe("pluginsScreenMiddleware", () => {
       store.dispatch(initStore());
       store.dispatch(openPluginsScreen());
 
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
       expect(store.getState().pluginsScreen.records).toEqual([
         devPlugin("boom"),
@@ -475,10 +460,10 @@ describe("pluginsScreenMiddleware", () => {
       const store = makeStore();
       store.dispatch(initStore());
       store.dispatch(openPluginsScreen());
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
       store.dispatch(closePluginsScreen());
-      capturedListener?.({} as IpcRendererEvent, [devPlugin("boom")]);
+      capturedListener?.([devPlugin("boom")]);
 
       expect(addedBanners()).toEqual([]);
     });
@@ -487,7 +472,7 @@ describe("pluginsScreenMiddleware", () => {
     it("ignores errors on records that are not dev-sourced", () => {
       makeStore().dispatch(initStore());
 
-      capturedListener?.({} as IpcRendererEvent, [{ ...ALPHA, error: "boom" }]);
+      capturedListener?.([{ ...ALPHA, error: "boom" }]);
 
       expect(addedBanners()).toEqual([]);
       expect(observedActionTypes()).toEqual([setPluginRecords.type]);

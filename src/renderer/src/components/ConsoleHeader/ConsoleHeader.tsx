@@ -48,7 +48,7 @@ export const ConsoleHeader = () => {
   useEffect(() => {
     let received = false;
     let active = true;
-    const unsubscribe = window.api.onConsoleSetInset((_e, height) => {
+    const unsubscribe = window.api.onConsoleSetInset((height) => {
       received = true;
       setInset(height);
     });

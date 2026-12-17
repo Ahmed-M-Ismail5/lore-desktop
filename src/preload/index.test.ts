@@ -6,6 +6,8 @@ import { ipcEvent } from "@shared/ipcEvents";
 import type { Api } from "./index";
 
 const send = vi.fn();
+const on = vi.fn();
+const removeListener = vi.fn();
 const exposed: Record<string, unknown> = Object.create(null);
 
 vi.mock("electron", () => ({
@@ -14,10 +16,9 @@ vi.mock("electron", () => ({
       exposed[key] = value;
     },
   },
-  ipcRenderer: { send, on: vi.fn(), invoke: vi.fn(), removeListener: vi.fn() },
+  webUtils: { getPathForFile: vi.fn() },
+  ipcRenderer: { send, on, invoke: vi.fn(), removeListener },
 }));
-
-vi.mock("@electron-toolkit/preload", () => ({ electronAPI: {} }));
 
 describe("preload api.loreCancel", () => {
   let api: Api;
@@ -58,5 +59,34 @@ describe("preload api.loreCancel", () => {
       "cmd-2",
       undefined
     );
+  });
+});
+
+describe("preload api subscriptions", () => {
+  let api: Api;
+
+  beforeAll(async () => {
+    Object.defineProperty(process, "contextIsolated", {
+      value: true,
+      configurable: true,
+    });
+    await import("./index");
+    api = exposed.api as Api;
+  });
+
+  it("passes payloads only and removes the registered wrapper", () => {
+    const cb = vi.fn();
+    const off = api.onLoreInvoke(cb);
+    const call = on.mock.calls.find(
+      ([channel]) => channel === ipcEvent.LORE_INVOKE
+    );
+    const wrapped = call![1];
+    const nativeEvent = { sender: {} };
+
+    wrapped(nativeEvent, { commandId: "c" });
+
+    expect(cb).toHaveBeenCalledWith({ commandId: "c" });
+    off();
+    expect(removeListener).toHaveBeenCalledWith(ipcEvent.LORE_INVOKE, wrapped);
   });
 });

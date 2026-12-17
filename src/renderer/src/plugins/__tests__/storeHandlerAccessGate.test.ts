@@ -11,7 +11,6 @@ import { ipcEvent } from "@shared/ipcEvents";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RendererIpcBridge } from "../RendererPluginRuntime";
-import type { IpcRendererEvent } from "electron";
 
 // Mock storeFacadeSingleton so handleStoreInvoke can call getStoreLabelRegistry.
 const mockGet = vi.fn().mockResolvedValue("mock-value");
@@ -129,7 +128,7 @@ function fireStoreInvoke(
   if (!handlers || handlers.length === 0) {
     throw new Error("no listener registered for PLUGIN_STORE_INVOKE");
   }
-  handlers[0]({} as IpcRendererEvent, payload);
+  handlers[0](payload);
 }
 
 // Find the reply sent via ipc.send for PLUGIN_STORE_REPLY with a given id.

@@ -217,7 +217,7 @@ export const BackgroundProcessesToastConnected = () => {
 
   useEffect(() => {
     const unsubscribe = window.api.onSetProcessMonitorExpanded(
-      (_event, expanded: boolean) => {
+      (expanded: boolean) => {
         dispatch(setExpanded(expanded));
       }
     );

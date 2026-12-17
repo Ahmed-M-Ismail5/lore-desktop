@@ -142,7 +142,7 @@ function pushEntryMessage(payload: unknown): void {
   if (!call) {
     throw new Error("PLUGIN_RENDERER_ENTRY listener was never installed");
   }
-  call[1]({}, payload);
+  call[1](payload);
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));

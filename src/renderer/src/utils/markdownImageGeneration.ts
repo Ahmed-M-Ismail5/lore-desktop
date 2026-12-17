@@ -68,7 +68,7 @@ const notify = () => {
 const ensureAttached = () => {
   if (attached || typeof window === "undefined" || !window.api) return;
   attached = true;
-  window.api.onRepositoryFsChange((_event, { added, modified, deleted }) => {
+  window.api.onRepositoryFsChange(({ added, modified, deleted }) => {
     for (const path of [...added, ...modified, ...deleted]) {
       const key = normalizeKey(path);
       bump(fileGenerations, key);

@@ -3,10 +3,11 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type FsChange = (
-  event: unknown,
-  change: { added: string[]; modified: string[]; deleted: string[] }
-) => void;
+type FsChange = (change: {
+  added: string[];
+  modified: string[];
+  deleted: string[];
+}) => void;
 
 describe("getMarkdownImageGeneration", () => {
   let emit: FsChange;
@@ -28,7 +29,7 @@ describe("getMarkdownImageGeneration", () => {
       await import("./markdownImageGeneration");
     const before = getMarkdownImageGeneration("/repo", "docs/logo.png");
     const other = getMarkdownImageGeneration("/repo", "img/a.png");
-    emit(null, { added: [], modified: [], deleted: ["/repo/docs"] });
+    emit({ added: [], modified: [], deleted: ["/repo/docs"] });
     expect(getMarkdownImageGeneration("/repo", "docs/logo.png")).not.toBe(
       before
     );
@@ -40,7 +41,7 @@ describe("getMarkdownImageGeneration", () => {
     const { getMarkdownImageGeneration } =
       await import("./markdownImageGeneration");
     const before = getMarkdownImageGeneration("C:\\Repo", "docs/logo.png");
-    emit(null, {
+    emit({
       added: [],
       modified: ["C:\\Repo\\docs\\logo.png"],
       deleted: [],
@@ -79,7 +80,7 @@ describe("getMarkdownImageGeneration", () => {
       await import("./markdownImageGeneration");
     const before = getMarkdownImageGeneration("/repo", "logo.png");
     const added = Array.from({ length: 5001 }, (_, i) => `/repo/other/${i}`);
-    emit(null, { added, modified: [], deleted: [] });
+    emit({ added, modified: [], deleted: [] });
     expect(getMarkdownImageGeneration("/repo", "logo.png")).not.toBe(before);
   });
 });

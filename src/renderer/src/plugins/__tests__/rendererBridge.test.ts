@@ -13,7 +13,6 @@ import { createRendererBridge } from "../rendererBridge";
 
 import type * as runRendererCommandModule from "../domains/runRendererCommand";
 import type { PluginPort } from "@lore-vcs/desktop-plugins-sdk";
-import type { IpcRendererEvent } from "electron";
 import type { Mock } from "vitest";
 
 vi.mock("../domains/runRendererCommand", async (importOriginal) => {
@@ -28,14 +27,11 @@ vi.mock("../domains/runRendererCommand", async (importOriginal) => {
   };
 });
 
-type BroadcastListener = (
-  event: IpcRendererEvent,
-  payload: {
-    pluginId: string;
-    eventType: string;
-    payloads: unknown[];
-  }
-) => void;
+type BroadcastListener = (payload: {
+  pluginId: string;
+  eventType: string;
+  payloads: unknown[];
+}) => void;
 
 interface MockIpcRenderer {
   invoke: Mock;
@@ -78,7 +74,7 @@ function installMockIpc(): MockIpcRenderer {
     fireBroadcast(payload) {
       const list = listeners[ipcEvent.PLUGIN_EVENT_BROADCAST] ?? [];
       for (const l of list) {
-        l({} as IpcRendererEvent, payload);
+        l(payload);
       }
     },
   };

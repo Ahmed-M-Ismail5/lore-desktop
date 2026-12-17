@@ -40,7 +40,7 @@ export const ConsoleContent = () => {
   const [eventsLog, setEventsLog] = useState<EventsLogState>({});
 
   useLayoutEffect(() => {
-    const handler = (_ipc: unknown, args: InvokeArguments) => {
+    const handler = (args: InvokeArguments) => {
       setEventsLog((old) =>
         applyInvokeWithEviction(
           old,
@@ -59,7 +59,7 @@ export const ConsoleContent = () => {
   }, []);
 
   useLayoutEffect(() => {
-    const handler = (_ipc: unknown, args: InvokeArguments) => {
+    const handler = (args: InvokeArguments) => {
       setEventsLog((old) => {
         const entry = old[args.commandId];
         // The entry may have been evicted or cleared before its end event arrives.
@@ -101,7 +101,7 @@ export const ConsoleContent = () => {
   }, []);
 
   useLayoutEffect(() => {
-    const handler = (_ipc: unknown, commands: InProgressCommand[]) => {
+    const handler = (commands: InProgressCommand[]) => {
       setEventsLog(seedFromReplay(commands));
       setSelectedCommandId(selectReplayCommandId(commands));
     };

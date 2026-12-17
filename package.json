@@ -51,7 +51,6 @@
     "test:watch": "cross-env NODE_ENV=test vitest -w --passWithNoTests"
   },
   "dependencies": {
-    "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
     "@lore-vcs/desktop-plugins-sdk": "workspace:*",
     "@lore-vcs/sdk": "0.16.0",

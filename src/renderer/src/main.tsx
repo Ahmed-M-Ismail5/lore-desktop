@@ -82,6 +82,6 @@ createRoot(rootElement).render(
 );
 
 // Resize content if console is resized
-window.api.onConsoleSetInset((_e, height) => {
+window.api.onConsoleSetInset((height) => {
   rootElement.style.bottom = `${height}px`;
 });

@@ -195,7 +195,7 @@ describe("FilesTreeMarkdownFile images", () => {
   });
 
   it("changes the image URL when the file changes while the Markdown stays the same", () => {
-    let emitChange: ((event: unknown, set: unknown) => void) | undefined;
+    let emitChange: ((set: unknown) => void) | undefined;
     (window as unknown as { api: unknown }).api = {
       onRepositoryFsChange: (cb: typeof emitChange) => {
         emitChange = cb;
@@ -217,10 +217,11 @@ describe("FilesTreeMarkdownFile images", () => {
     const before = srcs();
 
     act(() => {
-      emitChange?.(
-        {},
-        { added: [], deleted: [], modified: ["/repo/docs/a.png"] }
-      );
+      emitChange?.({
+        added: [],
+        deleted: [],
+        modified: ["/repo/docs/a.png"],
+      });
     });
 
     const after = srcs();

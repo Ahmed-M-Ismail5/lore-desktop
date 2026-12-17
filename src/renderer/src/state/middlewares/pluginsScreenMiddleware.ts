@@ -132,7 +132,7 @@ export const createPluginsScreenMiddleware = (): Middleware => {
         forgetDevReloadFailures(storeApi);
 
         pluginsChangedUnsubscribe = window.api.onPluginMgmtChanged(
-          (_event, plugins: PluginMgmtChangedPayload) => {
+          (plugins: PluginMgmtChangedPayload) => {
             storeApi.dispatch(setPluginRecords(plugins));
             reportDevReloadFailures(storeApi, plugins);
           }
@@ -150,7 +150,7 @@ export const createPluginsScreenMiddleware = (): Middleware => {
           installProgressUnsubscribe();
         }
         installProgressUnsubscribe = window.api.onPluginMgmtInstallProgress(
-          (_event, progress: PluginMgmtInstallProgressPayload) => {
+          (progress: PluginMgmtInstallProgressPayload) => {
             storeApi.dispatch(installProgress(progress));
           }
         );

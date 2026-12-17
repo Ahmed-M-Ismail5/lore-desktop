@@ -109,9 +109,7 @@ let openCalls: OpenRequest[];
 let openKeys: string[];
 const keyOf = (nth: number): string => openKeys[nth - 1];
 let recorded: Recorded[];
-let fsCallback:
-  | ((event: unknown, change: unknown) => Promise<void>)
-  | undefined;
+let fsCallback: ((change: unknown) => Promise<void>) | undefined;
 let metaCallback: ((change?: unknown) => Promise<void>) | undefined;
 
 const flush = async (): Promise<void> => {
@@ -452,7 +450,7 @@ describe("background refreshes", () => {
     const { storeApi, actions } = makeStoreApi();
     markSessionLoaded(repositoryFsMiddleware(storeApi)(vi.fn((a) => a)));
 
-    await fsCallback?.(undefined, {
+    await fsCallback?.({
       added: [],
       deleted: [],
       modified: ["/repo/a.txt"],

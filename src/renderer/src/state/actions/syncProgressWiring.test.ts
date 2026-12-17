@@ -109,14 +109,15 @@ beforeEach(() => {
   commandIds = [];
   replies = [];
   let rawHandler:
-    | ((
-        ipcEvent: unknown,
-        batch: { commandId: string; events: LoreEvent[]; metadata?: unknown }
-      ) => void)
+    | ((batch: {
+        commandId: string;
+        events: LoreEvent[];
+        metadata?: unknown;
+      }) => void)
     | undefined;
 
   emitBatch = (commandId, events) => {
-    rawHandler?.({}, { commandId, events });
+    rawHandler?.({ commandId, events });
   };
 
   window.api = {

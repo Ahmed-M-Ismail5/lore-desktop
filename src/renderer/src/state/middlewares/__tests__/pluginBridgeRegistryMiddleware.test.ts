@@ -29,20 +29,15 @@ import {
 } from "../pluginBridgeRegistryMiddleware";
 
 import type { AppStore } from "../../store";
-import type { IpcRendererEvent } from "electron";
 
-type Listener = (event: IpcRendererEvent, ...args: unknown[]) => void;
+type Listener = (...args: unknown[]) => void;
 
 interface MockIpcRenderer {
   on: Mock;
   invoke: Mock;
   send: Mock;
   listeners: Record<string, Listener[]>;
-  fire(
-    channel: string,
-    event: Partial<IpcRendererEvent>,
-    ...args: unknown[]
-  ): void;
+  fire(channel: string, ...args: unknown[]): void;
 }
 
 function installMockIpc(): MockIpcRenderer {
@@ -61,9 +56,9 @@ function installMockIpc(): MockIpcRenderer {
     invoke: vi.fn(() => Promise.resolve(undefined)),
     send: vi.fn(),
     listeners,
-    fire(channel, event, ...args) {
+    fire(channel, ...args) {
       const list = listeners[channel] ?? [];
-      for (const l of list) l(event as IpcRendererEvent, ...args);
+      for (const l of list) l(...args);
     },
   };
   (
@@ -131,15 +126,11 @@ describe("pluginBridgeRegistryMiddleware — port handoff", () => {
     step({ type: "@@INIT" });
 
     // Fire PLUGIN_ACTIVATED through the middleware via the IPC listener.
-    ipc.fire(
-      ipcEvent.PLUGIN_ACTIVATED,
-      {},
-      {
-        pluginId: "@urc/hello",
-        access: [],
-        trust: "unsigned",
-      }
-    );
+    ipc.fire(ipcEvent.PLUGIN_ACTIVATED, {
+      pluginId: "@urc/hello",
+      access: [],
+      trust: "unsigned",
+    });
     const activated = store.dispatch.mock.calls[0]?.[0];
     expect(activated).toEqual(
       expect.objectContaining({
@@ -167,15 +158,11 @@ describe("pluginBridgeRegistryMiddleware — port handoff", () => {
     const step = middleware(store as never)(next);
     step({ type: "@@INIT" });
 
-    ipc.fire(
-      ipcEvent.PLUGIN_ACTIVATED,
-      {},
-      {
-        pluginId: "@urc/hello",
-        access: [],
-        trust: "unsigned",
-      }
-    );
+    ipc.fire(ipcEvent.PLUGIN_ACTIVATED, {
+      pluginId: "@urc/hello",
+      access: [],
+      trust: "unsigned",
+    });
     step(store.dispatch.mock.calls[0][0]);
 
     // Empty ports array — nothing to attach.
@@ -191,15 +178,11 @@ describe("pluginBridgeRegistryMiddleware — port handoff", () => {
     const step = middleware(store as never)(next);
     step({ type: "@@INIT" });
 
-    ipc.fire(
-      ipcEvent.PLUGIN_ACTIVATED,
-      {},
-      {
-        pluginId: "@urc/hello",
-        access: [],
-        trust: "unsigned",
-      }
-    );
+    ipc.fire(ipcEvent.PLUGIN_ACTIVATED, {
+      pluginId: "@urc/hello",
+      access: [],
+      trust: "unsigned",
+    });
     step(store.dispatch.mock.calls[0][0]);
 
     const channel = new MessageChannel();
@@ -222,15 +205,11 @@ describe("pluginBridgeRegistryMiddleware — port handoff", () => {
     const step = middleware(store as never)(next);
     step({ type: "@@INIT" });
 
-    ipc.fire(
-      ipcEvent.PLUGIN_ACTIVATED,
-      {},
-      {
-        pluginId: "@urc/hello",
-        access: [],
-        trust: "unsigned",
-      }
-    );
+    ipc.fire(ipcEvent.PLUGIN_ACTIVATED, {
+      pluginId: "@urc/hello",
+      access: [],
+      trust: "unsigned",
+    });
     step(store.dispatch.mock.calls[0][0]);
 
     expect(getPluginPortSnapshot("@urc/hello")?.state).toBe("pending");
@@ -254,15 +233,11 @@ describe("pluginBridgeRegistryMiddleware — port handoff", () => {
     const step = middleware(store as never)(next);
     step({ type: "@@INIT" });
 
-    ipc.fire(
-      ipcEvent.PLUGIN_ACTIVATED,
-      {},
-      {
-        pluginId: "@urc/hello",
-        access: [],
-        trust: "unsigned",
-      }
-    );
+    ipc.fire(ipcEvent.PLUGIN_ACTIVATED, {
+      pluginId: "@urc/hello",
+      access: [],
+      trust: "unsigned",
+    });
     step(store.dispatch.mock.calls[0][0]);
 
     const channel = new MessageChannel();
@@ -270,7 +245,7 @@ describe("pluginBridgeRegistryMiddleware — port handoff", () => {
 
     expect(getPluginPortSnapshot("@urc/hello")?.state).toBe("live");
 
-    ipc.fire(ipcEvent.PLUGIN_DEACTIVATED, {}, { pluginId: "@urc/hello" });
+    ipc.fire(ipcEvent.PLUGIN_DEACTIVATED, { pluginId: "@urc/hello" });
     const deactivated = store.dispatch.mock.calls.at(-1)?.[0] as {
       type: string;
     };

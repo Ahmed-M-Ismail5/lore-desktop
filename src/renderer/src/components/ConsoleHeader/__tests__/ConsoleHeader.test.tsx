@@ -15,11 +15,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConsoleHeader } from "../ConsoleHeader";
 
-type InsetCb = (e: unknown, height: number) => void;
-type StateCb = (
-  e: unknown,
-  state: { isExpanded: boolean; processes: unknown[] }
-) => void;
+type InsetCb = (height: number) => void;
+type StateCb = (state: { isExpanded: boolean; processes: unknown[] }) => void;
 
 let currentInset = config.consoleHeightMinimized;
 let insetCb: InsetCb | undefined;
@@ -58,7 +55,7 @@ describe("ConsoleHeader in the main window", () => {
 
   it("moves with the console inset", () => {
     const { container } = render(<ConsoleHeader />);
-    act(() => insetCb?.({}, 232));
+    act(() => insetCb?.(232));
     const bar = container.firstElementChild as HTMLElement;
     expect(bar.style.bottom).toBe("200px");
   });
@@ -73,7 +70,7 @@ describe("ConsoleHeader in the main window", () => {
   it("prefers a pushed inset over a stale fetched one", async () => {
     currentInset = 232;
     const { container } = render(<ConsoleHeader />);
-    act(() => insetCb?.({}, config.consoleHeightMinimized));
+    act(() => insetCb?.(config.consoleHeightMinimized));
     await act(async () => undefined);
     const bar = container.firstElementChild as HTMLElement;
     expect(bar.style.bottom).toBe("0px");
@@ -91,7 +88,7 @@ describe("ConsoleHeader in the main window", () => {
 
   it("collapses on double click when expanded", () => {
     const { container } = render(<ConsoleHeader />);
-    act(() => insetCb?.({}, config.consoleHeightMaximized));
+    act(() => insetCb?.(config.consoleHeightMaximized));
     const handle = container.firstElementChild
       ?.firstElementChild as HTMLElement;
     fireEvent.doubleClick(handle);
@@ -131,7 +128,7 @@ describe("ConsoleHeader in the main window", () => {
 
   it("renders the process monitor", () => {
     const { getByLabelText } = render(<ConsoleHeader />);
-    act(() => stateCb?.({}, { isExpanded: true, processes: [{ id: "p" }] }));
+    act(() => stateCb?.({ isExpanded: true, processes: [{ id: "p" }] }));
     expect(getByLabelText("processes-progress-indicator")).toBeTruthy();
     expect(getByLabelText("processes-expand-collapse-button")).toBeTruthy();
   });

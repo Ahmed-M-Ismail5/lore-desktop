@@ -71,19 +71,19 @@ describe("repositoryLockAlertMiddleware", () => {
 
   beforeEach(() => {
     resetLoreEventDispatcher();
-    const invokeListeners: Array<(event: never, args: unknown) => void> = [];
-    const endListeners: Array<(event: never, args: unknown) => void> = [];
+    const invokeListeners: Array<(args: unknown) => void> = [];
+    const endListeners: Array<(args: unknown) => void> = [];
     window.api = {
       onLoreEvent: vi.fn((cb) => {
-        deliver = (batch) => cb({} as never, batch);
+        deliver = (batch) => cb(batch);
         return vi.fn();
       }),
       onLoreInvoke: vi.fn((cb) => {
         invokeListeners.push(cb);
         return vi.fn();
       }),
-      onLoreInFlight: vi.fn((cb: (event: never, summary: unknown) => void) => {
-        pushInFlight = (summary) => cb({} as never, summary);
+      onLoreInFlight: vi.fn((cb: (summary: unknown) => void) => {
+        pushInFlight = (summary) => cb(summary);
         return vi.fn();
       }),
       onLoreInvokeEnd: vi.fn((cb) => {
@@ -93,7 +93,7 @@ describe("repositoryLockAlertMiddleware", () => {
     } as unknown as typeof window.api;
     startInvoke = (commandId, loreLibCall = "repositoryStatus") => {
       for (const cb of invokeListeners) {
-        cb({} as never, {
+        cb({
           commandId,
           loreLibCall,
           repositoryPath: REPOSITORY_PATH,
@@ -102,7 +102,7 @@ describe("repositoryLockAlertMiddleware", () => {
       }
     };
     endInvoke = (commandId) => {
-      for (const cb of endListeners) cb({} as never, { commandId });
+      for (const cb of endListeners) cb({ commandId });
     };
   });
 

@@ -96,7 +96,7 @@ export const autoUpdatesMiddleware: Middleware = (
       }
 
       updateStatusUnsubscribe = window.api.onUpdateStatus(
-        (_event, status: UpdateStatus) => {
+        (status: UpdateStatus) => {
           storeApi.dispatch(setUpdateStatus(status));
           if (status.version && status.version !== notifiedUpdateVersion) {
             if (status.status === "available") {

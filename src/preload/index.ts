@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { electronAPI } from "@electron-toolkit/preload";
 import { ipcEvent } from "@shared/ipcEvents";
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+
+import { createElectronBridge } from "./electronBridge";
 
 import type { LoreRepositoryInstanceVfs } from "@lore-vcs/sdk/types/enums";
 import type { AppSettings, RuntimeSettings } from "@shared/appSettings";
@@ -78,18 +79,10 @@ export interface Api {
   loreInvoke<T>(args: InvokeArguments<T>): Promise<LoreInvokeResult>;
   // Fire-and-forget: cancel the worker-run command (graceful, kill on quit).
   loreCancel(commandId: string, reason?: LoreCancelReason): void;
-  onLoreInvoke(
-    cb: (event: IpcRendererEvent, args: InvokeArguments) => void
-  ): IpcUnsubscribe;
-  onLoreInvokeEnd(
-    cb: (event: IpcRendererEvent, args: InvokeArguments) => void
-  ): IpcUnsubscribe;
-  onLoreEvent(
-    cb: (event: IpcRendererEvent, args: IpcLoreEventBatch) => void
-  ): IpcUnsubscribe;
-  onLoreInFlight(
-    cb: (event: IpcRendererEvent, summary: unknown) => void
-  ): IpcUnsubscribe;
+  onLoreInvoke(cb: (args: InvokeArguments) => void): IpcUnsubscribe;
+  onLoreInvokeEnd(cb: (args: InvokeArguments) => void): IpcUnsubscribe;
+  onLoreEvent(cb: (args: IpcLoreEventBatch) => void): IpcUnsubscribe;
+  onLoreInFlight(cb: (summary: unknown) => void): IpcUnsubscribe;
 
   getRepositoryPath(path?: string): Promise<{
     path: string;
@@ -124,24 +117,16 @@ export interface Api {
   loadConflictBackup(path: string): Promise<FsFile>;
   copyRepoFileToTemp(path: string): Promise<void>;
   removeTempFile(path: string): Promise<void>;
-  onRepositoryFsChange(
-    cb: (event: IpcRendererEvent, fsChangeSet: FsChangeSet) => void
-  ): IpcUnsubscribe;
+  onRepositoryFsChange(cb: (fsChangeSet: FsChangeSet) => void): IpcUnsubscribe;
   onRepositoryFsOverflow(
-    cb: (
-      event: IpcRendererEvent,
-      folder: string,
-      unknownContents?: boolean
-    ) => void
+    cb: (folder: string, unknownContents?: boolean) => void
   ): IpcUnsubscribe;
   // Null when main replays a change it held back during Desktop's own Lore
   // activity: the kinds of that change were not kept.
   onRepositoryMetaChange(
     cb: (change: RepositoryMetaChange | null) => void
   ): IpcUnsubscribe;
-  onRepositoryMetadataMissing(
-    cb: (event: IpcRendererEvent) => void
-  ): IpcUnsubscribe;
+  onRepositoryMetadataMissing(cb: () => void): IpcUnsubscribe;
   onBranchPushes(cb: (batch: BranchPushBatch) => void): IpcUnsubscribe;
   setRepositoryExcludedPaths(paths: readonly string[]): Promise<void>;
   addRepositoryToIgnore(
@@ -186,20 +171,18 @@ export interface Api {
   setConsoleHeight(height: number): void;
   notifyConsoleReady(): void;
   onConsoleReplayInProgress(
-    cb: (event: IpcRendererEvent, commands: InProgressCommand[]) => void
+    cb: (commands: InProgressCommand[]) => void
   ): IpcUnsubscribe;
-  onConsoleReset(cb: (event: IpcRendererEvent) => void): IpcUnsubscribe;
+  onConsoleReset(cb: () => void): IpcUnsubscribe;
   getConsoleInset(): Promise<number>;
-  onConsoleSetInset(
-    cb: (event: IpcRendererEvent, height: number) => void
-  ): IpcUnsubscribe;
+  onConsoleSetInset(cb: (height: number) => void): IpcUnsubscribe;
   setProcessMonitorExpandedInConsole(expanded: boolean): void;
   onSetProcessMonitorExpanded: (
-    cb: (event: IpcRendererEvent, expanded: boolean) => void
+    cb: (expanded: boolean) => void
   ) => IpcUnsubscribe;
   sendProcessesStateToConsole<S = unknown>(state: S): void;
   onProcessesStateUpdate: <S = unknown>(
-    cb: (event: IpcRendererEvent, state: S) => void
+    cb: (state: S) => void
   ) => IpcUnsubscribe;
   // Main titles the dialog for the purpose and grants only what it is for.
   openDirectory(
@@ -240,9 +223,7 @@ export interface Api {
   getNotice(): Promise<string>;
   getMitLicense(): Promise<string>;
   getChangelog(): Promise<ChangelogEntry[]>;
-  onUpdateStatus(
-    cb: (event: IpcRendererEvent, status: UpdateStatus) => void
-  ): IpcUnsubscribe;
+  onUpdateStatus(cb: (status: UpdateStatus) => void): IpcUnsubscribe;
 
   // Plugin management. Mutations resolve void; the new snapshot arrives via
   // onPluginMgmtChanged. Failures reject like every other invoke.
@@ -259,20 +240,17 @@ export interface Api {
   pluginMgmtReadme(pluginId: string): Promise<PluginMgmtReadmeResult>;
   pluginMgmtReveal(pluginId: string): Promise<PluginMgmtRevealResult>;
   onPluginMgmtChanged(
-    cb: (event: IpcRendererEvent, plugins: PluginMgmtChangedPayload) => void
+    cb: (plugins: PluginMgmtChangedPayload) => void
   ): IpcUnsubscribe;
   onPluginMgmtInstallProgress(
-    cb: (
-      event: IpcRendererEvent,
-      progress: PluginMgmtInstallProgressPayload
-    ) => void
+    cb: (progress: PluginMgmtInstallProgressPayload) => void
   ): IpcUnsubscribe;
   // Dev-folder link takes no arguments: main opens the folder dialog itself, so
   // no path travels from the renderer. "canceled" means the dialog was dismissed.
   pluginMgmtLinkDev(): Promise<PluginMgmtLinkDevResult>;
   pluginMgmtUnlinkDev(pluginId: string): Promise<void>;
   onPluginRendererEntry(
-    cb: (event: IpcRendererEvent, payload: PluginRendererEntryPayload) => void
+    cb: (payload: PluginRendererEntryPayload) => void
   ): IpcUnsubscribe;
   // Fire-and-forget ack (ipcRenderer.send) that a post-boot renderer entry
   // registered for the given generation.
@@ -285,28 +263,29 @@ export interface Api {
   emitHostEvent(type: string, payload: unknown): void;
 }
 
+// Native IPC events stay in preload; renderer callbacks receive payloads only.
+function subscribe<A extends unknown[]>(
+  channel: ipcEvent,
+  cb: (...args: A) => void
+): IpcUnsubscribe {
+  const wrapped = (_event: IpcRendererEvent, ...args: unknown[]) =>
+    cb(...(args as A));
+  ipcRenderer.on(channel, wrapped);
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped);
+  };
+}
+
 // Custom APIs for renderer
 const api: Api = {
   // Lore commands
   loreInvoke: (args) => ipcRenderer.invoke(ipcEvent.LORE_INVOKE, args),
   loreCancel: (commandId, reason) =>
     ipcRenderer.send(ipcEvent.LORE_INVOKE_CANCEL, commandId, reason),
-  onLoreInvoke: (cb) => {
-    ipcRenderer.on(ipcEvent.LORE_INVOKE, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.LORE_INVOKE, cb);
-  },
-  onLoreInvokeEnd: (cb) => {
-    ipcRenderer.on(ipcEvent.LORE_INVOKE_END, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.LORE_INVOKE_END, cb);
-  },
-  onLoreInFlight: (cb) => {
-    ipcRenderer.on(ipcEvent.LORE_IN_FLIGHT, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.LORE_IN_FLIGHT, cb);
-  },
-  onLoreEvent: (cb) => {
-    ipcRenderer.on(ipcEvent.LORE_EVENT, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.LORE_EVENT, cb);
-  },
+  onLoreInvoke: (cb) => subscribe(ipcEvent.LORE_INVOKE, cb),
+  onLoreInvokeEnd: (cb) => subscribe(ipcEvent.LORE_INVOKE_END, cb),
+  onLoreInFlight: (cb) => subscribe(ipcEvent.LORE_IN_FLIGHT, cb),
+  onLoreEvent: (cb) => subscribe(ipcEvent.LORE_EVENT, cb),
 
   // Global commands
   loadRuntimeSettings: () => ipcRenderer.invoke(ipcEvent.LOAD_RUNTIME_SETTINGS),
@@ -333,12 +312,8 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.DELETE_SCRATCH_CLONE, path),
   getRevisionDescriptionImage: (address) =>
     ipcRenderer.invoke(ipcEvent.REVISION_DESCRIPTION_IMAGE, address),
-  onSetProcessMonitorExpanded: (cb) => {
-    ipcRenderer.on(ipcEvent.SET_PROCESS_MONITOR_EXPANDED, cb);
-    return () => {
-      ipcRenderer.removeListener(ipcEvent.SET_PROCESS_MONITOR_EXPANDED, cb);
-    };
-  },
+  onSetProcessMonitorExpanded: (cb) =>
+    subscribe(ipcEvent.SET_PROCESS_MONITOR_EXPANDED, cb),
   sendProcessesStateToConsole: (state) => {
     ipcRenderer.send(ipcEvent.UPDATE_PROCESSES_STATE, state);
   },
@@ -376,36 +351,14 @@ const api: Api = {
   copyRepoFileToTemp: (path) =>
     ipcRenderer.invoke(ipcEvent.COPY_REPO_FILE_TO_TEMP, path),
   removeTempFile: (path) => ipcRenderer.invoke(ipcEvent.REMOVE_TEMP_FILE, path),
-  onRepositoryFsChange: (cb) => {
-    ipcRenderer.on(ipcEvent.REPOSITORY_FS_CHANGE, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.REPOSITORY_FS_CHANGE, cb);
-  },
-  onRepositoryFsOverflow: (cb) => {
-    ipcRenderer.on(ipcEvent.REPOSITORY_FS_OVERFLOW, cb);
-    return () =>
-      ipcRenderer.removeListener(ipcEvent.REPOSITORY_FS_OVERFLOW, cb);
-  },
-  onRepositoryMetaChange: (cb) => {
-    const listener = (
-      _event: IpcRendererEvent,
-      change: RepositoryMetaChange | null
-    ) => cb(change);
-    ipcRenderer.on(ipcEvent.REPOSITORY_META_CHANGE, listener);
-    return () =>
-      ipcRenderer.removeListener(ipcEvent.REPOSITORY_META_CHANGE, listener);
-  },
-  onBranchPushes: (cb) => {
-    const listener = (_event: IpcRendererEvent, batch: BranchPushBatch) =>
-      cb(batch);
-    ipcRenderer.on(ipcEvent.LORE_BRANCH_PUSHED, listener);
-    return () =>
-      ipcRenderer.removeListener(ipcEvent.LORE_BRANCH_PUSHED, listener);
-  },
-  onRepositoryMetadataMissing: (cb) => {
-    ipcRenderer.on(ipcEvent.REPOSITORY_METADATA_MISSING, cb);
-    return () =>
-      ipcRenderer.removeListener(ipcEvent.REPOSITORY_METADATA_MISSING, cb);
-  },
+  onRepositoryFsChange: (cb) => subscribe(ipcEvent.REPOSITORY_FS_CHANGE, cb),
+  onRepositoryFsOverflow: (cb) =>
+    subscribe(ipcEvent.REPOSITORY_FS_OVERFLOW, cb),
+  onRepositoryMetaChange: (cb) =>
+    subscribe(ipcEvent.REPOSITORY_META_CHANGE, cb),
+  onBranchPushes: (cb) => subscribe(ipcEvent.LORE_BRANCH_PUSHED, cb),
+  onRepositoryMetadataMissing: (cb) =>
+    subscribe(ipcEvent.REPOSITORY_METADATA_MISSING, cb),
   setRepositoryExcludedPaths: (paths) =>
     ipcRenderer.invoke(ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS, paths),
   addRepositoryToIgnore: (relativePath, isDirectory) =>
@@ -454,31 +407,15 @@ const api: Api = {
   setConsoleHeight: (height) =>
     ipcRenderer.send(ipcEvent.CONSOLE_SET_HEIGHT, height),
   notifyConsoleReady: () => ipcRenderer.send(ipcEvent.CONSOLE_READY),
-  onConsoleReplayInProgress: (cb) => {
-    ipcRenderer.on(ipcEvent.CONSOLE_REPLAY_IN_PROGRESS, cb);
-    return () => {
-      ipcRenderer.removeListener(ipcEvent.CONSOLE_REPLAY_IN_PROGRESS, cb);
-    };
-  },
-  onConsoleReset: (cb) => {
-    ipcRenderer.on(ipcEvent.CONSOLE_RESET, cb);
-    return () => {
-      ipcRenderer.removeListener(ipcEvent.CONSOLE_RESET, cb);
-    };
-  },
+  onConsoleReplayInProgress: (cb) =>
+    subscribe(ipcEvent.CONSOLE_REPLAY_IN_PROGRESS, cb),
+  onConsoleReset: (cb) => subscribe(ipcEvent.CONSOLE_RESET, cb),
   getConsoleInset: () => ipcRenderer.invoke(ipcEvent.CONSOLE_GET_INSET),
-  onConsoleSetInset: (cb) => {
-    ipcRenderer.on(ipcEvent.CONSOLE_SET_INSET, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.CONSOLE_SET_INSET, cb);
-  },
+  onConsoleSetInset: (cb) => subscribe(ipcEvent.CONSOLE_SET_INSET, cb),
   setProcessMonitorExpandedInConsole: (expanded) =>
     ipcRenderer.send(ipcEvent.CONSOLE_SET_PROCESS_MONITOR_EXPANDED, expanded),
-  onProcessesStateUpdate: (cb) => {
-    ipcRenderer.on(ipcEvent.CONSOLE_GET_PROCESSES_STATE, cb);
-    return () => {
-      ipcRenderer.removeListener(ipcEvent.CONSOLE_GET_PROCESSES_STATE, cb);
-    };
-  },
+  onProcessesStateUpdate: (cb) =>
+    subscribe(ipcEvent.CONSOLE_GET_PROCESSES_STATE, cb),
 
   // Auto-updater
   getAppVersion: () => ipcRenderer.invoke(ipcEvent.APP_GET_VERSION),
@@ -490,10 +427,7 @@ const api: Api = {
   getNotice: () => ipcRenderer.invoke(ipcEvent.APP_GET_NOTICE),
   getMitLicense: () => ipcRenderer.invoke(ipcEvent.APP_GET_MIT_LICENSE),
   getChangelog: () => ipcRenderer.invoke(ipcEvent.APP_GET_CHANGELOG),
-  onUpdateStatus: (cb) => {
-    ipcRenderer.on(ipcEvent.UPDATE_STATUS, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.UPDATE_STATUS, cb);
-  },
+  onUpdateStatus: (cb) => subscribe(ipcEvent.UPDATE_STATUS, cb),
 
   pluginMgmtList: () => ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_LIST),
   pluginMgmtEnable: (pluginId) =>
@@ -510,22 +444,13 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_README, pluginId),
   pluginMgmtReveal: (pluginId) =>
     ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_REVEAL, pluginId),
-  onPluginMgmtChanged: (cb) => {
-    ipcRenderer.on(ipcEvent.PLUGIN_MGMT_CHANGED, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.PLUGIN_MGMT_CHANGED, cb);
-  },
-  onPluginMgmtInstallProgress: (cb) => {
-    ipcRenderer.on(ipcEvent.PLUGIN_MGMT_INSTALL_PROGRESS, cb);
-    return () =>
-      ipcRenderer.removeListener(ipcEvent.PLUGIN_MGMT_INSTALL_PROGRESS, cb);
-  },
+  onPluginMgmtChanged: (cb) => subscribe(ipcEvent.PLUGIN_MGMT_CHANGED, cb),
+  onPluginMgmtInstallProgress: (cb) =>
+    subscribe(ipcEvent.PLUGIN_MGMT_INSTALL_PROGRESS, cb),
   pluginMgmtLinkDev: () => ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_LINK_DEV),
   pluginMgmtUnlinkDev: (pluginId) =>
     ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_UNLINK_DEV, pluginId),
-  onPluginRendererEntry: (cb) => {
-    ipcRenderer.on(ipcEvent.PLUGIN_RENDERER_ENTRY, cb);
-    return () => ipcRenderer.removeListener(ipcEvent.PLUGIN_RENDERER_ENTRY, cb);
-  },
+  onPluginRendererEntry: (cb) => subscribe(ipcEvent.PLUGIN_RENDERER_ENTRY, cb),
   pluginRendererEntryRegistered: (payload) => {
     ipcRenderer.send(ipcEvent.PLUGIN_RENDERER_ENTRY_REGISTERED, payload);
   },
@@ -557,16 +482,22 @@ ipcRenderer.on(
 // Use `contextBridge` APIs to expose Electron APIs to
 // renderer only if context isolation is enabled, otherwise
 // just add to the DOM global.
+const electronBridge = createElectronBridge(
+  ipcRenderer,
+  webUtils,
+  process.platform
+);
+
 if (process.contextIsolated) {
   try {
-    contextBridge.exposeInMainWorld("electron", electronAPI);
+    contextBridge.exposeInMainWorld("electron", electronBridge);
     contextBridge.exposeInMainWorld("api", api);
   } catch (error) {
     console.error(error);
   }
 } else {
   // @ts-ignore (define in dts)
-  window.electron = electronAPI;
+  window.electron = electronBridge;
   // @ts-ignore (define in dts)
   window.api = api;
 }

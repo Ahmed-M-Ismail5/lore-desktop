@@ -41,7 +41,6 @@ import type {
 } from "@pluginBridge/eventsNamespace";
 import type { LogTransport } from "@pluginBridge/logNamespace";
 import type { PluginChannelEnvelope } from "@shared/pluginChannel";
-import type { IpcRendererEvent } from "electron";
 
 const COMMAND_CALL_TIMEOUT_MS = 30_000;
 
@@ -76,10 +75,7 @@ export function createRendererBridge(deps: RendererBridgeDeps): PluginBridge {
 
   // One broadcast listener per bridge; removed on dispose(). Dispatches to
   // the local subscription identified by subscriptionId.
-  const onBroadcast = (
-    _e: IpcRendererEvent,
-    payload: PluginEventBroadcast
-  ): void => {
+  const onBroadcast = (payload: PluginEventBroadcast): void => {
     if (payload.pluginId !== pluginId) return;
     const sub = subscriptions[payload.subscriptionId];
     if (!sub) return;
@@ -91,7 +87,7 @@ export function createRendererBridge(deps: RendererBridgeDeps): PluginBridge {
   };
   const removeBroadcastListener = ipc.on(
     ipcEvent.PLUGIN_EVENT_BROADCAST,
-    onBroadcast as (e: IpcRendererEvent, ...args: unknown[]) => void
+    onBroadcast as (...args: unknown[]) => void
   );
 
   // Shared IPC invoke helper: owns in-flight tracking, error enveloping,
@@ -384,10 +380,7 @@ export function createRendererBridge(deps: RendererBridgeDeps): PluginBridge {
     };
   }
 
-  const onChannelMessage = (
-    _e: IpcRendererEvent,
-    envelope: PluginChannelEnvelope
-  ): void => {
+  const onChannelMessage = (envelope: PluginChannelEnvelope): void => {
     if (!envelope || envelope.pluginId !== pluginId) return;
     const message = envelope.message;
     if (message.kind === "call-next") {
@@ -427,7 +420,7 @@ export function createRendererBridge(deps: RendererBridgeDeps): PluginBridge {
   };
   const removeChannelListener = ipc.on(
     ipcEvent.PLUGIN_MESSAGE_TO_RENDERER,
-    onChannelMessage as (e: IpcRendererEvent, ...args: unknown[]) => void
+    onChannelMessage as (...args: unknown[]) => void
   );
 
   const sendChannelMessage = (

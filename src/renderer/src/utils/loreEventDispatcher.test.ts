@@ -32,7 +32,7 @@ describe("loreEventDispatcher", () => {
     rawUnsubscribe = vi.fn();
     window.api = {
       onLoreEvent: vi.fn((cb) => {
-        deliver = (batch) => cb({} as never, batch);
+        deliver = (batch) => cb(batch);
         return rawUnsubscribe;
       }),
     } as unknown as typeof window.api;

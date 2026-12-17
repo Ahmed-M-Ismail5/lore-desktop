@@ -45,7 +45,7 @@ export const loreMiddleware: Middleware =
     // Clean up per-command buffers when a command finishes (success or failure).
     // Without this, commands that error before their expected terminal event
     // (COMPLETE / BRANCH_SWITCH_END) would leak entries forever.
-    window.api.onLoreInvokeEnd((_ipcEvent, { commandId }) => {
+    window.api.onLoreInvokeEnd(({ commandId }) => {
       delete partialRevisionEntries[commandId];
       delete branchSwitchState[commandId];
     });

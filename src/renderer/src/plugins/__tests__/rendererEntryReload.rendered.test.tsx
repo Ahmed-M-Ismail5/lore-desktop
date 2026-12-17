@@ -316,7 +316,7 @@ function pushEntryMessage(payload: unknown): void {
   if (!call) {
     throw new Error("PLUGIN_RENDERER_ENTRY listener was never installed");
   }
-  call[1]({}, payload);
+  call[1](payload);
 }
 
 function pushEntry(action: string, generation: number): void {

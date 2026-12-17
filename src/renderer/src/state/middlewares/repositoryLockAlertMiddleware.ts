@@ -69,7 +69,7 @@ export const repositoryLockAlertMiddleware: Middleware =
       }
     };
 
-    window.api.onLoreInvoke((_ipcEvent, args) => {
+    window.api.onLoreInvoke((args) => {
       if (
         typeof args?.commandId === "string" &&
         typeof args.repositoryPath === "string"
@@ -115,7 +115,7 @@ export const repositoryLockAlertMiddleware: Middleware =
     });
 
     // Fallback for commands that finish without emitting a non-LOG event.
-    window.api.onLoreInvokeEnd((_ipcEvent, args) => {
+    window.api.onLoreInvokeEnd((args) => {
       const commandId = args?.commandId;
       if (typeof commandId !== "string") return;
       delete repositoryPaths[commandId];

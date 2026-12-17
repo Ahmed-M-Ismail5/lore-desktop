@@ -70,27 +70,25 @@ function ensureStarted() {
   if (started) return;
   started = true;
 
-  rawUnsubscribe = window.api.onLoreEvent(
-    (_ipcEvent, { commandId, events, metadata }) => {
-      const ctx: LoreEventContext = { commandId, metadata };
+  rawUnsubscribe = window.api.onLoreEvent(({ commandId, events, metadata }) => {
+    const ctx: LoreEventContext = { commandId, metadata };
 
-      const set = perCommand[commandId];
-      if (set) {
-        // Snapshotted once, not per event (a 500-event batch would copy the set
-        // 500 times), and still a snapshot so mid-batch unsubscribe is safe.
-        const handlers = [...set];
-        for (const event of events) {
-          for (const handler of handlers) {
-            invokeHandler(handler, event, ctx);
-          }
+    const set = perCommand[commandId];
+    if (set) {
+      // Snapshotted once, not per event (a 500-event batch would copy the set
+      // 500 times), and still a snapshot so mid-batch unsubscribe is safe.
+      const handlers = [...set];
+      for (const event of events) {
+        for (const handler of handlers) {
+          invokeHandler(handler, event, ctx);
         }
       }
-
-      for (const handler of [...globalHandlers]) {
-        invokeBatchHandler(handler, events, ctx);
-      }
     }
-  );
+
+    for (const handler of [...globalHandlers]) {
+      invokeBatchHandler(handler, events, ctx);
+    }
+  });
 }
 
 // Subscribe to events for a single command. Returns an unsubscribe function.

@@ -93,7 +93,6 @@ import type {
   PluginChannelMessage,
 } from "@shared/pluginChannel";
 import type { PluginRendererEntryPayload } from "@shared/plugins/pluginManagementIpc";
-import type { IpcRendererEvent } from "electron";
 
 // Action constants dispatched by the bridge-registry middleware for
 // main-side broadcast IPC messages.
@@ -508,19 +507,14 @@ export class RendererPluginRuntime {
 
     const ipc = this.deps.ipcRenderer;
     ipc.on(ipcEvent.PLUGIN_ACCESS_ANNOUNCE, ((
-      _e: IpcRendererEvent,
       payload: PluginAccessAnnouncePayload
     ) => {
       dispatch({ type: PLUGIN_ACCESS_ANNOUNCE_ACTION, payload });
     }) as (...args: unknown[]) => void);
-    ipc.on(ipcEvent.PLUGIN_ACTIVATED, ((
-      _e: IpcRendererEvent,
-      payload: PluginActivatedPayload
-    ) => {
+    ipc.on(ipcEvent.PLUGIN_ACTIVATED, ((payload: PluginActivatedPayload) => {
       dispatch({ type: PLUGIN_ACTIVATED_ACTION, payload });
     }) as (...args: unknown[]) => void);
     ipc.on(ipcEvent.PLUGIN_DEACTIVATED, ((
-      _e: IpcRendererEvent,
       payload: PluginDeactivatedPayload
     ) => {
       dispatch({ type: PLUGIN_DEACTIVATED_ACTION, payload });
@@ -530,7 +524,6 @@ export class RendererPluginRuntime {
     // drop, or re-import one plugin's entry bundle. Not routed through
     // Redux — no slice reflects it, and the handling is asynchronous.
     ipc.on(ipcEvent.PLUGIN_RENDERER_ENTRY, ((
-      _e: IpcRendererEvent,
       payload: PluginRendererEntryPayload
     ) => {
       if (!payload || typeof payload.pluginId !== "string") {
@@ -578,7 +571,6 @@ export class RendererPluginRuntime {
     // pluginId) — the envelope carries the real caller plugin id so replies
     // echo it back for ownership validation on the main side.
     ipc.on(ipcEvent.PLUGIN_MESSAGE_TO_RENDERER, ((
-      _e: IpcRendererEvent,
       envelope: PluginChannelEnvelope
     ) => {
       if (!envelope || typeof envelope.pluginId !== "string") return;
@@ -1521,7 +1513,6 @@ export class RendererPluginRuntime {
     // Streaming host-command invoke: runs the renderer-domain command and
     // emits call-next / call-error / call-complete frames back to main.
     this.deps.ipcRenderer.on(ipcEvent.HOST_COMMAND_STREAM_INVOKE, ((
-      _event: IpcRendererEvent,
       payload: unknown
     ) => {
       const env = payload as HostCommandStreamInvokeEnvelope;
@@ -1530,7 +1521,6 @@ export class RendererPluginRuntime {
 
     // Streaming cancel: main requests abort of an in-flight stream.
     this.deps.ipcRenderer.on(ipcEvent.HOST_COMMAND_STREAM_CANCEL, ((
-      _event: IpcRendererEvent,
       payload: unknown
     ) => {
       const frame = payload as { callId?: string } | null;
@@ -1612,7 +1602,6 @@ export class RendererPluginRuntime {
     this.storeHandlersAttached = true;
 
     this.deps.ipcRenderer.on(ipcEvent.PLUGIN_STORE_INVOKE, ((
-      _event: IpcRendererEvent,
       payload: unknown
     ) => {
       void this.handleStoreInvoke(payload);

@@ -209,14 +209,14 @@ export const longRunningOperationsMiddleware: Middleware =
       publishQueueRows();
     });
 
-    window.api.onLoreInFlight((_ipcEvent, summary) => {
+    window.api.onLoreInFlight((summary) => {
       const { commands, backgroundCount } = parseInFlightSummary(summary);
       storeApi.dispatch(setMainBackgroundCount(backgroundCount));
       storeApi.dispatch(setInFlightCommands(commands));
       if (Object.keys(counts).length > 0) scheduleFlush();
     });
 
-    window.api.onLoreInvoke((_ipcEvent, args) => {
+    window.api.onLoreInvoke((args) => {
       const commandId = args?.commandId;
       const loreLibCall = args?.loreLibCall;
       if (typeof commandId !== "string" || typeof loreLibCall !== "string") {
@@ -234,7 +234,7 @@ export const longRunningOperationsMiddleware: Middleware =
     });
 
     // Main sends this from a finally, so it covers success, failure and cancel.
-    window.api.onLoreInvokeEnd((_ipcEvent, args) => {
+    window.api.onLoreInvokeEnd((args) => {
       const commandId = args?.commandId;
       if (typeof commandId !== "string") return;
       releaseProgressRowCommand(commandId);

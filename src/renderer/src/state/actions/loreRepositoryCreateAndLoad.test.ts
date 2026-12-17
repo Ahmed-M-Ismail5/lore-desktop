@@ -139,9 +139,7 @@ const complete = (status: number) => ({
   data: { status },
 });
 
-const invokeEndListeners = new Set<
-  (event: unknown, args: { commandId: string }) => void
->();
+const invokeEndListeners = new Set<(args: { commandId: string }) => void>();
 const loreInvokeMock = vi.fn();
 
 // The reply resolves first and the events stream on a later tick, the ordering
@@ -152,7 +150,7 @@ const lookup =
     setTimeout(() => {
       for (const event of events) commandHandlers[args.commandId]?.(event);
       for (const listener of [...invokeEndListeners]) {
-        listener({}, { commandId: args.commandId });
+        listener({ commandId: args.commandId });
       }
     });
     return Promise.resolve({ status });
@@ -224,9 +222,7 @@ describe("resolveCreateRepositoryUrl", () => {
     vi.stubGlobal("window", {
       api: {
         loreInvoke: loreInvokeMock,
-        onLoreInvokeEnd: (
-          cb: (event: unknown, args: { commandId: string }) => void
-        ) => {
+        onLoreInvokeEnd: (cb: (args: { commandId: string }) => void) => {
           invokeEndListeners.add(cb);
           return () => invokeEndListeners.delete(cb);
         },

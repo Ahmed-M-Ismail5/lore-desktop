@@ -50,7 +50,7 @@ interface RepositoryCreateAndLoadRequest {
 function waitForInvokeEnd(commandId: string) {
   let unsubscribe = () => {};
   const ended = new Promise<void>((resolve) => {
-    unsubscribe = window.api.onLoreInvokeEnd((_event, args) => {
+    unsubscribe = window.api.onLoreInvokeEnd((args) => {
       if (args.commandId === commandId) resolve();
     });
   });

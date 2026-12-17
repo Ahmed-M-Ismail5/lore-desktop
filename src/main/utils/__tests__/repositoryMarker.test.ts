@@ -2,12 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { stat } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { hasRepositoryMarker } from "../repositoryMarker";
+import {
+  hasRepositoryMarker,
+  hasRepositoryMarkerAsync,
+} from "../repositoryMarker";
+
+vi.mock("fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, stat: vi.fn(actual.stat as typeof stat) };
+});
 
 let repo: string;
 
@@ -57,5 +67,25 @@ describe("hasRepositoryMarker", () => {
     mkdirSync(path.join(repo, ".urc"));
     rmSync(path.join(repo, ".urc"), { recursive: true });
     expect(hasRepositoryMarker(repo)).toBe(true);
+  });
+});
+
+describe("hasRepositoryMarkerAsync", () => {
+  it("accepts .lore and the legacy .urc folder", async () => {
+    mkdirSync(path.join(repo, ".urc"));
+    expect(await hasRepositoryMarkerAsync(repo)).toBe(true);
+  });
+
+  it("rejects a marker that is a file and a missing directory", async () => {
+    writeFileSync(path.join(repo, ".lore"), "");
+    expect(await hasRepositoryMarkerAsync(repo)).toBe(false);
+    expect(await hasRepositoryMarkerAsync(path.join(repo, "nope"))).toBe(false);
+  });
+
+  it("stops at the first valid marker without probing the second", async () => {
+    mkdirSync(path.join(repo, REPOSITORY_METADATA_FOLDER_NAMES[0]));
+    vi.mocked(stat).mockClear();
+    expect(await hasRepositoryMarkerAsync(repo)).toBe(true);
+    expect(stat).toHaveBeenCalledTimes(1);
   });
 });

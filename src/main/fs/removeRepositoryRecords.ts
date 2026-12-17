@@ -5,7 +5,10 @@ import { app } from "electron";
 import log from "electron-log";
 
 import { removeConflictBackups } from "./conflictBackupDir";
-import { forgetKnownRepositoriesByPath } from "./repositoryRegistry";
+import {
+  forgetKnownRepositoriesByNormalizedPath,
+  forgetKnownRepositoriesByPath,
+} from "./repositoryRegistry";
 import { removeRecentProject } from "../database/database";
 
 function bestEffort(what: string, step: () => void): void {
@@ -21,17 +24,26 @@ function bestEffort(what: string, step: () => void): void {
 // deleted; after an unverified move they stay for recovery.
 export function removeRepositoryRecords(
   repositoryPath: string,
-  { removeBackups }: { removeBackups: boolean }
-): void {
+  { removeBackups, sourceKey }: { removeBackups: boolean; sourceKey?: string }
+): Promise<void> {
   bestEffort("drop the registry rows of a repository that is gone", () =>
-    forgetKnownRepositoriesByPath(repositoryPath)
+    sourceKey === undefined
+      ? forgetKnownRepositoriesByPath(repositoryPath)
+      : forgetKnownRepositoriesByNormalizedPath(sourceKey)
   );
   bestEffort(
     "drop the recent-projects entry of a repository that is gone",
     () => removeRecentProject(repositoryPath)
   );
-  if (!removeBackups) return;
-  bestEffort("drop the conflict backups of a repository that is gone", () =>
-    removeConflictBackups(app.getPath("userData"), repositoryPath)
-  );
+  if (!removeBackups) return Promise.resolve();
+  return (
+    sourceKey === undefined
+      ? removeConflictBackups(app.getPath("userData"), repositoryPath)
+      : removeConflictBackups(app.getPath("userData"), sourceKey, true)
+  ).catch((error: unknown) => {
+    log.error(
+      "Failed to drop the conflict backups of a repository that is gone:",
+      error
+    );
+  });
 }

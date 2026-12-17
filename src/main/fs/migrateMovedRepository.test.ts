@@ -18,10 +18,10 @@ import {
   CONFLICT_BACKUPS_DIR,
   createConflictBackupDir,
 } from "./conflictBackupDir";
-import { migrateMovedRepository } from "./migrateMovedRepository";
+import { prepareMovedRepository } from "./migrateMovedRepository";
 
 const {
-  admitRepository,
+  prepareAdmissionAsync,
   forgetKnownRepositoriesByPath,
   addRecentProject,
   removeRecentProject,
@@ -29,7 +29,7 @@ const {
   logError,
   userData,
 } = vi.hoisted(() => ({
-  admitRepository: vi.fn(),
+  prepareAdmissionAsync: vi.fn(),
   forgetKnownRepositoriesByPath: vi.fn(),
   addRecentProject: vi.fn(),
   removeRecentProject: vi.fn(),
@@ -44,7 +44,7 @@ vi.mock("electron-log", () => ({
   default: { warn: vi.fn(), error: logError, info: vi.fn() },
 }));
 vi.mock("./repositoryRegistry", () => ({
-  admitRepository,
+  prepareAdmissionAsync,
   forgetKnownRepositoriesByPath,
 }));
 vi.mock("../database/database", () => ({
@@ -61,24 +61,35 @@ afterAll(() => {
 beforeEach(() => {
   userData.dir = mkdtempSync(path.join(root, "userdata-"));
   migrateReduxStateScope.mockReset();
-  admitRepository.mockReset();
+  prepareAdmissionAsync.mockReset();
   forgetKnownRepositoriesByPath.mockReset();
   addRecentProject.mockReset();
   removeRecentProject.mockReset();
   logError.mockClear();
 });
 
-describe("migrateMovedRepository", () => {
-  it("admits the target, drops the source's registry rows, and moves the recent-projects entry", () => {
+describe("prepareMovedRepository", () => {
+  it("writes nothing until the returned commit runs", async () => {
+    const commitAdmission = vi.fn();
+    prepareAdmissionAsync.mockResolvedValue(commitAdmission);
     const sourcePath = path.join(root, "source");
     const targetPath = path.join(root, "target");
 
-    migrateMovedRepository(sourcePath, targetPath);
+    const commit = await prepareMovedRepository(sourcePath, targetPath);
 
-    expect(admitRepository).toHaveBeenCalledExactlyOnceWith(
+    expect(prepareAdmissionAsync).toHaveBeenCalledExactlyOnceWith(
       targetPath,
-      "confirmed"
+      "confirmed",
+      undefined
     );
+    expect(commitAdmission).not.toHaveBeenCalled();
+    expect(forgetKnownRepositoriesByPath).not.toHaveBeenCalled();
+    expect(removeRecentProject).not.toHaveBeenCalled();
+    expect(addRecentProject).not.toHaveBeenCalled();
+
+    await commit();
+
+    expect(commitAdmission).toHaveBeenCalledOnce();
     expect(forgetKnownRepositoriesByPath).toHaveBeenCalledExactlyOnceWith(
       sourcePath
     );
@@ -89,26 +100,45 @@ describe("migrateMovedRepository", () => {
     );
   });
 
-  it("still runs the remaining steps when a step throws", () => {
-    admitRepository.mockImplementationOnce(() => {
+  it("still runs the remaining commit steps when a step throws", async () => {
+    prepareAdmissionAsync.mockResolvedValue(() => {
       throw new Error("database is locked");
     });
-    const sourcePath = path.join(root, "source-2");
-    const targetPath = path.join(root, "target-2");
+    const commit = await prepareMovedRepository(
+      path.join(root, "source-2"),
+      path.join(root, "target-2")
+    );
 
-    expect(() => migrateMovedRepository(sourcePath, targetPath)).not.toThrow();
+    await commit();
 
     expect(forgetKnownRepositoriesByPath).toHaveBeenCalledOnce();
     expect(removeRecentProject).toHaveBeenCalledOnce();
     expect(addRecentProject).toHaveBeenCalledOnce();
     expect(logError).toHaveBeenCalledOnce();
   });
+  it("rejects when aborted during preparation, leaving nothing to commit", async () => {
+    const controller = new AbortController();
+    prepareAdmissionAsync.mockImplementation(async () => {
+      controller.abort();
+      return vi.fn();
+    });
 
-  it("re-keys the scoped Redux state from the source to the target", () => {
+    await expect(
+      prepareMovedRepository(
+        path.join(root, "s"),
+        path.join(root, "t"),
+        controller.signal
+      )
+    ).rejects.toThrow();
+    expect(forgetKnownRepositoriesByPath).not.toHaveBeenCalled();
+  });
+
+  it("re-keys the scoped Redux state from the source to the target", async () => {
     const sourcePath = path.join(root, "source-3");
     const targetPath = path.join(root, "target-3");
 
-    migrateMovedRepository(sourcePath, targetPath);
+    const commit = await prepareMovedRepository(sourcePath, targetPath);
+    await commit();
 
     expect(migrateReduxStateScope).toHaveBeenCalledExactlyOnceWith(
       sourcePath,
@@ -116,7 +146,7 @@ describe("migrateMovedRepository", () => {
     );
   });
 
-  it("moves the conflict backups to the target's folder", () => {
+  it("moves the conflict backups to the target's folder", async () => {
     const sourcePath = path.join(root, "source-4");
     const targetPath = path.join(root, "target-4");
     mkdirSync(sourcePath);
@@ -125,7 +155,8 @@ describe("migrateMovedRepository", () => {
     rmSync(sourcePath, { recursive: true });
     mkdirSync(targetPath);
 
-    migrateMovedRepository(sourcePath, targetPath);
+    const commit = await prepareMovedRepository(sourcePath, targetPath);
+    await commit();
 
     const targetDir = createConflictBackupDir(userData.dir, targetPath);
     expect(targetDir).not.toBe(sourceDir);
@@ -133,7 +164,7 @@ describe("migrateMovedRepository", () => {
     expect(readFileSync(path.join(targetDir, "mine.txt"), "utf8")).toBe("mine");
   });
 
-  it("merges into an existing target folder with the moved repository's files winning a collision", () => {
+  it("merges into an existing target folder with the moved repository's files winning a collision", async () => {
     const sourcePath = path.join(root, "source-5");
     const targetPath = path.join(root, "target-5");
     mkdirSync(sourcePath);
@@ -145,7 +176,8 @@ describe("migrateMovedRepository", () => {
     writeFileSync(path.join(targetDir, "a.txt"), "target-a");
     rmSync(sourcePath, { recursive: true });
 
-    migrateMovedRepository(sourcePath, targetPath);
+    const commit = await prepareMovedRepository(sourcePath, targetPath);
+    await commit();
 
     expect(readFileSync(path.join(targetDir, "a.txt"), "utf8")).toBe(
       "source-a"

@@ -13,7 +13,7 @@ import {
 import os from "os";
 import path from "path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   TMP_FILES_DIR_PREFIX,
@@ -23,8 +23,8 @@ import {
   sweepStaleTmpFilesDirs,
 } from "./tmpFilesDir";
 
-afterEach(() => {
-  removeTmpFilesDir();
+afterEach(async () => {
+  await removeTmpFilesDir();
 });
 
 describe("tmpFilesDir", () => {
@@ -45,7 +45,7 @@ describe("tmpFilesDir", () => {
     }
   });
 
-  it("gives two repositories with the same folder name different roots", () => {
+  it("gives two repositories with the same folder name different roots", async () => {
     const first = createTmpFilesDir("/team-a/game");
     removeTmpFilesDir();
     const second = createTmpFilesDir("/team-b/game");
@@ -53,19 +53,19 @@ describe("tmpFilesDir", () => {
     expect(second).not.toBe(first);
   });
 
-  it("starts a new root on every load and removes the previous one", () => {
+  it("starts a new root on every load and removes the previous one", async () => {
     const first = createTmpFilesDir("/repos/game");
     const second = createTmpFilesDir("/repos/game");
 
     expect(second).not.toBe(first);
-    expect(existsSync(first)).toBe(false);
+    await vi.waitFor(() => expect(existsSync(first)).toBe(false));
   });
 
-  it("removes a root that still holds files", () => {
+  it("removes a root that still holds files", async () => {
     const dir = createTmpFilesDir("/repos/game");
     writeFileSync(path.join(dir, "left-over.txt"), "x");
 
-    removeTmpFilesDir();
+    await removeTmpFilesDir();
 
     expect(existsSync(dir)).toBe(false);
     expect(getTmpFilesDir()).toBe("");
@@ -99,7 +99,7 @@ describe("sweepStaleTmpFilesDirs", () => {
     }
   });
 
-  it("removes a folder whose process is gone and keeps a live one, however old", () => {
+  it("removes a folder whose process is gone and keeps a live one, however old", async () => {
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     const tag = `${process.pid}-${Date.now()}`;
     const crashed = makeDir(`${TMP_FILES_DIR_PREFIX}${deadPid}-game-${tag}`);
@@ -108,7 +108,7 @@ describe("sweepStaleTmpFilesDirs", () => {
     const noPid = makeDir(`${TMP_FILES_DIR_PREFIX}game-${tag}`);
     const otherFeature = makeDir(`lore-desktop-view-files-${deadPid}-${tag}`);
 
-    sweepStaleTmpFilesDirs();
+    await sweepStaleTmpFilesDirs();
 
     expect(existsSync(crashed)).toBe(false);
     expect(existsSync(live)).toBe(true);

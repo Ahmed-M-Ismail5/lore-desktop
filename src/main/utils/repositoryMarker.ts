@@ -25,7 +25,6 @@ export function hasRepositoryMarker(directory: string): boolean {
     isDirectory(path.join(directory, name))
   );
 }
-
 async function isDirectoryAsync(target: string): Promise<boolean> {
   try {
     return (await stat(target)).isDirectory();
@@ -42,10 +41,9 @@ async function isDirectoryAsync(target: string): Promise<boolean> {
 export async function hasRepositoryMarkerAsync(
   directory: string
 ): Promise<boolean> {
-  const found = await Promise.all(
-    REPOSITORY_METADATA_FOLDER_NAMES.map((name) =>
-      isDirectoryAsync(path.join(directory, name))
-    )
-  );
-  return found.some(Boolean);
+  // Sequential on purpose: a valid first marker must not wait on a stalled second.
+  for (const name of REPOSITORY_METADATA_FOLDER_NAMES) {
+    if (await isDirectoryAsync(path.join(directory, name))) return true;
+  }
+  return false;
 }

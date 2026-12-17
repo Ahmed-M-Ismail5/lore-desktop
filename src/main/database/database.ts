@@ -466,6 +466,15 @@ export const loadRecentProjects = (): RecentProject[] => {
   }));
 };
 
+export const removeRecentProjectIfUnchanged = (
+  projectPath: string,
+  openedAt: number
+) => {
+  db.prepare(
+    "DELETE FROM recent_projects WHERE path = ? AND opened_at = ?"
+  ).run(projectPath, openedAt);
+};
+
 type RepositoryIdentity = { path: string; hash: string };
 
 // Payloads name their repository by path or path hash; a moved repository's
@@ -550,7 +559,6 @@ export const migrateReduxStateScope = (
     );
   })();
 };
-
 export const removeRecentProject = (projectPath: string) => {
   db.prepare("DELETE FROM recent_projects WHERE path = ?").run(projectPath);
 };

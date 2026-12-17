@@ -20,3 +20,15 @@ export function normalizeRepositoryPath(p: string): string {
     return resolved;
   }
 }
+
+// Async twin for callers on Electron's main thread, where a stalled network
+// mount would block the sync realpath and freeze the process.
+export async function normalizeRepositoryPathAsync(p: string): Promise<string> {
+  if (!p) return p;
+  const resolved = path.resolve(p);
+  try {
+    return await fs.promises.realpath(resolved, { encoding: "utf8" });
+  } catch {
+    return resolved;
+  }
+}

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { lstatSync, realpathSync } from "fs";
+import { lstat } from "fs/promises";
 import path from "path";
 
 import { hashRepositoryPath } from "@shared/hashRepositoryPath";
@@ -20,7 +21,10 @@ import {
 } from "../database/database";
 import { displayPath } from "../utils/displayPath";
 import { hasLaunchableName } from "../utils/launchableName";
-import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
+import {
+  normalizeRepositoryPath,
+  normalizeRepositoryPathAsync,
+} from "../utils/normalizeRepositoryPath";
 import { isSafeRepositoryPathShape } from "../utils/untrustedRepositoryPath";
 
 // Main's list of repositories Open folder and Delete may act on, keyed like the
@@ -57,6 +61,29 @@ export function checkAdmissible(rawPath: unknown): AdmissibleRepository | null {
   return { key: hashRepositoryPath(normalized), path: normalized };
 }
 
+// Async twin for the main thread: the sync realpath stalls it on a dead mount.
+async function checkAdmissibleAsync(
+  rawPath: unknown
+): Promise<AdmissibleRepository | null> {
+  if (!isSafeRepositoryPathShape(rawPath)) return null;
+  const normalized = await normalizeRepositoryPathAsync(rawPath);
+  if (!isSafeRepositoryPathShape(normalized)) return null;
+  if (hasLaunchableName(rawPath) || hasLaunchableName(normalized)) return null;
+  return { key: hashRepositoryPath(normalized), path: normalized };
+}
+
+async function readFolderIdentityAsync(
+  repoPath: string
+): Promise<FolderIdentity | null> {
+  try {
+    const stats = await lstat(repoPath, { bigint: true });
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
+    return { dev: stats.dev.toString(), ino: stats.ino.toString() };
+  } catch {
+    return null;
+  }
+}
+
 // The folder a path names right now: a real directory (never a symlink),
 // identified by device and inode. bigint, because inode numbers can exceed 2^53.
 export function readFolderIdentity(repoPath: string): FolderIdentity | null {
@@ -73,27 +100,16 @@ export function sameFolder(a: FolderIdentity, b: FolderIdentity): boolean {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-// aliasKey also files the path under a key the renderer already uses for it,
-// when that key hashes an older spelling of the same folder.
-export function admitRepository(
-  rawPath: unknown,
+function writeAdmission(
+  admissible: AdmissibleRepository,
   source: AdmissionSource,
+  identity: FolderIdentity | null,
   aliasKey?: string
 ): string | null {
-  const admissible = checkAdmissible(rawPath);
-  if (!admissible) {
-    log.warn(
-      `Refused to register repository from ${source}: ${displayPath(rawPath)}`
-    );
-    return null;
-  }
-  // Admission rides on flows that already succeeded (a clone, a load, app
-  // startup); a registry write failure must not fail them.
-  // Recorded at admission so a later delete can tell whether the path still
-  // names the folder the user admitted, not whichever one it resolves to now.
-  const identity = readFolderIdentity(admissible.path);
   // A nested open is driven by the renderer, so it must not replace an identity.
   const refreshIdentity = source !== "nested";
+  // Admission rides on flows that already succeeded (a clone, a load, app
+  // startup); a registry write failure must not fail them.
   try {
     addKnownRepository(
       admissible.key,
@@ -119,6 +135,51 @@ export function admitRepository(
     return null;
   }
   return admissible.key;
+}
+
+function warnRefused(rawPath: unknown, source: AdmissionSource): void {
+  log.warn(
+    `Refused to register repository from ${source}: ${displayPath(rawPath)}`
+  );
+}
+
+// aliasKey also files the path under a key the renderer already uses for it,
+// when that key hashes an older spelling of the same folder.
+export function admitRepository(
+  rawPath: unknown,
+  source: AdmissionSource,
+  aliasKey?: string
+): string | null {
+  const admissible = checkAdmissible(rawPath);
+  if (!admissible) {
+    warnRefused(rawPath, source);
+    return null;
+  }
+  // Recorded at admission so a later delete can tell whether the path still
+  // names the folder the user admitted, not whichever one it resolves to now.
+  return writeAdmission(
+    admissible,
+    source,
+    readFolderIdentity(admissible.path),
+    aliasKey
+  );
+}
+
+// All filesystem reads happen here; the returned commit only writes the
+// registry. Null when the path is not admissible.
+export async function prepareAdmissionAsync(
+  rawPath: unknown,
+  source: AdmissionSource,
+  signal?: AbortSignal
+): Promise<(() => string | null) | null> {
+  const admissible = await checkAdmissibleAsync(rawPath);
+  if (!admissible) {
+    warnRefused(rawPath, source);
+    return null;
+  }
+  const identity = await readFolderIdentityAsync(admissible.path);
+  signal?.throwIfAborted();
+  return () => writeAdmission(admissible, source, identity);
 }
 
 export function findKnownRepository(key: unknown): string | null {
@@ -166,6 +227,13 @@ export function forgetKnownRepository(key: string): void {
 // Also drops legacy alias rows, which forgetKnownRepository needs named.
 export function forgetKnownRepositoriesByPath(repoPath: string): void {
   removeKnownRepositoriesByPath(normalizeRepositoryPath(repoPath));
+}
+
+// For callers holding an already-normalized path: no sync resolution.
+export function forgetKnownRepositoriesByNormalizedPath(
+  normalizedPath: string
+): void {
+  removeKnownRepositoriesByPath(normalizedPath);
 }
 
 // A pick from main's folder dialog grants what the dialog was opened for, and

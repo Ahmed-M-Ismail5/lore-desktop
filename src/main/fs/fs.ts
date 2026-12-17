@@ -67,7 +67,51 @@ function requireConflictBackupDir(): string {
   return conflictBackupDir;
 }
 
-export const shutdownFsIPC = () => {
+let deferredWatcherStart: (() => void) | null = null;
+let pendingExcludedPaths: string[] | null = null;
+let watcherStartGeneration = 0;
+
+export function startDeferredWatcher(): void {
+  const start = deferredWatcherStart;
+  deferredWatcherStart = null;
+  if (!start) return;
+  const generation = ++watcherStartGeneration;
+  // After the move callback settles, so its reply and deadline timer are not
+  // stuck behind the synchronous epoch and directory reads.
+  attemptWatcherStart(start, generation, 0);
+}
+
+const WATCHER_START_MAX_RETRIES = 3;
+const WATCHER_START_RETRY_DELAY_MS = 2000;
+
+// fs.watch can throw after validation (path vanished, OS watcher limit); an
+// uncaught throw here would reach Electron's main-process handler.
+function attemptWatcherStart(
+  start: () => void,
+  generation: number,
+  attempt: number
+): void {
+  const run = () => {
+    if (generation !== watcherStartGeneration) return;
+    try {
+      start();
+    } catch (e) {
+      if (attempt >= WATCHER_START_MAX_RETRIES) {
+        log.error("[FS] Repository watcher failed to start, giving up:", e);
+        return;
+      }
+      log.warn("[FS] Repository watcher failed to start, retrying:", e);
+      attemptWatcherStart(start, generation, attempt + 1);
+    }
+  };
+  if (attempt === 0) setImmediate(run);
+  else setTimeout(run, WATCHER_START_RETRY_DELAY_MS);
+}
+
+export const shutdownFsIPC = (): Promise<void> => {
+  watcherStartGeneration++;
+  deferredWatcherStart = null;
+  pendingExcludedPaths = null;
   watcherHandle?.close();
   watcherHandle = null;
   stopReplayingMetaChanges?.();
@@ -96,16 +140,18 @@ export const shutdownFsIPC = () => {
     currentIpcMain.removeHandler(ipcEvent.GET_ACTIVE_VIEW_RULES);
   }
 
-  removeTmpFilesDir();
+  const removal = removeTmpFilesDir();
   forgetConflictBackupDir();
 
   currentIpcMain = null;
+  return removal;
 };
 
 export function initFsIPC(
   ipcMain: Electron.IpcMain,
   repositoryPath: string,
-  getBroadcastingViews: () => WebContents[]
+  getBroadcastingViews: () => WebContents[],
+  isCanonicalPath = false
 ) {
   const broadcast = broadCastEventToViews(getBroadcastingViews);
   currentIpcMain = ipcMain;
@@ -114,7 +160,11 @@ export function initFsIPC(
   // A refused backup folder must not block the load; only the conflict-backup
   // handlers fail.
   try {
-    createConflictBackupDir(app.getPath("userData"), repositoryPath);
+    createConflictBackupDir(
+      app.getPath("userData"),
+      repositoryPath,
+      isCanonicalPath
+    );
   } catch (e) {
     log.error("[FS] Conflict backup directory unavailable:", e);
   }
@@ -345,38 +395,63 @@ export function initFsIPC(
     }
   );
 
-  trackRepositoryEpoch(repositoryPath);
-  // Metadata dirs: their changes still fire REPOSITORY_META_CHANGE. Ignore
-  // paths are pushed later via SET_REPOSITORY_EXCLUDED_PATHS.
-  watcherHandle = watchRepo(
-    repositoryPath,
-    REPOSITORY_METADATA_FOLDER_NAMES,
-    (changes) => {
-      broadcast(ipcEvent.REPOSITORY_FS_CHANGE, changes);
-    },
-    (firstEventAt, change) => {
-      const signal = metaChangeSignal(repositoryPath, firstEventAt);
-      if (signal === ipcEvent.REPOSITORY_META_CHANGE) broadcast(signal, change);
-      else if (signal) broadcast(signal, null);
-    },
-    (folder, unknownContents) => {
-      broadcast(ipcEvent.REPOSITORY_FS_OVERFLOW, folder, unknownContents);
-    },
-    () => isOwnLoreActivity(repositoryPath)
-  );
-  stopReplayingMetaChanges?.();
-  stopReplayingMetaChanges = replayMissedMetaChanges(repositoryPath, (signal) =>
-    broadcast(signal, null)
-  );
+  const startWatching = () => {
+    trackRepositoryEpoch(repositoryPath);
+    // Metadata dirs: their changes still fire REPOSITORY_META_CHANGE. Ignore
+    // paths are pushed later via SET_REPOSITORY_EXCLUDED_PATHS.
+    const handle = watchRepo(
+      repositoryPath,
+      REPOSITORY_METADATA_FOLDER_NAMES,
+      (changes) => {
+        broadcast(ipcEvent.REPOSITORY_FS_CHANGE, changes);
+      },
+      (firstEventAt, change) => {
+        const signal = metaChangeSignal(repositoryPath, firstEventAt);
+        if (signal === ipcEvent.REPOSITORY_META_CHANGE) {
+          broadcast(signal, change);
+        } else if (signal) broadcast(signal, null);
+      },
+      (folder, unknownContents) => {
+        broadcast(ipcEvent.REPOSITORY_FS_OVERFLOW, folder, unknownContents);
+      },
+      () => isOwnLoreActivity(repositoryPath)
+    );
+    // A throw below must not leave this watcher running unpublished: retries
+    // would stack watchers that shutdown can no longer close.
+    try {
+      if (pendingExcludedPaths) handle.setExcludedPaths(pendingExcludedPaths);
+      stopReplayingMetaChanges?.();
+      stopReplayingMetaChanges = replayMissedMetaChanges(
+        repositoryPath,
+        (signal) => broadcast(signal, null)
+      );
+    } catch (e) {
+      handle.close();
+      throw e;
+    }
+    watcherHandle?.close();
+    watcherHandle = handle;
+  };
+  // A moved repository's destination may be on a stalled share and watcher
+  // startup is synchronous, so the move lifecycle starts it via
+  // startDeferredWatcher once nothing deadline-bound remains.
+  if (isCanonicalPath) {
+    deferredWatcherStart = startWatching;
+  } else {
+    startWatching();
+  }
   app.off("browser-window-focus", replayOnFocus);
   app.on("browser-window-focus", replayOnFocus);
 
   ipcMain.handle(
     ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS,
     async (_event, paths: string[]) => {
-      if (!Array.isArray(paths)) return;
+      if (!Array.isArray(paths) || !paths.every((p) => typeof p === "string")) {
+        return;
+      }
       // No resolveInsideDirectory: a watcher exclude filter, not FS access. A
       // malformed entry can only fail to exclude, never grant outside access.
+      pendingExcludedPaths = paths;
       watcherHandle?.setExcludedPaths(paths);
     }
   );

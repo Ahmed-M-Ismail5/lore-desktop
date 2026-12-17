@@ -14,6 +14,13 @@ import {
   isRepositoryRoot,
 } from "./repositoryRoot";
 
+import type * as RepositoryMarker from "./repositoryMarker";
+
+vi.mock("./repositoryMarker", async (importActual) => {
+  const actual = await importActual<typeof RepositoryMarker>();
+  return { hasRepositoryMarkerAsync: vi.fn(actual.hasRepositoryMarkerAsync) };
+});
+
 const root = mkdtempSync(path.join(tmpdir(), "repository-root-"));
 const marked = path.join(root, "marked");
 mkdirSync(path.join(marked, ".lore"), { recursive: true });
@@ -92,6 +99,23 @@ describe("isRepositoryRoot", () => {
       const pending = checkRepositoryRoot(plain, isRepository);
       await vi.advanceTimersByTimeAsync(REPOSITORY_CHECK_TIMEOUT_MS);
       expect(await pending).toBe("inconclusive");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("checkRepositoryRoot deadline", () => {
+  it("returns inconclusive when the marker probe stalls", async () => {
+    const { hasRepositoryMarkerAsync } = await import("./repositoryMarker");
+    vi.mocked(hasRepositoryMarkerAsync).mockReturnValueOnce(
+      new Promise(() => {})
+    );
+    vi.useFakeTimers();
+    try {
+      const result = checkRepositoryRoot("/stalled", async () => true);
+      await vi.advanceTimersByTimeAsync(REPOSITORY_CHECK_TIMEOUT_MS);
+      expect(await result).toBe("inconclusive");
     } finally {
       vi.useRealTimers();
     }

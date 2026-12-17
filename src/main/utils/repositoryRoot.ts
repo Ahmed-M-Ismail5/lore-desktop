@@ -10,9 +10,18 @@
 // gate) decide authorization themselves. One copy, so there's one cache to
 // write, read, and evict.
 
-import { isRepositoryWithTimeout } from "./isRepositoryWithTimeout";
-import { normalizeRepositoryPath } from "./normalizeRepositoryPath";
-import { hasRepositoryMarker } from "./repositoryMarker";
+import log from "electron-log";
+
+import { displayPath } from "./displayPath";
+import {
+  isRepositoryWithTimeout,
+  REPOSITORY_CHECK_TIMEOUT_MS,
+} from "./isRepositoryWithTimeout";
+import {
+  normalizeRepositoryPath,
+  normalizeRepositoryPathAsync,
+} from "./normalizeRepositoryPath";
+import { hasRepositoryMarkerAsync } from "./repositoryMarker";
 
 import type { RepositoryCheckOutcome } from "./isRepositoryWithTimeout";
 
@@ -35,12 +44,30 @@ export async function checkRepositoryRoot(
   repoPath: string,
   isRepository: (repoPath: string) => Promise<boolean>
 ): Promise<RepositoryCheckOutcome> {
-  if (hasRepositoryMarker(repoPath)) return "repository";
-  const normalized = normalizeRepositoryPath(repoPath);
-  if (isFreshlyVerifiedRoot(normalized)) return "repository";
-  const outcome = await isRepositoryWithTimeout(repoPath, isRepository);
-  if (outcome === "repository") verifiedRootCache[normalized] = Date.now();
-  return outcome;
+  // One deadline over the marker and realpath probes too, so a stalled share
+  // cannot hold callers before the SDK check's own timer starts.
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<RepositoryCheckOutcome>((resolve) => {
+    timer = setTimeout(() => {
+      log.warn(
+        `Repository check timed out after ${REPOSITORY_CHECK_TIMEOUT_MS / 1000} s (${displayPath(repoPath)})`
+      );
+      resolve("inconclusive");
+    }, REPOSITORY_CHECK_TIMEOUT_MS);
+  });
+  const check = async (): Promise<RepositoryCheckOutcome> => {
+    if (await hasRepositoryMarkerAsync(repoPath)) return "repository";
+    const normalized = await normalizeRepositoryPathAsync(repoPath);
+    if (isFreshlyVerifiedRoot(normalized)) return "repository";
+    const outcome = await isRepositoryWithTimeout(repoPath, isRepository);
+    if (outcome === "repository") verifiedRootCache[normalized] = Date.now();
+    return outcome;
+  };
+  const pending = check().catch((error: unknown): RepositoryCheckOutcome => {
+    log.warn(`Repository check failed (${displayPath(repoPath)}):`, error);
+    return "inconclusive";
+  });
+  return Promise.race([pending, deadline]).finally(() => clearTimeout(timer));
 }
 
 export async function isRepositoryRoot(
@@ -58,5 +85,11 @@ export async function isRepositoryRoot(
 // cache entries to folder identity (dev/inode) if that gap bites in practice.
 export function evictVerifiedRoot(rawPath: unknown): void {
   if (typeof rawPath !== "string" || !rawPath) return;
-  delete verifiedRootCache[normalizeRepositoryPath(rawPath)];
+  evictVerifiedRootByKey(normalizeRepositoryPath(rawPath));
+}
+
+// For callers that already hold the normalized path and must not resolve it
+// again on the main thread.
+export function evictVerifiedRootByKey(normalizedPath: string): void {
+  delete verifiedRootCache[normalizedPath];
 }

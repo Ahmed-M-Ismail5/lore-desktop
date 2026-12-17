@@ -70,7 +70,8 @@ import {
 } from "./handleOwnership";
 import { getClonePerformanceOverrides } from "../performanceSettingsIPC";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
-import { evictVerifiedRoot } from "../utils/repositoryRoot";
+import { normalizeRepositoryPathAsync } from "../utils/normalizeRepositoryPath";
+import { evictVerifiedRootByKey } from "../utils/repositoryRoot";
 
 import type { Lane } from "../observability/types";
 import type { CommandObservability } from "../observability/wiring";
@@ -156,6 +157,26 @@ function isUsableCommandId(commandId: unknown): commandId is string {
 // time, so a slow call on a large repository is not mistaken for a hang. On a
 // timeout the call keeps running in the background.
 export const INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS = 60_000;
+const SOURCE_LOOKUP_TIMEOUT_MS = 10_000;
+
+async function resolveWithin<T>(
+  promise: Promise<T>,
+  ms: number
+): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Bounds the transition after COMPLETE, which runs once the inactivity timer
+// is cleared and so would otherwise hang the caller on a stuck path check.
+export const INSTANCE_LIFECYCLE_TIMEOUT_MS = 30_000;
 
 function hasInstanceCommandTimeout(call: LoreCommandName): boolean {
   return (
@@ -243,17 +264,20 @@ export function initLoreIPC(
     targetPath: string
   ) => Promise<boolean>,
   // Runs after a successful move so main stops pointing at the vanished
-  // source. sourceStillLoaded is false when another repository was opened
+  // source. isSourceLoaded returns false when another repository was opened
   // before a timed-out move finished; that one must be left alone.
   onInstanceMoved?: (
     sourcePath: string,
     targetPath: string,
-    sourceStillLoaded: boolean
+    isSourceLoaded: () => boolean,
+    signal?: AbortSignal,
+    sourceKey?: string
   ) => void | Promise<void>,
   // Runs after a successful delete, with the same sourceStillLoaded rule.
   onInstanceDeleted?: (
     repositoryPath: string,
-    sourceStillLoaded: boolean
+    sourceStillLoaded: boolean,
+    sourceKey?: string
   ) => void | Promise<void>
 ) {
   lore.logConfigure({
@@ -713,6 +737,8 @@ export function initLoreIPC(
     // every destination is a location the user is actively relocating into.
     let heldParentCapability = false;
     let targetRefusal: string | undefined;
+    let resolvedSourceKey: string | undefined;
+    let sourceLookupFailed = false;
     // Only this call's own reservation may be released: a refused-as-busy
     // call must not clear the in-flight call's marker.
     let claimedBusy = false;
@@ -746,8 +772,21 @@ export function initLoreIPC(
       // pass the busy check and both show a dialog.
       busyInstanceCommandRepos[args.repositoryPath] = true;
       claimedBusy = true;
-      heldParentCapability = claimParentCapability(moveTargetPath);
-      if (!heldParentCapability) {
+      // Resolved before the destination is authorized and checked absent, so
+      // the wait cannot sit between that check and dispatch.
+      if (!isCancellable(args)) {
+        resolvedSourceKey = await resolveWithin(
+          normalizeRepositoryPathAsync(args.repositoryPath).catch(
+            () => undefined
+          ),
+          SOURCE_LOOKUP_TIMEOUT_MS
+        );
+        sourceLookupFailed = resolvedSourceKey === undefined;
+      }
+      heldParentCapability =
+        !sourceLookupFailed && claimParentCapability(moveTargetPath);
+      // Reservations stay held until the finally below releases them once.
+      if (!sourceLookupFailed && !heldParentCapability) {
         const declined =
           (await confirmInstanceMove?.(
             args.repositoryPath,
@@ -764,14 +803,12 @@ export function initLoreIPC(
           targetRefusal = declined
             ? `Not moved: ${moveTargetPath} was not confirmed`
             : `Not moved: ${moveTargetPath} is not in a folder chosen for it`;
-          delete busyInstanceCommandRepos[args.repositoryPath];
         }
       }
       // Re-checked regardless of path: claimParentCapability also accepts
       // an existing plain directory, so neither path re-asserts absence.
       if (heldParentCapability && existsSync(moveTargetPath)) {
         targetRefusal = `Not moved: ${moveTargetPath} now exists`;
-        delete busyInstanceCommandRepos[args.repositoryPath];
       }
     } else if (isDelete) {
       // See the isMove branch above: reserved before the confirmation await.
@@ -786,7 +823,17 @@ export function initLoreIPC(
         )) === true;
       if (!confirmed) {
         targetRefusal = `Not deleted: ${args.repositoryPath} was not confirmed`;
-        delete busyInstanceCommandRepos[args.repositoryPath];
+      } else if (!isCancellable(args)) {
+        // Resolved before dispatch: the source is gone afterwards, and the
+        // sync resolver could block the main thread on a stalled mount.
+        // Bounded because the inactivity timer is not armed yet.
+        resolvedSourceKey = await resolveWithin(
+          normalizeRepositoryPathAsync(args.repositoryPath).catch(
+            () => undefined
+          ),
+          SOURCE_LOOKUP_TIMEOUT_MS
+        );
+        sourceLookupFailed = resolvedSourceKey === undefined;
       }
     }
     // Registration authorizes CLEANUP_PARTIAL_CLONE, so it comes only once the
@@ -798,16 +845,23 @@ export function initLoreIPC(
     const registeredClone = isClone && !targetRefusal && !cloneRefusal;
     const refusal = targetRefusal ?? cloneRefusal;
 
+    // After a lifecycle deadline the source mount may be stalled; ending
+    // activity must not reread its epoch.
+    let lifecycleTimedOut = false;
     // Track so finally cleans up exactly what was written.
     let viewFilePath: string | undefined;
     // Set once the stream's own .finally() owns releasing the reservation.
     let busyMarkerHandedToStream = false;
 
     // Paired with the finally below so a throw can't leave the repo marked busy.
-    const endOwnLoreActivity = beginOwnLoreActivity(
-      args.repositoryPath,
-      mayAdvanceEpoch(loreLibCall, args.loreLibArgs)
-    );
+    // Skipped after a source-lookup timeout: tracking reads the epoch from the
+    // source synchronously, which would block on the same stalled mount.
+    const endOwnLoreActivity = sourceLookupFailed
+      ? () => {}
+      : beginOwnLoreActivity(
+          args.repositoryPath,
+          mayAdvanceEpoch(loreLibCall, args.loreLibArgs)
+        );
     try {
       // Strip renderer-controlled globals before dispatch.
       if (args.loreLibArgs && typeof args.loreLibArgs === "object") {
@@ -841,7 +895,9 @@ export function initLoreIPC(
         throw new Error("Invalid lore handle");
       }
 
-      if (refusal) {
+      if (sourceLookupFailed) {
+        errorLogMessage = `Not ${isMove ? "moved" : "deleted"}: ${args.repositoryPath} did not respond within ${SOURCE_LOOKUP_TIMEOUT_MS / 1000}s`;
+      } else if (refusal) {
         errorLogMessage = refusal;
       } else if (isCancellable(args)) {
         // Run cancellable calls in a worker so they can be killed on quit.
@@ -852,6 +908,7 @@ export function initLoreIPC(
         errorLogMessage = result.errorMessage;
         cancelled = Boolean(result.cancelled);
       } else {
+        const sourceKey = resolvedSourceKey ?? args.repositoryPath;
         observe(() => timeline?.mark(commandId, "dispatched"));
         observe(() => inFlight.setPhase(commandId, "working"));
         const iterable = lore[loreLibCall](
@@ -893,22 +950,53 @@ export function initLoreIPC(
         async function runLifecycleTransition(): Promise<void> {
           if (lifecycleHandled) return;
           lifecycleHandled = true;
-          evictVerifiedRoot(args.repositoryPath);
+          evictVerifiedRootByKey(sourceKey);
           // Read now, not at dispatch: UNLOAD_REPOSITORY/LOAD_REPOSITORY are
           // not serialized with busyInstanceCommandRepos, so after a timeout
           // the user can open another repository before this completes.
           const sourceStillLoaded =
             getLoadedRepositoryRoot() === args.repositoryPath;
+          let lifecycleTimer: NodeJS.Timeout | undefined;
+          const lifecycleAbort = new AbortController();
           try {
-            if (isMove) {
-              await onInstanceMoved?.(
-                args.repositoryPath,
-                moveTargetPath,
-                sourceStillLoaded
-              );
-            } else if (isDelete) {
-              await onInstanceDeleted?.(args.repositoryPath, sourceStillLoaded);
-            }
+            const transition = isMove
+              ? onInstanceMoved?.(
+                  args.repositoryPath,
+                  moveTargetPath,
+                  () => getLoadedRepositoryRoot() === args.repositoryPath,
+                  lifecycleAbort.signal,
+                  sourceKey
+                )
+              : isDelete
+                ? onInstanceDeleted?.(
+                    args.repositoryPath,
+                    sourceStillLoaded,
+                    sourceKey
+                  )
+                : undefined;
+            const lifecycleDeadline = new Promise<never>((_, reject) => {
+              lifecycleTimer = setTimeout(() => {
+                lifecycleTimedOut = true;
+                lifecycleAbort.abort();
+                reject(
+                  new Error(
+                    `lifecycle update timed out after ${INSTANCE_LIFECYCLE_TIMEOUT_MS / 1000}s`
+                  )
+                );
+              }, INSTANCE_LIFECYCLE_TIMEOUT_MS);
+            });
+            // A late rejection of an abandoned transition must not go unhandled.
+            const guarded = Promise.resolve(transition).catch((error) => {
+              if (lifecycleTimedOut) {
+                log.error(
+                  `${loreLibCall} lifecycle update failed late:`,
+                  error
+                );
+                return;
+              }
+              throw error;
+            });
+            await Promise.race([guarded, lifecycleDeadline]);
           } catch (error) {
             // The files already moved or went; only main's follow-up failed.
             // Report it, since main may still point at the old source.
@@ -917,6 +1005,8 @@ export function initLoreIPC(
               error
             );
             lifecycleUpdateFailed = true;
+          } finally {
+            clearTimeout(lifecycleTimer);
           }
         }
 
@@ -1014,7 +1104,7 @@ export function initLoreIPC(
       // and before the end so the showingResults summary precedes the empty one.
       batcher.flush();
       observe(() => inFlight.end(commandId));
-      endOwnLoreActivity(status === 0 && !cancelled);
+      endOwnLoreActivity(status === 0 && !cancelled, !lifecycleTimedOut);
       // Recycle on credential changes even if command failed.
       if (mutatesCredentials(args)) recycleWorkers();
       if (

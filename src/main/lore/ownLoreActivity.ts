@@ -132,7 +132,7 @@ function settleWhenQuiet(entry: RepositoryActivity) {
 export function beginOwnLoreActivity(
   repositoryPath: string,
   mayAdvanceEpoch = true
-): (succeeded: boolean) => void {
+): (succeeded: boolean, reconcile?: boolean) => void {
   if (!repositoryPath) return () => {};
   const now = Date.now();
   const isNew = !activity[keyOf(repositoryPath)];
@@ -149,7 +149,7 @@ export function beginOwnLoreActivity(
   if (mayAdvanceEpoch) entry.runningEpochWrites++;
   const tracked = entry;
   let ended = false;
-  return (succeeded) => {
+  return (succeeded, reconcile = true) => {
     if (ended) return;
     ended = true;
     tracked.running = Math.max(0, tracked.running - 1);
@@ -159,7 +159,9 @@ export function beginOwnLoreActivity(
       if (succeeded) tracked.succeededEpochWrites++;
     }
     if (tracked.running === 0) settleWhenQuiet(tracked);
-    if (activity[keyOf(tracked.repositoryPath)] !== tracked) return;
+    if (!reconcile || activity[keyOf(tracked.repositoryPath)] !== tracked) {
+      return;
+    }
     if (reconcileEpoch(tracked) === "outside") {
       missedChangeListener?.(tracked.repositoryPath, "outsideWrite");
     }

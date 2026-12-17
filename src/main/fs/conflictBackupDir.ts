@@ -6,15 +6,8 @@
 // and a merge can be resumed after a restart, when the temp root is gone.
 
 import { createHash, randomUUID } from "crypto";
-import {
-  chmodSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-} from "fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "fs";
+import { lstat, readdir, rename, rm } from "fs/promises";
 import path from "path";
 
 export const CONFLICT_BACKUPS_DIR = "conflict-backups";
@@ -24,96 +17,97 @@ let conflictBackupDir: string | null = null;
 // Stable per repository so the next load finds the same backups.
 export function createConflictBackupDir(
   userDataPath: string,
-  repositoryPath: string
+  repositoryPath: string,
+  isCanonical = false
 ): string {
   conflictBackupDir = null;
   const root = path.join(userDataPath, CONFLICT_BACKUPS_DIR);
-  const dir = path.join(root, conflictBackupId(repositoryPath));
+  const dir = path.join(root, conflictBackupId(repositoryPath, isCanonical));
   ensurePrivateDirectory(root);
   ensurePrivateDirectory(dir);
   conflictBackupDir = dir;
   return dir;
 }
 
-export function removeConflictBackups(
+export async function removeConflictBackups(
   userDataPath: string,
-  repositoryPath: string
-): void {
+  repositoryPath: string,
+  isCanonical = false
+): Promise<void> {
   const root = path.join(userDataPath, CONFLICT_BACKUPS_DIR);
-  if (!isPlainDirectory(root)) return;
-  const dir = path.join(root, conflictBackupId(repositoryPath));
-  if (!existsOrLink(dir)) return;
-  assertPlainDirectory(dir);
-  rmSync(dir, { recursive: true, force: true });
+  if (!(await isPlainDirectoryAsync(root))) return;
+  const dir = path.join(root, conflictBackupId(repositoryPath, isCanonical));
+  if (!(await existsOrLinkAsync(dir))) return;
+  await assertPlainDirectoryAsync(dir);
+  await rm(dir, { recursive: true, force: true });
 }
 
 // The target's folder may already exist (created on load, or left by a repository
 // that used the path before). The source is the moved repository's own data, so it
 // wins a file collision; target-only files stay. Merged per directory.
-export function migrateConflictBackups(
+export async function migrateConflictBackups(
   userDataPath: string,
   sourcePath: string,
-  targetPath: string
-): void {
+  targetPath: string,
+  isCanonical = false
+): Promise<void> {
   const root = path.join(userDataPath, CONFLICT_BACKUPS_DIR);
-  const sourceDir = path.join(root, conflictBackupId(sourcePath));
-  const targetDir = path.join(root, conflictBackupId(targetPath));
-  if (sourceDir === targetDir || !existsOrLink(sourceDir)) return;
-  assertPlainDirectory(root);
-  assertPlainDirectory(sourceDir);
-  if (!existsOrLink(targetDir)) {
-    renameSync(sourceDir, targetDir);
+  const sourceDir = path.join(root, conflictBackupId(sourcePath, isCanonical));
+  const targetDir = path.join(root, conflictBackupId(targetPath, isCanonical));
+  if (sourceDir === targetDir || !(await existsOrLinkAsync(sourceDir))) return;
+  await assertPlainDirectoryAsync(root);
+  await assertPlainDirectoryAsync(sourceDir);
+  if (!(await existsOrLinkAsync(targetDir))) {
+    await rename(sourceDir, targetDir);
     return;
   }
-  assertPlainDirectory(targetDir);
-  mergeDirectory(
+  await assertPlainDirectoryAsync(targetDir);
+  await mergeDirectory(
     sourceDir,
     targetDir,
-    path.join(root, `${conflictBackupId(targetPath)}.displaced`)
+    path.join(root, `${conflictBackupId(targetPath, isCanonical)}.displaced`)
   );
-  rmSync(sourceDir, { recursive: true, force: true });
+  await rm(sourceDir, { recursive: true, force: true });
 }
 
-function mergeDirectory(
+async function mergeDirectory(
   sourceDir: string,
   targetDir: string,
   displacedDir: string
-): void {
-  for (const entry of readdirSync(sourceDir)) {
+): Promise<void> {
+  for (const entry of await readdir(sourceDir)) {
     const from = path.join(sourceDir, entry);
     const to = path.join(targetDir, entry);
-    if (!existsOrLink(to)) {
-      renameSync(from, to);
+    if (!(await existsOrLinkAsync(to))) {
+      await rename(from, to);
       continue;
     }
-    const fromStats = lstatSync(from);
-    const toStats = lstatSync(to);
-    if (
-      fromStats.isDirectory() &&
-      !fromStats.isSymbolicLink() &&
-      toStats.isDirectory() &&
-      !toStats.isSymbolicLink()
-    ) {
-      mergeDirectory(from, to, displacedDir);
-      continue;
-    }
+    const fromStats = await lstat(from);
+    const toStats = await lstat(to);
     const fromIsDir = fromStats.isDirectory() && !fromStats.isSymbolicLink();
     const toIsDir = toStats.isDirectory() && !toStats.isSymbolicLink();
+    if (fromIsDir && toIsDir) {
+      await mergeDirectory(from, to, displacedDir);
+      continue;
+    }
     if (toIsDir || fromIsDir) {
       // A rename cannot replace across file/directory kinds; keep the target
       // rather than deleting backups whose paths do not collide.
       ensurePrivateDirectory(displacedDir);
-      renameSync(to, path.join(displacedDir, `${Date.now()}-${randomUUID()}`));
+      await rename(
+        to,
+        path.join(displacedDir, `${Date.now()}-${randomUUID()}`)
+      );
     }
     // File over file: rename replaces atomically, so a failure leaves the
     // target copy intact.
-    renameSync(from, to);
+    await rename(from, to);
   }
 }
 
-function existsOrLink(p: string): boolean {
+async function existsOrLinkAsync(p: string): Promise<boolean> {
   try {
-    lstatSync(p);
+    await lstat(p);
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -121,10 +115,19 @@ function existsOrLink(p: string): boolean {
   }
 }
 
-function isPlainDirectory(p: string): boolean {
-  if (!existsOrLink(p)) return false;
-  assertPlainDirectory(p);
+async function isPlainDirectoryAsync(p: string): Promise<boolean> {
+  if (!(await existsOrLinkAsync(p))) return false;
+  await assertPlainDirectoryAsync(p);
   return true;
+}
+
+async function assertPlainDirectoryAsync(dir: string): Promise<void> {
+  const stats = await lstat(dir);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(
+      `conflict backup path ${dir} is not a plain directory; refusing to use it`
+    );
+  }
 }
 
 function assertPlainDirectory(dir: string): void {
@@ -150,21 +153,27 @@ export function forgetConflictBackupDir(): void {
 // Hashed so the folder name is fixed-length and carries no user path text.
 // Realpath so a symlinked or differently spelled path to the same repository
 // finds the same backups.
-function conflictBackupId(repositoryPath: string): string {
+// isCanonical skips the sync realpath, which can block the main thread on a
+// stalled mount, when the caller already resolved the path asynchronously.
+function conflictBackupId(repositoryPath: string, isCanonical = false): string {
   let canonicalPath: string;
-  try {
-    canonicalPath = realpathSync.native(repositoryPath);
-  } catch {
-    // A moved or deleted repository no longer exists; canonicalise its parent
-    // so the id matches the one hashed while it still did.
-    const resolved = path.resolve(repositoryPath);
+  if (isCanonical) {
+    canonicalPath = repositoryPath;
+  } else {
     try {
-      canonicalPath = path.join(
-        realpathSync.native(path.dirname(resolved)),
-        path.basename(resolved)
-      );
+      canonicalPath = realpathSync.native(repositoryPath);
     } catch {
-      canonicalPath = resolved;
+      // A moved or deleted repository no longer exists; canonicalise its parent
+      // so the id matches the one hashed while it still did.
+      const resolved = path.resolve(repositoryPath);
+      try {
+        canonicalPath = path.join(
+          realpathSync.native(path.dirname(resolved)),
+          path.basename(resolved)
+        );
+      } catch {
+        canonicalPath = resolved;
+      }
     }
   }
   return createHash("sha256").update(canonicalPath).digest("hex");

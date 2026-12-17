@@ -5,7 +5,8 @@
 // In its own module so loreInvokePolicy can confine paths here without
 // importing fs.ts (electron, watcher, uasset worker).
 
-import { lstatSync, mkdtempSync, readdirSync, rmSync } from "fs";
+import { mkdtempSync } from "fs";
+import { lstat, readdir, rm } from "fs/promises";
 import os from "os";
 import path from "path";
 
@@ -31,11 +32,11 @@ const isProcessAlive = (pid: number): boolean => {
   }
 };
 
-export function sweepStaleTmpFilesDirs(): void {
+export async function sweepStaleTmpFilesDirs(): Promise<void> {
   const root = os.tmpdir();
   let names: string[];
   try {
-    names = readdirSync(root);
+    names = await readdir(root);
   } catch {
     return;
   }
@@ -45,12 +46,12 @@ export function sweepStaleTmpFilesDirs(): void {
     if (!ownerPid || isProcessAlive(ownerPid)) continue;
     const dir = path.join(root, name);
     try {
-      const stats = lstatSync(dir);
+      const stats = await lstat(dir);
       // The temp root is shared: skip links and anything another user owns.
       if (!stats.isDirectory() || (uid !== undefined && stats.uid !== uid)) {
         continue;
       }
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     } catch {
       // Best effort: a folder that cannot be checked or removed is left.
     }
@@ -62,8 +63,10 @@ export function sweepStaleTmpFilesDirs(): void {
 // be shared by two repositories with the same folder name and by concurrent
 // instances, and predictable to anything else on the machine.
 export function createTmpFilesDir(repositoryPath: string): string {
-  removeTmpFilesDir();
-  sweepStaleTmpFilesDirs();
+  void removeTmpFilesDir();
+  // Async so a large stale tree or stalled temp filesystem cannot block the
+  // event loop during activation.
+  void sweepStaleTmpFilesDirs();
   const repoName = path.basename(repositoryPath).replace(/[^\w.-]/g, "_");
   tmpFilesDir = mkdtempSync(
     path.join(os.tmpdir(), `${TMP_FILES_DIR_PREFIX}${process.pid}-${repoName}-`)
@@ -77,13 +80,15 @@ export function getTmpFilesDir(): string {
 }
 
 // Recursive: the directory is this load's alone, so whatever is left in it is
-// ours to remove. Forgotten even on failure, so the next load starts clean.
-export function removeTmpFilesDir(): void {
-  if (!tmpFilesDir) return;
+// ours to remove. The path is forgotten synchronously and the delete runs
+// async, so a large tree cannot block the event loop.
+export async function removeTmpFilesDir(): Promise<void> {
+  const dir = tmpFilesDir;
+  if (!dir) return;
+  tmpFilesDir = null;
   try {
-    rmSync(tmpFilesDir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   } catch {
     // Ignore errors during cleanup
   }
-  tmpFilesDir = null;
 }

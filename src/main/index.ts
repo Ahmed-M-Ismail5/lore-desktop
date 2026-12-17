@@ -6,17 +6,14 @@
 // Must be set before any module initializes libuv's pool, hence the top of
 // the file.
 import { spawn, spawnSync } from "child_process";
-import { existsSync } from "fs";
+import { existsSync, promises as fsPromises } from "fs";
 import { parseArgs } from "node:util";
 import path from "path";
 
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import config from "@shared/config";
 import { ipcEvent } from "@shared/ipcEvents";
-import {
-  NOT_A_REPOSITORY_ERROR,
-  REPOSITORY_CHECK_INCONCLUSIVE_ERROR,
-} from "@shared/loreErrors";
+import { REPOSITORY_CHECK_INCONCLUSIVE_ERROR } from "@shared/loreErrors";
 import {
   app,
   BrowserWindow,
@@ -53,6 +50,7 @@ import {
   loadRecentProjects,
   registerOpenInstance,
   removeRecentProject,
+  removeRecentProjectIfUnchanged,
   saveAppSettings,
   deferReduxStateScope,
   setReduxStateScope,
@@ -68,10 +66,10 @@ import { confirmRepositoryDelete } from "./fs/confirmRepositoryDelete";
 import { countUncommittedChanges } from "./fs/countUncommittedChanges";
 import { initDefaultRepositoryLocationIPC } from "./fs/defaultRepositoryLocation";
 import { deleteRepository } from "./fs/deleteRepository";
-import { initFsIPC, shutdownFsIPC } from "./fs/fs";
+import { initFsIPC, shutdownFsIPC, startDeferredWatcher } from "./fs/fs";
 import { isLoreRepository } from "./fs/isLoreRepository";
 import { loadRepository } from "./fs/loadRepository";
-import { migrateMovedRepository } from "./fs/migrateMovedRepository";
+import { prepareMovedRepository } from "./fs/migrateMovedRepository";
 import { openDirectoryForPurpose } from "./fs/openDirectoryDialog";
 import { openRepositoryFolder } from "./fs/openRepositoryFolder";
 import { handleOpenViewFile } from "./fs/openViewFileDialog";
@@ -86,6 +84,10 @@ import {
   createScratchCloneDirectory,
   deleteScratchClone,
 } from "./fs/scratchCloneDirectory";
+import {
+  createInstanceLifecycleCallbacks,
+  SourceSwitchedError,
+} from "./instanceLifecycle";
 import { QUIT_CLOSE_CAP_MS } from "./lore/branchPushSubscription";
 import {
   initDescriptionImageIPC,
@@ -142,7 +144,10 @@ import {
   trackCommandStart,
 } from "./utils/inProgressCommands";
 import { configureMainLog } from "./utils/logTransport";
-import { normalizeRepositoryPath } from "./utils/normalizeRepositoryPath";
+import {
+  normalizeRepositoryPath,
+  normalizeRepositoryPathAsync,
+} from "./utils/normalizeRepositoryPath";
 import { openExternalLinks } from "./utils/openExternalLinks";
 import { reloadOnRendererCrash } from "./utils/reloadOnRendererCrash";
 import { hasRepositoryMarker } from "./utils/repositoryMarker";
@@ -499,14 +504,26 @@ async function askToAddRepository(shownPath: string): Promise<boolean> {
 // falls back to the shared marker-or-SDK check (repositoryRoot.ts) — otherwise
 // it could be admitted but never opened. Reuses confirmUnknown's cached "yes"
 // when LOAD_REPOSITORY just confirmed this path, instead of asking twice.
-async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
+async function setRepositoryPathAndInitFS(
+  newPath: string,
+  signal?: AbortSignal,
+  isCanonical = false,
+  isStillCurrent?: () => boolean
+): Promise<boolean> {
   if (!newPath) return false;
   const outcome = await checkRepositoryRoot(newPath, isLoreRepository);
+  // The check can outlive the caller's deadline; activate nothing then.
+  signal?.throwIfAborted();
   // Thrown, not returned false — see confirmUnknown (loadRepository.ts) for why.
   if (outcome === "inconclusive") {
     throw new Error(`${REPOSITORY_CHECK_INCONCLUSIVE_ERROR}: ${newPath}`);
   }
   const isValidRepositoryPath = outcome === "repository";
+  // Only a validated target is skipped on a switch; failures must surface.
+  if (isStillCurrent && !isStillCurrent()) {
+    if (isValidRepositoryPath) throw new SourceSwitchedError();
+    return false;
+  }
   if (repositoryPath === newPath) {
     log.info("[FS] Path unchanged. No re-initialization needed.");
   } else if (isValidRepositoryPath) {
@@ -514,7 +531,20 @@ async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
     repositoryPath = newPath;
     deferReduxStateScope(newPath);
     if (repositoryPath) {
-      initFsIPC(ipcMain, repositoryPath, () => [mainWindow.webContents]);
+      try {
+        initFsIPC(
+          ipcMain,
+          repositoryPath,
+          () => [mainWindow.webContents],
+          isCanonical
+        );
+      } catch (error) {
+        // No yield since the guard above, so the active repository is ours to
+        // roll back; otherwise reopening this path skips initialization.
+        unloadRepository();
+        unregisterOpenInstance(process.pid);
+        throw error;
+      }
     }
   } else {
     clearLoadedVfsTypeRead();
@@ -556,12 +586,16 @@ if (is.dev) {
 
 // --- Recent projects & instance management ---
 
-function rebuildMenuWithRecentProjects() {
-  const projects = loadRecentProjects().filter((p) => {
-    if (existsSync(p.path)) return true;
-    removeRecentProject(p.path);
-    return false;
-  });
+// Lifecycle callbacks pass probe: false: existsSync on a stale entry from an
+// unavailable share would block the main thread past the lifecycle deadline.
+function rebuildMenuWithRecentProjects(probe = true) {
+  const projects = probe
+    ? loadRecentProjects().filter((p) => {
+        if (existsSync(p.path)) return true;
+        removeRecentProject(p.path);
+        return false;
+      })
+    : loadRecentProjects();
 
   buildApplicationMenu(projects, {
     onOpen: async () => {
@@ -585,6 +619,20 @@ function rebuildMenuWithRecentProjects() {
       rebuildMenuWithRecentProjects();
     },
   });
+}
+
+async function refreshRecentProjectsWithoutBlocking() {
+  rebuildMenuWithRecentProjects(false);
+  let pruned = false;
+  for (const project of loadRecentProjects()) {
+    try {
+      await fsPromises.access(project.path);
+    } catch {
+      removeRecentProjectIfUnchanged(project.path, project.openedAt);
+      pruned = true;
+    }
+  }
+  if (pruned) rebuildMenuWithRecentProjects(false);
 }
 
 function openProjectInNewInstance(repoPath: string) {
@@ -764,6 +812,25 @@ app
       log.info("Browser window created.");
     });
 
+    const instanceLifecycle = createInstanceLifecycleCallbacks({
+      pid: process.pid,
+      normalizeRepositoryPath: normalizeRepositoryPathAsync,
+      setRepositoryPathAndInitFS,
+      setIsValidRepositoryPath: (isValid) => {
+        isValidRepositoryPath = isValid;
+      },
+      unloadRepository,
+      registerOpenInstance,
+      unregisterOpenInstance,
+      prepareMovedRepository,
+      startDeferredWatcher,
+      removeRepositoryRecords,
+      rebuildMenuWithRecentProjects: () => {
+        refreshRecentProjectsWithoutBlocking().catch((error: unknown) => {
+          log.error("Open Recent refresh failed:", error);
+        });
+      },
+    });
     initLoreIPC(
       ipcMain,
       getBroadcastingViews,
@@ -793,44 +860,8 @@ app
         ),
       (repositoryPath, targetPath) =>
         confirmInstanceMove(mainWindow, repositoryPath, targetPath),
-      async (sourcePath, targetPath, sourceStillLoaded) => {
-        // Resolved now the target exists, so a symlinked parent gives the same
-        // spelling findInstancePidForRepo and the registry look up by.
-        const canonicalTarget = normalizeRepositoryPath(targetPath);
-        // The files moved either way, so the records follow them; only the
-        // loaded repository is left alone if it is no longer the source.
-        if (!sourceStillLoaded) {
-          migrateMovedRepository(sourcePath, canonicalTarget);
-          rebuildMenuWithRecentProjects();
-          return;
-        }
-        try {
-          isValidRepositoryPath =
-            await setRepositoryPathAndInitFS(canonicalTarget);
-          if (!isValidRepositoryPath) {
-            throw new Error(`${NOT_A_REPOSITORY_ERROR}: ${canonicalTarget}`);
-          }
-        } catch (error) {
-          // The files already moved: unload rather than stay on the missing
-          // source, and drop its records, but do not admit an unverified target.
-          unloadRepository();
-          unregisterOpenInstance(process.pid);
-          removeRepositoryRecords(sourcePath, { removeBackups: false });
-          rebuildMenuWithRecentProjects();
-          throw error;
-        }
-        registerOpenInstance(process.pid, canonicalTarget);
-        migrateMovedRepository(sourcePath, canonicalTarget);
-        rebuildMenuWithRecentProjects();
-      },
-      (deletedPath, sourceStillLoaded) => {
-        if (sourceStillLoaded) {
-          unloadRepository();
-          unregisterOpenInstance(process.pid);
-        }
-        removeRepositoryRecords(deletedPath, { removeBackups: true });
-        rebuildMenuWithRecentProjects();
-      }
+      instanceLifecycle.onInstanceMoved,
+      instanceLifecycle.onInstanceDeleted
     );
 
     // Initialize custom protocol handler for serving images

@@ -33,17 +33,17 @@ import {
   removeTmpFilesDir,
 } from "./tmpFilesDir";
 
-import type * as FsModule from "fs";
+import type * as FsPromisesModule from "fs/promises";
 
 const renameFailure = vi.hoisted(() => ({ fail: false }));
 
-vi.mock("fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof FsModule>();
-  const renameSync: typeof actual.renameSync = (from, to) => {
+vi.mock("fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromisesModule>();
+  const rename: typeof actual.rename = async (from, to) => {
     if (renameFailure.fail) throw new Error("EBUSY: simulated locked file");
-    actual.renameSync(from, to);
+    return actual.rename(from, to);
   };
-  return { ...actual, default: { ...actual, renameSync }, renameSync };
+  return { ...actual, default: { ...actual, rename }, rename };
 });
 
 const isPosix = process.platform !== "win32";
@@ -97,13 +97,13 @@ describe("conflictBackupDir", () => {
     expect(second).not.toBe(first);
   });
 
-  it("keeps a backup across a temp-root teardown and a new load", () => {
+  it("keeps a backup across a temp-root teardown and a new load", async () => {
     const repo = makeRepo("game");
     const firstTmp = createTmpFilesDir(repo);
     const firstBackupDir = createConflictBackupDir(userData, repo);
     writeFileSync(path.join(firstBackupDir, "a.txt"), "<<<<<<< ours");
 
-    removeTmpFilesDir();
+    await removeTmpFilesDir();
     forgetConflictBackupDir();
     const secondTmp = createTmpFilesDir(repo);
     const secondBackupDir = createConflictBackupDir(userData, repo);
@@ -177,30 +177,30 @@ describe("conflictBackupDir", () => {
       writeFileSync(file, content);
     }
 
-    it("is a no-op when the source has no backups", () => {
-      expect(() =>
+    it("is a no-op when the source has no backups", async () => {
+      await expect(
         migrateConflictBackups(userData, makeRepo("a"), makeRepo("b"))
-      ).not.toThrow();
+      ).resolves.toBeUndefined();
     });
 
-    it("moves the folder when the target has none", () => {
+    it("moves the folder when the target has none", async () => {
       const source = makeRepo("a");
       const target = makeRepo("b");
       backupFile(source, "x.txt", "one");
 
-      migrateConflictBackups(userData, source, target);
+      await migrateConflictBackups(userData, source, target);
 
       const dir = createConflictBackupDir(userData, target);
       expect(readFileSync(path.join(dir, "x.txt"), "utf8")).toBe("one");
     });
 
-    it("keeps a target directory when a source file takes its name", () => {
+    it("keeps a target directory when a source file takes its name", async () => {
       const source = makeRepo("a");
       const target = makeRepo("b");
       backupFile(source, "assets", "source-file");
       backupFile(target, "assets/scene.txt", "target-scene");
 
-      migrateConflictBackups(userData, source, target);
+      await migrateConflictBackups(userData, source, target);
 
       const dir = createConflictBackupDir(userData, target);
       expect(readFileSync(path.join(dir, "assets"), "utf8")).toBe(
@@ -214,23 +214,23 @@ describe("conflictBackupDir", () => {
       );
     });
 
-    it("keeps the target copy when installing a colliding source file fails", () => {
+    it("keeps the target copy when installing a colliding source file fails", async () => {
       const source = makeRepo("a");
       const target = makeRepo("b");
       backupFile(source, "x.txt", "source-x");
       backupFile(target, "x.txt", "target-x");
 
       renameFailure.fail = true;
-      expect(() => migrateConflictBackups(userData, source, target)).toThrow(
-        /EBUSY/
-      );
+      await expect(
+        migrateConflictBackups(userData, source, target)
+      ).rejects.toThrow(/EBUSY/);
       renameFailure.fail = false;
 
       const dir = createConflictBackupDir(userData, target);
       expect(readFileSync(path.join(dir, "x.txt"), "utf8")).toBe("target-x");
     });
 
-    it("keeps distinct files under a shared parent and lets the source win a collision", () => {
+    it("keeps distinct files under a shared parent and lets the source win a collision", async () => {
       const source = makeRepo("a");
       const target = makeRepo("b");
       const sourceDir = createConflictBackupDir(userData, source);
@@ -239,7 +239,7 @@ describe("conflictBackupDir", () => {
       backupFile(target, "src/b.txt", "target-b");
       backupFile(target, "src/same.txt", "target-same");
 
-      migrateConflictBackups(userData, source, target);
+      await migrateConflictBackups(userData, source, target);
 
       const dir = createConflictBackupDir(userData, target);
       const read = (f: string): string =>
@@ -250,7 +250,7 @@ describe("conflictBackupDir", () => {
       expect(existsSync(sourceDir)).toBe(false);
     });
 
-    it.runIf(isPosix)("refuses a symlinked target directory", () => {
+    it.runIf(isPosix)("refuses a symlinked target directory", async () => {
       const source = makeRepo("a");
       const target = makeRepo("b");
       backupFile(source, "x.txt", "one");
@@ -260,16 +260,16 @@ describe("conflictBackupDir", () => {
       symlinkSync(outside, targetDir);
 
       try {
-        expect(() => migrateConflictBackups(userData, source, target)).toThrow(
-          /not a plain directory/
-        );
+        await expect(
+          migrateConflictBackups(userData, source, target)
+        ).rejects.toThrow(/not a plain directory/);
         expect(readdirSync(outside)).toEqual([]);
       } finally {
         rmSync(outside, { recursive: true, force: true });
       }
     });
 
-    it.runIf(isPosix)("refuses a symlinked backups root", () => {
+    it.runIf(isPosix)("refuses a symlinked backups root", async () => {
       const source = makeRepo("a");
       backupFile(source, "x.txt", "one");
       const outside = mkdtempSync(path.join(os.tmpdir(), "outside-"));
@@ -278,10 +278,10 @@ describe("conflictBackupDir", () => {
       symlinkSync(outside + "-real", root);
 
       try {
-        expect(() =>
+        await expect(
           migrateConflictBackups(userData, source, makeRepo("b"))
-        ).toThrow(/not a plain directory/);
-        expect(() => removeConflictBackups(userData, source)).toThrow(
+        ).rejects.toThrow(/not a plain directory/);
+        await expect(removeConflictBackups(userData, source)).rejects.toThrow(
           /not a plain directory/
         );
         expect(readdirSync(outside + "-real")).toHaveLength(1);
@@ -293,17 +293,17 @@ describe("conflictBackupDir", () => {
   });
 
   describe("removeConflictBackups", () => {
-    it("removes a plain backup folder and ignores a missing one", () => {
+    it("removes a plain backup folder and ignores a missing one", async () => {
       const repo = makeRepo("a");
       const dir = createConflictBackupDir(userData, repo);
 
-      removeConflictBackups(userData, repo);
-      removeConflictBackups(userData, repo);
+      await removeConflictBackups(userData, repo);
+      await removeConflictBackups(userData, repo);
 
       expect(existsSync(dir)).toBe(false);
     });
 
-    it.runIf(isPosix)("refuses a symlinked backup folder", () => {
+    it.runIf(isPosix)("refuses a symlinked backup folder", async () => {
       const repo = makeRepo("a");
       const dir = createConflictBackupDir(userData, repo);
       const outside = mkdtempSync(path.join(os.tmpdir(), "outside-"));
@@ -312,7 +312,7 @@ describe("conflictBackupDir", () => {
       symlinkSync(outside, dir);
 
       try {
-        expect(() => removeConflictBackups(userData, repo)).toThrow(
+        await expect(removeConflictBackups(userData, repo)).rejects.toThrow(
           /not a plain directory/
         );
         expect(existsSync(path.join(outside, "keep.txt"))).toBe(true);

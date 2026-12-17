@@ -43,10 +43,10 @@ beforeEach(() => {
 });
 
 describe("removeRepositoryRecords", () => {
-  it("drops the registry rows and the recent-projects entry", () => {
+  it("drops the registry rows and the recent-projects entry", async () => {
     const repoPath = path.join(root, "deleted");
 
-    removeRepositoryRecords(repoPath, { removeBackups: true });
+    await removeRepositoryRecords(repoPath, { removeBackups: true });
 
     expect(forgetKnownRepositoriesByPath).toHaveBeenCalledExactlyOnceWith(
       repoPath
@@ -54,47 +54,47 @@ describe("removeRepositoryRecords", () => {
     expect(removeRecentProject).toHaveBeenCalledExactlyOnceWith(repoPath);
   });
 
-  it("still runs the remaining step when a step throws", () => {
+  it("still runs the remaining step when a step throws", async () => {
     forgetKnownRepositoriesByPath.mockImplementationOnce(() => {
       throw new Error("database is locked");
     });
     const repoPath = path.join(root, "deleted-2");
 
-    expect(() =>
+    await expect(
       removeRepositoryRecords(repoPath, { removeBackups: true })
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
 
     expect(removeRecentProject).toHaveBeenCalledOnce();
     expect(logError).toHaveBeenCalledOnce();
   });
 
-  it("removes the repository's conflict backups folder", () => {
+  it("removes the repository's conflict backups folder", async () => {
     const repoPath = path.join(root, "deleted-3");
     mkdirSync(repoPath);
     const backupDir = createConflictBackupDir(userData.dir, repoPath);
     rmSync(repoPath, { recursive: true });
 
-    removeRepositoryRecords(repoPath, { removeBackups: true });
+    await removeRepositoryRecords(repoPath, { removeBackups: true });
 
     expect(existsSync(backupDir)).toBe(false);
     expect(logError).not.toHaveBeenCalled();
   });
 
-  it("keeps the conflict backups when removeBackups is false", () => {
+  it("keeps the conflict backups when removeBackups is false", async () => {
     const repoPath = path.join(root, "moved");
     mkdirSync(repoPath);
     const backupDir = createConflictBackupDir(userData.dir, repoPath);
     rmSync(repoPath, { recursive: true });
 
-    removeRepositoryRecords(repoPath, { removeBackups: false });
+    await removeRepositoryRecords(repoPath, { removeBackups: false });
 
     expect(existsSync(backupDir)).toBe(true);
     expect(forgetKnownRepositoriesByPath).toHaveBeenCalledOnce();
     expect(removeRecentProject).toHaveBeenCalledOnce();
   });
 
-  it("ignores a repository that has no conflict backups folder", () => {
-    removeRepositoryRecords(path.join(root, "never-backed-up"), {
+  it("ignores a repository that has no conflict backups folder", async () => {
+    await removeRepositoryRecords(path.join(root, "never-backed-up"), {
       removeBackups: true,
     });
 

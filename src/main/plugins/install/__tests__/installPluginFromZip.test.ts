@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { createHash } from "crypto";
 import {
   copyFileSync,
   existsSync,
@@ -87,7 +88,7 @@ vi.mock("../../pluginRegistryRepo", () => ({
   getById: vi.fn(() => null),
 }));
 
-const { installPluginFromZip, makeInstallDeps } =
+const { inspectPluginZip, installPluginFromZip, makeInstallDeps } =
   await import("../installPluginFromZip");
 const { getById } = await import("../../pluginRegistryRepo");
 const { createPickedPaths } = await import("../pickedPaths");
@@ -154,7 +155,7 @@ afterEach(() => {
 
 function installTempDirs(): string[] {
   return readdirSync(os.tmpdir())
-    .filter((name) => name.startsWith("lore-desktop-plugin-install-"))
+    .filter((name) => /^lore-desktop-plugin-(install|inspect)-/.test(name))
     .sort();
 }
 
@@ -224,11 +225,30 @@ function destDir(): string {
   return path.join(realpathSync.native(pluginsRoot), "@acme", "demo");
 }
 
+function fingerprintOf(zipPath: string): string | undefined {
+  try {
+    return createHash("sha256").update(readFileSync(zipPath)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
 function pickerArgs(
   zipPath: string,
   extra: Partial<PluginMgmtInstallArgs> = {}
 ): PluginMgmtInstallArgs {
-  return { zipPath, origin: "picker", installId: "install-1", ...extra };
+  const fingerprint = fingerprintOf(zipPath);
+  // Stands in for a prior successful preview, which is what issues a digest.
+  if (fingerprint && extra.fingerprint === undefined) {
+    picked.issue(zipPath, fingerprint);
+  }
+  return {
+    zipPath,
+    origin: "picker",
+    installId: "install-1",
+    ...(fingerprint ? { fingerprint } : {}),
+    ...extra,
+  };
 }
 
 function dropArgs(
@@ -1231,7 +1251,9 @@ describe("installPluginFromZip", () => {
     it("emits validating then failed when the path is refused", async () => {
       await expect(
         installPluginFromZip(
-          pickerArgs(path.join(workDir, "never-picked.zip")),
+          pickerArgs(path.join(workDir, "never-picked.zip"), {
+            fingerprint: "0".repeat(64),
+          }),
           deps({ onProgress: sink })
         )
       ).rejects.toThrow("Invalid plugin zip path");
@@ -1587,6 +1609,300 @@ describe("installPluginFromZip", () => {
       ).rejects.toThrow("Invalid plugin zip path");
       expect(readdirSync(pluginsRoot)).toEqual([]);
     });
+  });
+});
+
+describe("inspectPluginZip", () => {
+  it("reports a valid zip's id and version without touching the plugins root", async () => {
+    const zip = await validPluginZip();
+
+    await expect(
+      inspectPluginZip({ zipPath: zip, origin: "picker" }, deps())
+    ).resolves.toEqual({
+      status: "valid",
+      pluginId: "@acme/demo",
+      version: "1.0.0",
+      fingerprint: fingerprintOf(zip),
+    });
+    expect(readdirSync(pluginsRoot)).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(confirmInstall).not.toHaveBeenCalled();
+  });
+
+  it("reports the installed version a zip would replace", async () => {
+    const zip = await validPluginZip();
+
+    await expect(
+      inspectPluginZip(
+        { zipPath: zip, origin: "picker" },
+        deps({
+          getInstalled: () => ({
+            version: "0.9.0",
+            path: destDir(),
+            source: "user",
+          }),
+        })
+      )
+    ).resolves.toMatchObject({ status: "valid", existingVersion: "0.9.0" });
+  });
+
+  it.each([
+    [
+      "a nested manifest",
+      { "demo/package.json": manifestJson() },
+      "must be at the root of the zip",
+    ],
+    ["no manifest", { "readme.md": "x" }, "does not contain a plugin manifest"],
+    [
+      "an unparsable manifest",
+      {
+        "package.json": JSON.stringify({
+          name: "@acme/demo",
+          version: "1.0.0",
+          plugin: { main: "index.js" },
+        }),
+      },
+      'package.json "engines.lore" is required',
+    ],
+    [
+      "an engine mismatch",
+      {
+        "package.json": manifestJson({ engines: { lore: ">=9.0.0" } }),
+        "index.js": "module.exports = {};",
+      },
+      "does not satisfy engines.lore range",
+    ],
+    [
+      "an invalid plugin id",
+      { "package.json": manifestJson({ name: "Not A Valid Id" }) },
+      "",
+    ],
+  ])("flags %s as invalid", async (_label, files, message) => {
+    const zip = await writeZip("bad.zip", files);
+
+    const result = await inspectPluginZip(
+      { zipPath: zip, origin: "picker" },
+      deps()
+    );
+
+    expect(result.status).toBe("invalid");
+    expect(result).toMatchObject({ error: expect.stringContaining(message) });
+    expect(readdirSync(pluginsRoot)).toEqual([]);
+  });
+
+  it("flags a zip whose main entry is missing, in inspect and install", async () => {
+    const zip = await writeZip("nomain.zip", {
+      "package.json": manifestJson(),
+    });
+
+    const result = await inspectPluginZip(
+      { zipPath: zip, origin: "picker" },
+      deps()
+    );
+    expect(result.status).toBe("invalid");
+    await expect(installPluginFromZip(pickerArgs(zip), deps())).rejects.toThrow(
+      /main entry/
+    );
+  });
+
+  it("flags a zip whose renderer entry is missing, in inspect and install", async () => {
+    const zip = await writeZip("norenderer.zip", {
+      "package.json": manifestJson({
+        plugin: { main: "index.js", renderer: "ui.js" },
+      }),
+      "index.js": "module.exports = {};",
+    });
+
+    const result = await inspectPluginZip(
+      { zipPath: zip, origin: "picker" },
+      deps()
+    );
+    expect(result.status).toBe("invalid");
+    await expect(installPluginFromZip(pickerArgs(zip), deps())).rejects.toThrow(
+      /renderer entry/
+    );
+  });
+
+  it("refuses a picker install whose correct digest was never issued by a preview", async () => {
+    const zip = await validPluginZip();
+
+    await expect(
+      installPluginFromZip(
+        {
+          zipPath: zip,
+          origin: "picker",
+          installId: "install-1",
+          fingerprint: fingerprintOf(zip),
+        },
+        deps()
+      )
+    ).rejects.toThrow("Invalid plugin zip path");
+    expect(calls).toEqual([]);
+    expect(readdirSync(pluginsRoot)).toEqual([]);
+  });
+
+  it("installs after a preview issued the digest", async () => {
+    const zip = await validPluginZip();
+    const preview = await inspectPluginZip(
+      { zipPath: zip, origin: "picker" },
+      deps()
+    );
+    if (preview.status !== "valid") throw new Error("expected valid");
+
+    await expect(
+      installPluginFromZip(
+        {
+          zipPath: zip,
+          origin: "picker",
+          installId: "install-1",
+          fingerprint: preview.fingerprint,
+        },
+        deps()
+      )
+    ).resolves.toEqual({ status: "installed", pluginId: "@acme/demo" });
+  });
+
+  it("refuses a picker install that names no fingerprint", async () => {
+    const zip = await validPluginZip();
+
+    await expect(
+      installPluginFromZip(
+        { zipPath: zip, origin: "picker", installId: "install-1" },
+        deps()
+      )
+    ).rejects.toThrow("Invalid plugin zip path");
+    expect(readdirSync(pluginsRoot)).toEqual([]);
+  });
+
+  it("refuses an archive rebuilt after it was previewed", async () => {
+    const zip = await validPluginZip();
+    const previewed = await inspectPluginZip(
+      { zipPath: zip, origin: "picker" },
+      deps()
+    );
+    if (previewed.status !== "valid") throw new Error("expected valid");
+    writeFileSync(
+      zip,
+      await zipBytes((z) => {
+        z.addBuffer(
+          Buffer.from(manifestJson({ version: "2.0.0" })),
+          "package.json"
+        );
+        z.addBuffer(Buffer.from("module.exports = {};"), "index.js");
+      })
+    );
+
+    await expect(
+      installPluginFromZip(
+        pickerArgs(zip, { fingerprint: previewed.fingerprint }),
+        deps()
+      )
+    ).rejects.toThrow(/changed after it was previewed/);
+    expect(calls).toEqual([]);
+    expect(readdirSync(pluginsRoot)).toEqual([]);
+  });
+
+  it("flags a zip that is not an archive as invalid", async () => {
+    const file = path.join(workDir, "junk.zip");
+    writeFileSync(file, "not a zip");
+    picked.record(file);
+
+    const result = await inspectPluginZip(
+      { zipPath: file, origin: "picker" },
+      deps()
+    );
+
+    expect(result.status).toBe("invalid");
+  });
+
+  it("flags an id that is linked as a development folder", async () => {
+    const zip = await validPluginZip();
+
+    const result = await inspectPluginZip(
+      { zipPath: zip, origin: "picker" },
+      deps({
+        getInstalled: () => ({ version: "1.0.0", path: "/dev", source: "dev" }),
+      })
+    );
+
+    expect(result).toMatchObject({
+      status: "invalid",
+      error: expect.stringContaining("linked as a development folder"),
+    });
+  });
+
+  it("rejects with the vague path error for an unpicked picker path", async () => {
+    const zip = await validPluginZip();
+    picked.consume(zip);
+
+    await expect(
+      inspectPluginZip({ zipPath: zip, origin: "picker" }, deps())
+    ).rejects.toThrow("Invalid plugin zip path");
+  });
+
+  it.each([
+    ["a non-object", "x"],
+    ["a relative path", { zipPath: "a.zip", origin: "drop" }],
+    ["an unknown origin", { zipPath: "/a.zip", origin: "toString" }],
+    ["a missing file", { zipPath: "/nope/missing.zip", origin: "drop" }],
+  ])("rejects %s with the vague path error", async (_label, args) => {
+    await expect(inspectPluginZip(args, deps())).rejects.toThrow(
+      "Invalid plugin zip path"
+    );
+  });
+
+  it("refuses a drop origin without reading the archive", async () => {
+    const zip = await validPluginZip();
+    const getInstalled = vi.fn(() => null);
+
+    await expect(
+      inspectPluginZip({ zipPath: zip, origin: "drop" }, deps({ getInstalled }))
+    ).rejects.toThrow("Invalid plugin zip path");
+    await expect(
+      inspectPluginZip(
+        { zipPath: path.join(workDir, "missing.zip"), origin: "drop" },
+        deps({ getInstalled })
+      )
+    ).rejects.toThrow("Invalid plugin zip path");
+    expect(getInstalled).not.toHaveBeenCalled();
+    expect(installTempDirs()).toEqual(leftoverTempDirs);
+  });
+
+  it("does not consume the picked path, so install still succeeds", async () => {
+    const zip = await validPluginZip();
+
+    await inspectPluginZip({ zipPath: zip, origin: "picker" }, deps());
+    expect(picked.has(zip)).toBe(true);
+
+    await expect(
+      installPluginFromZip(pickerArgs(zip), deps())
+    ).resolves.toEqual({ status: "installed", pluginId: "@acme/demo" });
+  });
+
+  it("leaves no temp directory behind on success or failure", async () => {
+    const good = await validPluginZip();
+    const bad = await writeZip("bad.zip", { "readme.md": "x" });
+
+    await inspectPluginZip({ zipPath: good, origin: "picker" }, deps());
+    await inspectPluginZip({ zipPath: bad, origin: "picker" }, deps());
+
+    expect(installTempDirs()).toEqual(leftoverTempDirs);
+  });
+
+  it("agrees with install: whatever inspect flags, install rejects", async () => {
+    const zip = await validPluginZip("mismatch.zip", {
+      engines: { lore: ">=9.0.0" },
+    });
+
+    const inspected = await inspectPluginZip(
+      { zipPath: zip, origin: "picker" },
+      deps()
+    );
+
+    expect(inspected.status).toBe("invalid");
+    await expect(installPluginFromZip(pickerArgs(zip), deps())).rejects.toThrow(
+      (inspected as { error: string }).error
+    );
   });
 });
 

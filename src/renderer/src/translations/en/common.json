@@ -725,6 +725,8 @@
   "plugins.install.cancelled": "Cancelled",
   "plugins.install.remove": "Remove {{file}}",
   "plugins.install.install": "Install",
+  "plugins.install.ready": "{{id}} v{{version}}",
+  "plugins.install.readyReplaces": "{{id}} v{{version}}, replaces v{{existing}}",
   "plugins.install.phase.validating": "Validating…",
   "plugins.install.phase.extracting": "Extracting…",
   "plugins.install.phase.checking": "Checking…",

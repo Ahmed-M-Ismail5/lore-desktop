@@ -13,10 +13,12 @@ import {
   disablePlugin,
   enablePlugin,
   installPlugin,
+  inspectStagedPlugin,
   installStagedFiles,
   linkDevPlugin,
   loadPlugins,
   revealPlugin,
+  stageAndInspectFiles,
   toBareErrorMessage,
   uninstallPlugin,
   unlinkDevPlugin,
@@ -25,6 +27,7 @@ import pluginsScreenReducer, {
   closeInstallModal,
   closePluginsScreen,
   initialStateValue,
+  removeStagedInstall,
   setInstallRunning,
 } from "../slices/pluginsScreenSlice";
 
@@ -89,6 +92,7 @@ let api: {
   pluginMgmtDisable: ReturnType<typeof vi.fn>;
   pluginMgmtUninstall: ReturnType<typeof vi.fn>;
   pluginMgmtInstall: ReturnType<typeof vi.fn>;
+  pluginMgmtInspect: ReturnType<typeof vi.fn>;
   pluginMgmtReveal: ReturnType<typeof vi.fn>;
   pluginMgmtLinkDev: ReturnType<typeof vi.fn>;
   pluginMgmtUnlinkDev: ReturnType<typeof vi.fn>;
@@ -110,6 +114,9 @@ beforeEach(() => {
     pluginMgmtUninstall: vi.fn(() => Promise.resolve()),
     pluginMgmtInstall: vi.fn(() =>
       Promise.resolve({ status: "installed", pluginId: "beta" })
+    ),
+    pluginMgmtInspect: vi.fn(() =>
+      Promise.resolve({ status: "valid", pluginId: "beta", version: "1.0.0" })
     ),
     pluginMgmtReveal: vi.fn(() => Promise.resolve()),
     pluginMgmtLinkDev: vi.fn(() =>
@@ -641,12 +648,89 @@ describe("installStagedFiles", () => {
     await run(queue);
 
     expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(1);
-    expect(queue.install().open).toBe(true);
-    expect(queue.install().items.map((i) => i.status)).toEqual([
-      "installed",
-      "refused",
-      "cancelled",
+    expect(queue.install().open).toBe(false);
+  });
+
+  it("closes when the attempted rows installed, ignoring invalid and cancelled ones", async () => {
+    api.pluginMgmtInstall
+      .mockResolvedValueOnce({ status: "installed", pluginId: "a" })
+      .mockResolvedValueOnce({ status: "declined", pluginId: "b" });
+    const queue = makeQueue([
+      makeStaged("a"),
+      makeStaged("b"),
+      makeStaged("c", "invalid"),
+      makeStaged("d", "refused"),
     ]);
+
+    await run(queue);
+
+    expect(queue.log).toContain("close");
+    expect(queue.install().open).toBe(false);
+  });
+
+  it("stays open when an install failed even though others succeeded", async () => {
+    api.pluginMgmtInstall
+      .mockResolvedValueOnce({ status: "installed", pluginId: "a" })
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce({ status: "installed", pluginId: "c" });
+    const queue = makeQueue([
+      makeStaged("a"),
+      makeStaged("b"),
+      makeStaged("c"),
+      makeStaged("d", "refused"),
+    ]);
+
+    await run(queue);
+
+    expect(queue.log).not.toContain("close");
+    expect(queue.install().open).toBe(true);
+  });
+
+  it("stays open while another row is still validating", async () => {
+    api.pluginMgmtInstall.mockResolvedValueOnce({
+      status: "installed",
+      pluginId: "a",
+    });
+    const queue = makeQueue([makeStaged("a"), makeStaged("b", "validating")]);
+
+    await run(queue);
+
+    expect(queue.install().open).toBe(true);
+  });
+
+  it("leaves a row that became ready mid-batch for the next press", async () => {
+    let resolveFirst: (v: {
+      status: string;
+      pluginId: string;
+    }) => void = () => {};
+    api.pluginMgmtInstall.mockImplementationOnce(
+      () =>
+        new Promise<{ status: string; pluginId: string }>((resolve) => {
+          resolveFirst = resolve;
+        })
+    );
+    const queue = makeQueue([makeStaged("a"), makeStaged("b", "validating")]);
+
+    const done = run(queue);
+    await vi.waitFor(() =>
+      expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(1)
+    );
+    queue.dispatch(
+      inspectStagedPlugin.fulfilled(
+        { status: "valid", pluginId: "b", version: "1.0.0" },
+        "req",
+        { installId: "b", zipPath: "/tmp/b.zip", origin: "picker" }
+      )
+    );
+    expect(queue.install().items.find((i) => i.installId === "b")?.status).toBe(
+      "staged"
+    );
+    resolveFirst({ status: "installed", pluginId: "a" });
+    await done;
+
+    expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(1);
+    expect(queue.log).not.toContain("close");
+    expect(queue.install().open).toBe(true);
   });
 
   it("does nothing but toggle running when the queue is empty", async () => {
@@ -657,6 +741,165 @@ describe("installStagedFiles", () => {
     expect(api.pluginMgmtInstall).not.toHaveBeenCalled();
     expect(queue.log).toEqual(["running:true", "running:false"]);
     expect(queue.install().open).toBe(true);
+  });
+});
+
+describe("stageAndInspectFiles", () => {
+  function setup() {
+    const store = configureStore({
+      reducer: { pluginsScreen: pluginsScreenReducer },
+      preloadedState: {
+        pluginsScreen: {
+          ...initialStateValue,
+          open: true,
+          install: { ...initialStateValue.install, open: true },
+        },
+      },
+      middleware: (getDefaultMiddleware) =>
+        getDefaultMiddleware({ serializableCheck: false }),
+    });
+    const stage = (inputs: Parameters<typeof stageAndInspectFiles>[0]) =>
+      store.dispatch(stageAndInspectFiles(inputs));
+    const items = () => store.getState().pluginsScreen.install.items;
+    return { store, stage, items };
+  }
+
+  const input = (installId: string, path = `/tmp/${installId}.zip`) => ({
+    installId,
+    path,
+    fileName: path.split("/").pop() ?? path,
+    size: 1,
+    origin: "picker" as const,
+  });
+
+  it("marks a valid zip ready with its id, version and replaced version", async () => {
+    api.pluginMgmtInspect.mockResolvedValueOnce({
+      status: "valid",
+      pluginId: "@acme/demo",
+      version: "2.0.0",
+      existingVersion: "1.0.0",
+      fingerprint: "abc123",
+    });
+    const { store, stage, items } = setup();
+
+    await stage([input("a")]);
+
+    expect(api.pluginMgmtInspect).toHaveBeenCalledWith({
+      zipPath: "/tmp/a.zip",
+      origin: "picker",
+    });
+    expect(items()[0]).toMatchObject({
+      status: "staged",
+      pluginId: "@acme/demo",
+      version: "2.0.0",
+      existingVersion: "1.0.0",
+      fingerprint: "abc123",
+    });
+
+    await store.dispatch(installStagedFiles());
+    expect(api.pluginMgmtInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ zipPath: "/tmp/a.zip", fingerprint: "abc123" })
+    );
+  });
+
+  it("re-inspects a failed picker zip when it is selected again", async () => {
+    api.pluginMgmtInspect
+      .mockResolvedValueOnce({ status: "invalid", error: "changed" })
+      .mockResolvedValueOnce({
+        status: "valid",
+        pluginId: "x",
+        version: "1",
+        fingerprint: "f2",
+      });
+    const { stage, items } = setup();
+
+    await stage([input("a", "/tmp/a.zip")]);
+    await stage([input("b", "/tmp/a.zip")]);
+
+    expect(api.pluginMgmtInspect).toHaveBeenCalledTimes(2);
+    expect(items()).toHaveLength(1);
+    expect(items()[0]).toMatchObject({ installId: "b", status: "staged" });
+  });
+
+  it("flags an invalid zip with main's message", async () => {
+    api.pluginMgmtInspect.mockResolvedValueOnce({
+      status: "invalid",
+      error: "bad manifest",
+    });
+    const { stage, items } = setup();
+
+    await stage([input("a")]);
+
+    expect(items()[0]).toMatchObject({
+      status: "invalid",
+      error: "bad manifest",
+    });
+  });
+
+  it("flags a zip whose path main refused", async () => {
+    api.pluginMgmtInspect.mockRejectedValueOnce(
+      new Error("Invalid plugin zip path")
+    );
+    const { stage, items } = setup();
+
+    await stage([input("a")]);
+
+    expect(items()[0]).toMatchObject({
+      status: "invalid",
+      error: "Invalid plugin zip path",
+    });
+  });
+
+  it("stages a dropped zip without asking main to inspect it", async () => {
+    const { stage, items } = setup();
+
+    await stage([{ ...input("a"), origin: "drop" }]);
+
+    expect(api.pluginMgmtInspect).not.toHaveBeenCalled();
+    expect(items()[0]).toMatchObject({ status: "staged", origin: "drop" });
+  });
+
+  it("submits a large batch in small waves", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    api.pluginMgmtInspect.mockImplementation(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      inFlight -= 1;
+      return { status: "valid", pluginId: "x", version: "1" };
+    });
+    const { stage, items } = setup();
+
+    await stage(Array.from({ length: 10 }, (_, i) => input(`id${i}`)));
+
+    expect(api.pluginMgmtInspect).toHaveBeenCalledTimes(10);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(items().every((item) => item.status === "staged")).toBe(true);
+  });
+
+  it("does not inspect refused files", async () => {
+    const { stage, items } = setup();
+
+    await stage([input("a", "/tmp/a.txt")]);
+
+    expect(api.pluginMgmtInspect).not.toHaveBeenCalled();
+    expect(items()[0].status).toBe("refused");
+  });
+
+  it("drops a result for a row removed meanwhile", async () => {
+    let resolve: (v: unknown) => void = () => {};
+    api.pluginMgmtInspect.mockImplementationOnce(
+      () => new Promise((r) => (resolve = r))
+    );
+    const { store, stage, items } = setup();
+
+    const done = stage([input("a")]);
+    store.dispatch(removeStagedInstall("a"));
+    resolve({ status: "valid", pluginId: "x", version: "1" });
+    await done;
+
+    expect(items()).toEqual([]);
   });
 });
 

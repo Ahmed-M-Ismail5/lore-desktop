@@ -27,7 +27,30 @@ export interface PluginMgmtInstallArgs {
   // Client-minted token echoed on PLUGIN_MGMT_INSTALL_PROGRESS. Correlation only;
   // main never trusts it for anything else.
   installId: string;
+  // Fingerprint main returned from inspection; install refuses a zip whose
+  // bytes no longer match what the user previewed.
+  fingerprint?: string;
 }
+
+// Read-only pre-check of a zip the user just added to the Add Plugin dialog.
+// `origin` means the same as for install; the picker allow-list entry is not
+// consumed, so the install that follows still passes.
+export interface PluginMgmtInspectArgs {
+  zipPath: string;
+  origin: PluginMgmtInstallOrigin;
+}
+
+// A rejection (not "invalid") means the path itself was refused.
+export type PluginMgmtInspectResult =
+  | {
+      status: "valid";
+      pluginId: string;
+      version: string;
+      fingerprint: string;
+      // Set when installing would replace an installed copy.
+      existingVersion?: string;
+    }
+  | { status: "invalid"; error: string };
 
 export type PluginMgmtInstallPhase =
   | "validating"

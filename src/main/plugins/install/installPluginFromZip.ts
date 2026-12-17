@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import {
   cpSync,
+  constants as fsConstants,
+  createWriteStream,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -13,8 +15,11 @@ import {
   renameSync,
   rmSync,
 } from "fs";
+import { open } from "fs/promises";
 import os from "os";
 import path from "path";
+import { Transform } from "stream";
+import { pipeline } from "stream/promises";
 
 import { PLUGIN_NAME_PATTERN } from "@lore-vcs/desktop-plugins-sdk/manifest";
 import { app } from "electron";
@@ -23,6 +28,7 @@ import log from "electron-log";
 import {
   isPathInside,
   isPhysicallyInside,
+  isRealPathInside,
   isReconciledPathEqual,
   realpathWithVfsFallback,
 } from "../../utils/resolveInsideDirectory";
@@ -34,6 +40,7 @@ import {
 import { describeManifestError, parseManifest } from "../manifestParser";
 import { userRoot } from "../pluginDiscovery";
 import { getById } from "../pluginRegistryRepo";
+import { resolveContainedMain } from "../resolveContainedMain";
 import {
   DEFAULT_EXTRACT_LIMITS,
   extractZip,
@@ -43,6 +50,8 @@ import { pickedPaths, type PickedPaths } from "./pickedPaths";
 
 import type { PluginSource } from "@lore-vcs/desktop-plugins-sdk";
 import type {
+  PluginMgmtInspectArgs,
+  PluginMgmtInspectResult,
   PluginMgmtInstallArgs,
   PluginMgmtInstallOrigin,
   PluginMgmtInstallPhase,
@@ -151,6 +160,17 @@ export async function installPluginFromZip(
 
   try {
     emit("validating");
+    // Only a fingerprint main issued in a preview of this picked path counts;
+    // the renderer cannot mint one by hashing the file itself.
+    if (
+      request.origin === "picker" &&
+      !(
+        request.fingerprint &&
+        deps.pickedPaths.isIssued(request.zipPath, request.fingerprint)
+      )
+    ) {
+      throw new Error(INVALID_ZIP_PATH);
+    }
     const realZip = await validateZipPath(
       request.zipPath,
       request.origin,
@@ -206,10 +226,16 @@ function makeProgressEmitter(
 // failure is the same vague message so a malformed request learns nothing.
 // `installId` is bounded and echoed, never used to build a path or key.
 function parseInstallArgs(raw: unknown): PluginMgmtInstallArgs {
-  if (!isPlainObject(raw)) throw new Error(INVALID_ZIP_PATH);
-  const { zipPath, origin, installId } = raw;
-  if (typeof zipPath !== "string") throw new Error(INVALID_ZIP_PATH);
-  if (typeof origin !== "string" || !INSTALL_ORIGINS[origin]) {
+  const { zipPath, origin } = parseInspectArgs(raw);
+  const { installId, fingerprint } = raw as Record<string, unknown>;
+  if (
+    fingerprint !== undefined &&
+    (typeof fingerprint !== "string" || !FINGERPRINT_PATTERN.test(fingerprint))
+  ) {
+    throw new Error(INVALID_ZIP_PATH);
+  }
+  // A picker install must name the archive the user previewed.
+  if (origin === "picker" && fingerprint === undefined) {
     throw new Error(INVALID_ZIP_PATH);
   }
   if (
@@ -222,15 +248,242 @@ function parseInstallArgs(raw: unknown): PluginMgmtInstallArgs {
   }
   return {
     zipPath,
-    origin: origin as PluginMgmtInstallOrigin,
+    origin,
     installId,
+    ...(fingerprint !== undefined ? { fingerprint } : {}),
   };
+}
+
+function parseInspectArgs(raw: unknown): PluginMgmtInspectArgs {
+  if (!isPlainObject(raw)) throw new Error(INVALID_ZIP_PATH);
+  const { zipPath, origin } = raw;
+  if (typeof zipPath !== "string") throw new Error(INVALID_ZIP_PATH);
+  if (typeof origin !== "string" || !INSTALL_ORIGINS[origin]) {
+    throw new Error(INVALID_ZIP_PATH);
+  }
+  return { zipPath, origin: origin as PluginMgmtInstallOrigin };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) return false;
   const proto = Object.getPrototypeOf(value) as unknown;
   return proto === Object.prototype || proto === null;
+}
+
+const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
+const ARCHIVE_CHANGED =
+  "The zip changed after it was previewed; add it again to review it";
+
+// Copies the zip into a main-owned file while hashing the same bytes, so the
+// fingerprint describes exactly what gets extracted; the original path is
+// never reopened afterwards. Bounded by the unpack cap even if the file grows.
+async function snapshotZip(
+  source: string,
+  target: string,
+  maxBytes: number
+): Promise<string> {
+  const hash = createHash("sha256");
+  let size = 0;
+  const counter = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      size += chunk.length;
+      if (size > maxBytes) return cb(new Error(INVALID_ZIP_PATH));
+      hash.update(chunk);
+      cb(null, chunk);
+    },
+  });
+  // Open first and verify the handle, so a path swapped after validation
+  // (symlink, FIFO, device) cannot be read; NONBLOCK keeps a FIFO open from hanging.
+  const handle = await open(
+    source,
+    fsConstants.O_RDONLY |
+      (fsConstants.O_NONBLOCK ?? 0) |
+      (fsConstants.O_NOFOLLOW ?? 0)
+  );
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error(INVALID_ZIP_PATH);
+    await pipeline(
+      handle.createReadStream({ autoClose: false }),
+      counter,
+      createWriteStream(target, { flags: "wx", mode: 0o600 })
+    );
+  } finally {
+    await handle.close();
+  }
+  return hash.digest("hex");
+}
+
+// Extracts from a private snapshot whose hash is the returned fingerprint, so a
+// file rewritten during extraction cannot pass as the previewed one.
+async function extractAndValidateBound(
+  realZip: string,
+  fingerprint: string | undefined,
+  tmp: string,
+  deps: InstallDeps,
+  limits: ExtractLimits,
+  emit: ProgressEmitter
+): Promise<ValidatedArchive & { fingerprint: string }> {
+  const snapshotDir = mkdtempSync(
+    path.join(os.tmpdir(), "lore-desktop-plugin-snapshot-")
+  );
+  try {
+    const snapshot = path.join(snapshotDir, "plugin.zip");
+    const actual = await snapshotZip(realZip, snapshot, limits.maxTotalBytes);
+    if (fingerprint && actual !== fingerprint) {
+      throw new Error(ARCHIVE_CHANGED);
+    }
+    const result = await extractAndValidate(snapshot, tmp, deps, limits, emit);
+    return { ...result, fingerprint: actual };
+  } finally {
+    rmSync(snapshotDir, { recursive: true, force: true });
+  }
+}
+
+interface ValidatedArchive {
+  manifest: { id: string; version: string };
+  existing: ReturnType<InstallDeps["getInstalled"]>;
+}
+
+// parseManifest only checks the path's syntax; a ZIP whose entry is missing
+// would otherwise install "successfully" and replace a working plugin.
+function assertMainResolves(root: string, main: string | undefined): void {
+  if (!main) return;
+  try {
+    const contained = resolveContainedMain(root, path.resolve(root, main));
+    if (contained.ok) return;
+  } catch {
+    // require.resolve throws for a missing entry
+  }
+  throw new Error(`Plugin main entry "${main}" is missing from the zip`);
+}
+
+// The renderer imports the entry by exact path, so it must be a regular file
+// that stays inside the tree (no symlinked leaf or directory).
+function assertRendererEntry(root: string, renderer: string | undefined): void {
+  if (!renderer) return;
+  const file = path.resolve(root, renderer);
+  let ok = false;
+  try {
+    ok =
+      isPathInside(path.resolve(root), file) &&
+      lstatSync(file).isFile() &&
+      isRealPathInside(root, file);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    throw new Error(
+      `Plugin renderer entry "${renderer}" is missing from the zip`
+    );
+  }
+}
+
+// Everything install and inspect must agree on, in one place so the two
+// cannot drift. Touches only `tmp`: nothing under the plugins root.
+async function extractAndValidate(
+  realZip: string,
+  tmp: string,
+  deps: InstallDeps,
+  limits: ExtractLimits,
+  emit: ProgressEmitter
+): Promise<ValidatedArchive> {
+  emit("extracting");
+  await extractZip(realZip, tmp, limits, (percent) =>
+    emit("extracting", { percent })
+  );
+  emit("checking");
+  assertManifestAtRoot(tmp);
+
+  const parsed = parseManifest(tmp, "user");
+  if (!parsed.ok) {
+    throw new Error(describeManifestError(parsed.error));
+  }
+  const manifest = parsed.manifest;
+  assertMainResolves(tmp, manifest.main);
+  assertRendererEntry(tmp, manifest.renderer);
+
+  const engine = validateEngine(deps.hostVersion, manifest.enginesLore);
+  if (!engine.ok) {
+    throw new Error(describeValidationFailure(engine));
+  }
+
+  // parseManifest already enforces the grammar; re-asserted because the id is
+  // about to become a filesystem path.
+  if (!PLUGIN_NAME_PATTERN.test(manifest.id)) {
+    throw new Error(INVALID_PLUGIN_ID);
+  }
+
+  const existing = deps.getInstalled(manifest.id);
+  // Dev and bundled folders sit outside the plugins root, so replaceExisting
+  // would refuse them anyway; refusing here spares a pointless Replace prompt.
+  if (existing?.source === "dev") {
+    throw new Error(EXISTING_IS_DEV_LINK(manifest.id));
+  }
+  if (existing?.source === "bundled") {
+    throw new Error(EXISTING_IS_BUNDLED(manifest.id));
+  }
+  return { manifest, existing };
+}
+
+// Read-only dry run of install's validation for the Add Plugin dialog. A path
+// failure rejects with the same vague message as install, as does any origin
+// but "picker"; once the path checks
+// pass, archive and manifest problems come back as `invalid`. The picked-path
+// allow-list entry is not consumed, so a following install still succeeds.
+export async function inspectPluginZip(
+  args: unknown,
+  deps: InstallDeps
+): Promise<PluginMgmtInspectResult> {
+  const limits = deps.limits ?? DEFAULT_EXTRACT_LIMITS;
+  const request = parseInspectArgs(args);
+  // A drop path is only the renderer's claim and nothing main can verify, so
+  // reading it here would let the renderer probe arbitrary local archives.
+  // Drops are validated at install time, behind main's own confirmation.
+  if (request.origin !== "picker") throw new Error(INVALID_ZIP_PATH);
+  const realZip = await validateZipPath(
+    request.zipPath,
+    request.origin,
+    deps,
+    limits
+  );
+  const tmp = mkdtempSync(
+    path.join(os.tmpdir(), "lore-desktop-plugin-inspect-")
+  );
+  try {
+    const { manifest, existing, fingerprint } = await extractAndValidateBound(
+      realZip,
+      undefined,
+      tmp,
+      deps,
+      limits,
+      () => undefined
+    );
+    if (!existing) {
+      const [scope, name] = manifest.id.split("/");
+      const root = await realpathWithVfsFallback(deps.pluginsRoot).catch(
+        () => deps.pluginsRoot
+      );
+      const dest = path.join(root, scope, name);
+      if (
+        isPathInside(root, path.resolve(root, scope, name)) &&
+        existsNoFollow(dest)
+      ) {
+        throw new Error(UNREGISTERED_FOLDER_AT_DEST(manifest.id, dest));
+      }
+    }
+    deps.pickedPaths.issue(request.zipPath, fingerprint);
+    return {
+      status: "valid",
+      fingerprint,
+      pluginId: manifest.id,
+      version: manifest.version,
+      ...(existing ? { existingVersion: existing.version } : {}),
+    };
+  } catch (e) {
+    return { status: "invalid", error: (e as Error).message };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 async function installValidatedZip(
@@ -244,41 +497,15 @@ async function installValidatedZip(
     path.join(os.tmpdir(), "lore-desktop-plugin-install-")
   );
   try {
-    emit("extracting");
-    await extractZip(realZip, tmp, limits, (percent) =>
-      emit("extracting", { percent })
+    const { manifest, existing } = await extractAndValidateBound(
+      realZip,
+      request.fingerprint,
+      tmp,
+      deps,
+      limits,
+      emit
     );
-    emit("checking");
-    assertManifestAtRoot(tmp);
-
-    const parsed = parseManifest(tmp, "user");
-    if (!parsed.ok) {
-      throw new Error(describeManifestError(parsed.error));
-    }
-    const manifest = parsed.manifest;
-
-    const engine = validateEngine(deps.hostVersion, manifest.enginesLore);
-    if (!engine.ok) {
-      throw new Error(describeValidationFailure(engine));
-    }
-
-    // parseManifest already enforces the grammar; re-asserted because the id is
-    // about to become a filesystem path.
-    if (!PLUGIN_NAME_PATTERN.test(manifest.id)) {
-      throw new Error(INVALID_PLUGIN_ID);
-    }
     const [scope, name] = manifest.id.split("/");
-
-    const existing = deps.getInstalled(manifest.id);
-    // Dev and bundled folders sit outside the plugins root, so replaceExisting
-    // would refuse them anyway; refusing here spares a pointless Replace prompt.
-    // Before the mkdir below, so a refusal leaves no plugins root behind.
-    if (existing?.source === "dev") {
-      throw new Error(EXISTING_IS_DEV_LINK(manifest.id));
-    }
-    if (existing?.source === "bundled") {
-      throw new Error(EXISTING_IS_BUNDLED(manifest.id));
-    }
 
     mkdirSync(deps.pluginsRoot, { recursive: true });
     const rootReal = await realpathWithVfsFallback(deps.pluginsRoot);

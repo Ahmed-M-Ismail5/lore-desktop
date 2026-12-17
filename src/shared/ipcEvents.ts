@@ -133,6 +133,7 @@ export enum ipcEvent {
   PLUGIN_MGMT_DISABLE = "plugin-mgmt:disable",
   PLUGIN_MGMT_UNINSTALL = "plugin-mgmt:uninstall",
   PLUGIN_MGMT_INSTALL = "plugin-mgmt:install",
+  PLUGIN_MGMT_INSPECT = "plugin-mgmt:inspect",
   PLUGIN_MGMT_README = "plugin-mgmt:readme",
   PLUGIN_MGMT_CHANGED = "plugin-mgmt:changed",
   // Main -> renderer broadcast at each phase of an install, keyed by the

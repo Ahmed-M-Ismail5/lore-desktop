@@ -14,6 +14,8 @@ import {
 import type * as MgmtModuleNs from "../pluginManagementIPC";
 import type { PluginManifest } from "@lore-vcs/desktop-plugins-sdk";
 import type {
+  PluginMgmtInspectArgs,
+  PluginMgmtInspectResult,
   PluginMgmtInstallArgs,
   PluginMgmtInstallProgressPayload,
   PluginMgmtInstallResult,
@@ -38,6 +40,7 @@ vi.mock("electron-log", () => {
 // The real installer pulls in electron and the better-sqlite3-backed registry,
 // neither of which loads under plain Node.
 vi.mock("../install/installPluginFromZip", () => ({
+  inspectPluginZip: vi.fn(),
   installPluginFromZip: vi.fn(),
   makeInstallDeps: vi.fn(),
 }));
@@ -74,6 +77,7 @@ const MGMT_CHANNELS: string[] = [
   ipcEvent.PLUGIN_MGMT_DISABLE,
   ipcEvent.PLUGIN_MGMT_UNINSTALL,
   ipcEvent.PLUGIN_MGMT_INSTALL,
+  ipcEvent.PLUGIN_MGMT_INSPECT,
   ipcEvent.PLUGIN_MGMT_README,
   ipcEvent.PLUGIN_MGMT_REVEAL,
   ipcEvent.PLUGIN_MGMT_LINK_DEV,
@@ -356,6 +360,60 @@ describe("pluginManagementIPC install", () => {
     expect(installModule.installPluginFromZip).not.toHaveBeenCalled();
   });
 
+  it("bounds how many inspections run at once", async () => {
+    let active = 0;
+    let peak = 0;
+    const gates: Array<() => void> = [];
+    const inspect = vi.fn(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => gates.push(resolve));
+      active -= 1;
+      return { status: "valid" as const, pluginId: "@a/b", version: "1.0.0" };
+    });
+    const { MAX_CONCURRENT_INSPECTS } = await import("../pluginManagementIPC");
+    init({ inspect });
+    const handler = handlerFor(ipcEvent.PLUGIN_MGMT_INSPECT);
+
+    const all = Promise.all(
+      Array.from({ length: 8 }, () =>
+        handler({}, { zipPath: "/a.zip", origin: "drop" })
+      )
+    );
+    while (inspect.mock.calls.length < 8 || active > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gates.shift()?.();
+    }
+    await all;
+
+    expect(inspect).toHaveBeenCalledTimes(8);
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(MAX_CONCURRENT_INSPECTS);
+  });
+
+  it("rejects inspections beyond the pending cap", async () => {
+    const parked = deferred();
+    const inspect = vi.fn(() => parked.promise as never);
+    const { MAX_CONCURRENT_INSPECTS, MAX_PENDING_INSPECTS } =
+      await import("../pluginManagementIPC");
+    init({ inspect });
+    const handler = handlerFor(ipcEvent.PLUGIN_MGMT_INSPECT);
+    const args = { zipPath: "/a.zip", origin: "picker" };
+
+    const accepted = Array.from(
+      { length: MAX_CONCURRENT_INSPECTS + MAX_PENDING_INSPECTS },
+      () => handler({}, args) as Promise<unknown>
+    );
+    await expect(handler({}, args)).rejects.toThrow(
+      "Too many pending requests"
+    );
+    expect(inspect).toHaveBeenCalledTimes(MAX_CONCURRENT_INSPECTS);
+
+    parked.resolve({ status: "valid", pluginId: "@a/b", version: "1" });
+    await Promise.all(accepted);
+    expect(inspect).toHaveBeenCalledTimes(accepted.length);
+  });
+
   it("falls back to installPluginFromZip with deps built from the runtime", async () => {
     const deps = { marker: "deps" };
     const result: PluginMgmtInstallResult = {
@@ -547,6 +605,48 @@ describe("pluginManagementIPC install", () => {
     // running one out instead: nothing may mutate the runtime once the caller
     // moves on to tearing it down.
     describe("shutdown", () => {
+      it("rejects queued inspections and waits for the running one", async () => {
+        const parked = deferred();
+        const inspect = vi
+          .fn<
+            (args: PluginMgmtInspectArgs) => Promise<PluginMgmtInspectResult>
+          >()
+          .mockReturnValue(parked.promise as never);
+        init({ inspect });
+        const handler = handlerFor(ipcEvent.PLUGIN_MGMT_INSPECT);
+        const { MAX_CONCURRENT_INSPECTS } =
+          await import("../pluginManagementIPC");
+        const args = { zipPath: "/a.zip", origin: "picker" };
+        const all = Array.from(
+          { length: MAX_CONCURRENT_INSPECTS + 2 },
+          () => handler({}, args) as Promise<unknown>
+        );
+        const settled = all.map((p) =>
+          p.then(
+            () => "ok",
+            () => "rejected"
+          )
+        );
+        await flush();
+        expect(inspect).toHaveBeenCalledTimes(MAX_CONCURRENT_INSPECTS);
+
+        let shutdownResolved = false;
+        const shutdown = shutdownPluginManagementIPC(ipcMain).then(() => {
+          shutdownResolved = true;
+        });
+        await flush();
+        expect(shutdownResolved).toBe(false);
+
+        parked.resolve({ status: "valid", pluginId: "@a/b", version: "1" });
+        await shutdown;
+        expect(await Promise.all(settled)).toEqual([
+          ...Array(MAX_CONCURRENT_INSPECTS).fill("ok"),
+          "rejected",
+          "rejected",
+        ]);
+        expect(inspect).toHaveBeenCalledTimes(MAX_CONCURRENT_INSPECTS);
+      });
+
       it("drains the in-flight install and refuses the one queued behind it", async () => {
         const parked = deferred();
         const install = vi

@@ -7,6 +7,7 @@ import log from "electron-log";
 import { linkDevFolder } from "./dev/linkDevFolder";
 import { confirmPluginInstall } from "./install/confirmPluginInstall";
 import {
+  inspectPluginZip,
   installPluginFromZip,
   makeInstallDeps,
 } from "./install/installPluginFromZip";
@@ -15,9 +16,12 @@ import {
   drain as drainOperationQueue,
   enqueue,
 } from "./install/installQueue";
+import { createLimiter } from "./install/limitConcurrency";
 
 import type { PluginManifest } from "@lore-vcs/desktop-plugins-sdk";
 import type {
+  PluginMgmtInspectArgs,
+  PluginMgmtInspectResult,
   PluginMgmtInstallArgs,
   PluginMgmtInstallProgressPayload,
   PluginMgmtInstallResult,
@@ -58,10 +62,18 @@ export interface PluginManagementIPCOptions {
     sender: Electron.WebContents | undefined
   ) => Promise<PluginMgmtInstallResult>;
   // Injectable for the same reason: the real link flow opens a native dialog.
+  inspect?: (args: PluginMgmtInspectArgs) => Promise<PluginMgmtInspectResult>;
   linkDev?: (
     sender: Electron.WebContents | undefined
   ) => Promise<PluginMgmtLinkDevResult>;
 }
+
+export const MAX_CONCURRENT_INSPECTS = 2;
+export const MAX_PENDING_INSPECTS = 16;
+const inspectLimiter = createLimiter(
+  MAX_CONCURRENT_INSPECTS,
+  MAX_PENDING_INSPECTS
+);
 
 const INVALID_PLUGIN_ID = "Invalid plugin id";
 const MAX_PLUGIN_ID_LENGTH = 256;
@@ -96,6 +108,7 @@ const MANAGEMENT_CHANNELS = [
   ipcEvent.PLUGIN_MGMT_DISABLE,
   ipcEvent.PLUGIN_MGMT_UNINSTALL,
   ipcEvent.PLUGIN_MGMT_INSTALL,
+  ipcEvent.PLUGIN_MGMT_INSPECT,
   ipcEvent.PLUGIN_MGMT_README,
   ipcEvent.PLUGIN_MGMT_REVEAL,
   ipcEvent.PLUGIN_MGMT_LINK_DEV,
@@ -117,6 +130,14 @@ export function initPluginManagementIPC(
         makeInstallDeps(runtime, (request) =>
           confirmPluginInstall(sender, request)
         )
+      ));
+
+  const inspect =
+    options?.inspect ??
+    ((args: PluginMgmtInspectArgs) =>
+      inspectPluginZip(
+        args,
+        makeInstallDeps(runtime, () => Promise.resolve(false))
       ));
 
   const linkDev =
@@ -154,6 +175,12 @@ export function initPluginManagementIPC(
   // Forwarded unchanged: the installer re-validates the args from scratch.
   register(ipcMain, ipcEvent.PLUGIN_MGMT_INSTALL, (args, event) =>
     enqueue(() => install(args as PluginMgmtInstallArgs, event?.sender))
+  );
+
+  // Not queued behind installs: it only reads, in its own temp dir. The
+  // limiter keeps a large batch of drops from extracting every zip at once.
+  register(ipcMain, ipcEvent.PLUGIN_MGMT_INSPECT, (args) =>
+    inspectLimiter.run(() => inspect(args as PluginMgmtInspectArgs))
   );
 
   // No argument: main opens its own dialog, so a renderer path is ignored,
@@ -240,18 +267,21 @@ export async function shutdownPluginManagementIPC(
   }
   // Only after the handlers are gone, so nothing can enqueue while we drain.
   closeOperationQueue();
-  await drainWithTimeout();
+  inspectLimiter.close();
+  await drainWithTimeout(
+    Promise.all([drainOperationQueue(), inspectLimiter.drain()])
+  );
 }
 
 // Warns rather than rejects on timeout: a stuck operation must not stop the
 // rest of the shutdown sequence from running.
-async function drainWithTimeout(): Promise<void> {
+async function drainWithTimeout(drained: Promise<unknown>): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), DRAIN_TIMEOUT_MS);
   });
   const outcome = await Promise.race([
-    drainOperationQueue().then(() => "drained" as const),
+    drained.then(() => "drained" as const),
     timedOut,
   ]).finally(() => {
     if (timer) clearTimeout(timer);

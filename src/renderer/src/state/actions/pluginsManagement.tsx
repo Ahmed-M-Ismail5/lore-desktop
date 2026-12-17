@@ -12,11 +12,19 @@ import {
 import {
   closeInstallModal,
   setInstallRunning,
+  stageInstallFiles,
 } from "../slices/pluginsScreenSlice";
 
-import type { IPluginListResult } from "../slices/pluginsScreenSlice";
+import type {
+  IPluginListResult,
+  StagedInstallInput,
+} from "../slices/pluginsScreenSlice";
 import type { RootState } from "../store";
-import type { PluginMgmtInstallArgs } from "@shared/plugins/pluginManagementIpc";
+import type {
+  PluginMgmtInspectArgs,
+  PluginMgmtInspectResult,
+  PluginMgmtInstallArgs,
+} from "@shared/plugins/pluginManagementIpc";
 
 // ipcRenderer.invoke wraps every main-side rejection as
 // "Error invoking remote method '<channel>': Error: <msg>"; the UI only
@@ -157,40 +165,98 @@ export const installPlugin = createAsyncThunk<
   }
 });
 
-const nextStagedInstall = (getState: () => RootState) =>
-  getState().pluginsScreen.install.items.find(
-    (item) => item.status === "staged"
-  );
+// Keyed by installId so the slice can find the row; main's own concurrency
+// limit bounds how many run at once.
+export const inspectStagedPlugin = createAsyncThunk<
+  PluginMgmtInspectResult,
+  PluginMgmtInspectArgs & { installId: string },
+  ThunkConfig
+>("pluginsScreen/inspect", async (args, { rejectWithValue }) => {
+  try {
+    return await window.api.pluginMgmtInspect({
+      zipPath: args.zipPath,
+      origin: args.origin,
+    });
+  } catch (error) {
+    return rejectWithValue(toBareErrorMessage(error));
+  }
+});
 
-// Installs one file at a time, re-reading the queue each turn so a file the
-// user removes while waiting is skipped. One failure does not stop the rest;
-// the modal only closes itself when every row ended up installed.
+const INSPECT_BATCH_SIZE = 4;
+
+// Stages the files, then validates each picked zip right away so problems
+// show before the user presses Install. Dropped zips are checked at install.
+export const stageAndInspectFiles = createAsyncThunk<
+  void,
+  StagedInstallInput[],
+  { state: RootState }
+>("pluginsScreen/stageAndInspect", async (inputs, { dispatch, getState }) => {
+  dispatch(stageInstallFiles(inputs));
+  const ids = new Set(inputs.map((input) => input.installId));
+  const pending = getState().pluginsScreen.install.items.filter(
+    (item) => item.status === "validating" && ids.has(item.installId)
+  );
+  // Submitted in small waves so main's pending cap is never reached.
+  for (let at = 0; at < pending.length; at += INSPECT_BATCH_SIZE) {
+    await Promise.all(
+      pending.slice(at, at + INSPECT_BATCH_SIZE).map((item) =>
+        dispatch(
+          inspectStagedPlugin({
+            installId: item.installId,
+            zipPath: item.path,
+            origin: item.origin,
+          })
+        )
+      )
+    );
+  }
+});
+
+const stagedItems = (getState: () => RootState) =>
+  getState().pluginsScreen.install.items;
+
+// Installs only the rows that were ready when the user clicked, one at a time,
+// re-reading the queue each turn so a row removed while waiting is skipped. A
+// row that finishes validating mid-batch was never reviewed, so it is left for
+// another click. One failure does not stop the rest. The modal closes itself
+// when every attempted row installed and nothing else is validating or ready:
+// refused, invalid and cancelled rows do not hold it open, a failed install does.
 export const installStagedFiles = createAsyncThunk<
   void,
   void,
   { state: RootState }
 >("pluginsScreen/installStaged", async (_, { dispatch, getState }) => {
   dispatch(setInstallRunning(true));
+  const queue = stagedItems(getState)
+    .filter((item) => item.status === "staged")
+    .map((item) => item.installId);
+  let installed = 0;
+  let failed = 0;
   try {
-    for (
-      let item = nextStagedInstall(getState);
-      item;
-      item = nextStagedInstall(getState)
-    ) {
-      await dispatch(
+    for (const installId of queue) {
+      const item = stagedItems(getState).find(
+        (row) => row.installId === installId && row.status === "staged"
+      );
+      if (!item) continue;
+      const action = await dispatch(
         installPlugin({
           zipPath: item.path,
           origin: item.origin,
           installId: item.installId,
+          ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
         })
       );
+      if (installPlugin.rejected.match(action)) failed += 1;
+      else if (action.payload.status === "installed") installed += 1;
     }
   } finally {
     dispatch(setInstallRunning(false));
   }
 
-  const { items } = getState().pluginsScreen.install;
-  if (items.length > 0 && items.every((item) => item.status === "installed")) {
+  const leftover = stagedItems(getState).some(
+    (item) => item.status === "validating" || item.status === "staged"
+  );
+  if (installed > 0 && failed === 0 && !leftover) {
     dispatch(closeInstallModal());
   }
 });

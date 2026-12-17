@@ -19,6 +19,7 @@ import {
 import {
   installStagedFiles,
   linkDevPlugin,
+  stageAndInspectFiles,
   toBareErrorMessage,
 } from "@renderer/state/actions/pluginsManagement";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
@@ -27,7 +28,6 @@ import {
   closeInstallModal,
   removeStagedInstall,
   setInstallError,
-  stageInstallFiles,
 } from "@renderer/state/slices/pluginsScreenSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { ellipsisStyle } from "@renderer/theme/styles";
@@ -152,6 +152,34 @@ const StagedInstallRow = memo(function StagedInstallRow({
   );
 
   switch (item.status) {
+    case "validating":
+      return (
+        <div css={stagedRowStyle} data-testid="staged-install-row">
+          <div css={stagedMainStyle}>
+            <Text variant="listMD" css={ellipsisStyle}>
+              {item.fileName}
+            </Text>
+            <Text variant="listSM" css={stagedMetaStyle}>
+              {t("plugins.install.phase.validating")}
+            </Text>
+          </div>
+          {removeButton}
+        </div>
+      );
+    case "invalid":
+      return (
+        <div css={stagedRowStyle} data-testid="staged-install-row">
+          <div css={stagedMainStyle}>
+            <Text variant="listMD" css={ellipsisStyle}>
+              {item.fileName}
+            </Text>
+            <Text variant="listSM" css={errorStyle}>
+              {item.error ?? ""}
+            </Text>
+          </div>
+          {removeButton}
+        </div>
+      );
     case "staged":
       return (
         <div css={stagedRowStyle} data-testid="staged-install-row">
@@ -159,6 +187,20 @@ const StagedInstallRow = memo(function StagedInstallRow({
             <Text variant="listMD" css={ellipsisStyle}>
               {item.fileName}
             </Text>
+            {item.pluginId && item.version && (
+              <Text variant="listSM" css={stagedMetaStyle}>
+                {item.existingVersion
+                  ? t("plugins.install.readyReplaces", {
+                      id: item.pluginId,
+                      version: item.version,
+                      existing: item.existingVersion,
+                    })
+                  : t("plugins.install.ready", {
+                      id: item.pluginId,
+                      version: item.version,
+                    })}
+              </Text>
+            )}
             {item.size !== null && (
               <Text variant="listSM" css={stagedMetaStyle}>
                 {formatFileSize(item.size)}
@@ -296,7 +338,7 @@ export const InstallPluginModalConnected = () => {
     if (result.canceled || !result.path) return;
 
     dispatch(
-      stageInstallFiles([
+      stageAndInspectFiles([
         {
           installId: crypto.randomUUID(),
           path: result.path,
@@ -329,7 +371,7 @@ export const InstallPluginModalConnected = () => {
       const files = Array.from(event.dataTransfer.files);
       if (files.length === 0) return;
       dispatch(
-        stageInstallFiles(
+        stageAndInspectFiles(
           files.map((file) => ({
             installId: crypto.randomUUID(),
             path: window.electron.webUtils.getPathForFile(file),

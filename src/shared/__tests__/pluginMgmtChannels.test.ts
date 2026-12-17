@@ -25,7 +25,7 @@ const scopedMembers = Object.keys(ipcEvent).filter(
 
 // 11 PLUGIN_MGMT_* + PLUGIN_RENDERER_ENTRY + PLUGIN_RENDERER_ENTRY_REGISTERED.
 // A wrong prefix filter would otherwise let every it.each case vanish.
-const EXPECTED_SCOPED_COUNT = 13;
+const EXPECTED_SCOPED_COUNT = 14;
 
 describe("ipcEvent channel contract", () => {
   it("every ipcEvent value is unique", () => {

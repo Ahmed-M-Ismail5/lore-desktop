@@ -52,6 +52,7 @@ const DEVTOOL: PluginRecord = {
 let api: {
   openFile: ReturnType<typeof vi.fn>;
   pluginMgmtInstall: ReturnType<typeof vi.fn>;
+  pluginMgmtInspect: ReturnType<typeof vi.fn>;
   pluginMgmtList: ReturnType<typeof vi.fn>;
   pluginMgmtLinkDev: ReturnType<typeof vi.fn>;
 };
@@ -85,6 +86,9 @@ beforeEach(() => {
     openFile: vi.fn(() => Promise.resolve({ canceled: true, path: null })),
     pluginMgmtInstall: vi.fn(() =>
       Promise.resolve({ status: "installed", pluginId: "p" })
+    ),
+    pluginMgmtInspect: vi.fn(() =>
+      Promise.resolve({ status: "valid", pluginId: "p", version: "1.0.0" })
     ),
     pluginMgmtList: vi.fn(() => Promise.resolve([])),
     pluginMgmtLinkDev: vi.fn(() =>
@@ -170,6 +174,11 @@ const items = (store: Store) => store.getState().pluginsScreen.install.items;
 const makeFile = (name: string, size = 10) =>
   new File([new Uint8Array(size)], name, { type: "application/zip" });
 
+const pick = async (filePath: string) => {
+  api.openFile.mockResolvedValue({ canceled: false, path: filePath });
+  fireEvent.click(await findBrowse());
+};
+
 const drop = (zone: HTMLElement, files: File[]) =>
   fireEvent.drop(zone, { dataTransfer: { files } });
 
@@ -216,6 +225,7 @@ describe("InstallPluginModalConnected", () => {
         status: "staged",
       },
     ]);
+    expect(api.pluginMgmtInspect).not.toHaveBeenCalled();
     expect(items(store)[0].installId).not.toBe(items(store)[1].installId);
 
     const rows = await screen.findAllByTestId("staged-install-row");
@@ -224,6 +234,67 @@ describe("InstallPluginModalConnected", () => {
     expect(within(rows[0]).getByText("2.0 KB")).toBeTruthy();
     expect((await findInstall()).disabled).toBe(false);
     expect(api.pluginMgmtInstall).not.toHaveBeenCalled();
+  });
+
+  it("shows the validation error on an invalid row and keeps Install disabled", async () => {
+    api.pluginMgmtInspect.mockResolvedValue({
+      status: "invalid",
+      error: "The zip does not contain a plugin manifest",
+    });
+    const store = makeStore();
+    renderModal(store);
+
+    await pick("/picked/bad.zip");
+
+    expect(
+      await screen.findByText("The zip does not contain a plugin manifest")
+    ).toBeTruthy();
+    expect(items(store)[0].status).toBe("invalid");
+    expect((await findInstall()).disabled).toBe(true);
+  });
+
+  it("shows the plugin id and version on a valid row", async () => {
+    api.pluginMgmtInspect.mockResolvedValue({
+      status: "valid",
+      pluginId: "@acme/demo",
+      version: "1.2.3",
+    });
+    renderModal(makeStore());
+
+    await pick("/picked/ok.zip");
+
+    expect(await screen.findByText("@acme/demo v1.2.3")).toBeTruthy();
+    await waitFor(async () =>
+      expect((await findInstall()).disabled).toBe(false)
+    );
+  });
+
+  it("says what a valid row replaces", async () => {
+    api.pluginMgmtInspect.mockResolvedValue({
+      status: "valid",
+      pluginId: "@acme/demo",
+      version: "1.2.3",
+      existingVersion: "1.0.0",
+    });
+    renderModal(makeStore());
+
+    await pick("/picked/ok.zip");
+
+    expect(
+      await screen.findByText("@acme/demo v1.2.3, replaces v1.0.0")
+    ).toBeTruthy();
+  });
+
+  it("shows validating while inspection is pending and keeps Install disabled", async () => {
+    api.pluginMgmtInspect.mockImplementation(() => new Promise(() => {}));
+    renderModal(makeStore());
+
+    await pick("/picked/slow.zip");
+
+    expect(
+      await screen.findByText(i18n.t("plugins.install.phase.validating"))
+    ).toBeTruthy();
+    expect((await findInstall()).disabled).toBe(true);
   });
 
   it("refuses a non-zip drop with the explanation and keeps Install disabled", async () => {
@@ -309,7 +380,7 @@ describe("InstallPluginModalConnected", () => {
     expect(options.filters?.[0].extensions).toEqual(["zip"]);
     expect(options.filters?.[0].name).toBe(i18n.t("plugins.install.filter"));
 
-    await waitFor(() => expect(items(store)).toHaveLength(1));
+    await waitFor(() => expect(items(store)[0]?.status).toBe("staged"));
     expect(items(store)[0]).toMatchObject({
       path: "/Users/me/Downloads/picked.zip",
       fileName: "picked.zip",

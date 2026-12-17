@@ -9,26 +9,38 @@ export interface PickedPaths {
   record(filePath: string): void;
   has(filePath: string): boolean;
   consume(filePath: string): void;
+  // Binds a fingerprint main computed in a successful preview to a picked path.
+  issue(filePath: string, fingerprint: string): void;
+  isIssued(filePath: string, fingerprint: string): boolean;
 }
 
 // Bounded so repeated picking cannot grow the set forever; 32 is far more
 // than one session needs.
 export const PICKED_PATHS_LIMIT = 32;
 
+const ISSUED_PER_PATH_LIMIT = 8;
+
 export function createPickedPaths(limit = PICKED_PATHS_LIMIT): PickedPaths {
   // Null-prototype: keys are user-chosen filesystem paths.
   const members: Record<string, true> = Object.create(null);
   const order: string[] = [];
+  // Several fingerprints per path: a stale inspection finishing late must not
+  // displace the one the newer ready row was shown with.
+  const issued: Record<string, string[]> = Object.create(null);
 
   return {
     record(filePath) {
-      // Re-picking an already-known path counts as fresh for eviction.
+      // Re-picking counts as fresh for eviction; the issued fingerprint is kept
+      // so the staged preview stays installable (install re-checks the bytes).
       if (members[filePath]) order.splice(order.indexOf(filePath), 1);
       members[filePath] = true;
       order.push(filePath);
       while (order.length > limit) {
         const oldest = order.shift();
-        if (oldest !== undefined) delete members[oldest];
+        if (oldest !== undefined) {
+          delete members[oldest];
+          delete issued[oldest];
+        }
       }
     },
     has(filePath) {
@@ -37,8 +49,19 @@ export function createPickedPaths(limit = PICKED_PATHS_LIMIT): PickedPaths {
     consume(filePath) {
       if (!members[filePath]) return;
       delete members[filePath];
+      delete issued[filePath];
       const at = order.indexOf(filePath);
       if (at >= 0) order.splice(at, 1);
+    },
+    issue(filePath, fingerprint) {
+      if (!members[filePath]) return;
+      const list = (issued[filePath] ??= []);
+      if (list.includes(fingerprint)) return;
+      list.push(fingerprint);
+      if (list.length > ISSUED_PER_PATH_LIMIT) list.shift();
+    },
+    isIssued(filePath, fingerprint) {
+      return !!members[filePath] && !!issued[filePath]?.includes(fingerprint);
     },
   };
 }

@@ -6,6 +6,7 @@ import { createSlice } from "@reduxjs/toolkit";
 import {
   disablePlugin,
   enablePlugin,
+  inspectStagedPlugin,
   installPlugin,
   linkDevPlugin,
   loadPlugins,
@@ -24,9 +25,14 @@ import type { PluginRecord } from "@shared/plugins/pluginRecord";
 
 export type PluginsListStatus = "idle" | "loading" | "loaded" | "error";
 
-// "refused" is decided at staging time (not a .zip).
+// "refused" is decided at staging time (not a .zip). "validating" is a picked
+// zip awaiting main's inspection; "staged" means it passed (or, for a drop,
+// that main validates it at install time) and can be installed, "invalid"
+// that it did not.
 export type StagedInstallStatus =
+  | "validating"
   | "staged"
+  | "invalid"
   | "refused"
   | "installing"
   | "installed"
@@ -42,9 +48,14 @@ export interface IStagedInstall {
   status: StagedInstallStatus;
   phase?: PluginMgmtInstallPhase;
   percent?: number;
-  // For "refused" this is the i18n key; for "failed" the bare message.
+  // For "refused" this is the i18n key; for "invalid" and "failed" the bare
+  // message.
   error?: string;
   pluginId?: string;
+  // Set by inspection of a valid zip.
+  version?: string;
+  existingVersion?: string;
+  fingerprint?: string;
 }
 
 export type StagedInstallInput = Omit<IStagedInstall, "status">;
@@ -239,15 +250,33 @@ const pluginsScreenSlice = createSlice({
       if (state.install.running) return;
       state.install.error = null;
       for (const input of action.payload) {
-        if (state.install.items.some((item) => item.path === input.path)) {
-          continue;
+        const existing = state.install.items.findIndex(
+          (item) => item.path === input.path
+        );
+        if (existing >= 0) {
+          const { status } = state.install.items[existing];
+          // A failed row's fingerprint is stale; a fresh pick must re-inspect.
+          const replaceable =
+            input.origin === "picker" &&
+            (status === "invalid" || status === "failed");
+          if (!replaceable) continue;
+          state.install.items.splice(existing, 1);
         }
         const accepted = input.path !== "" && isZipPath(input.path);
-        state.install.items.push(
-          accepted
-            ? { ...input, status: "staged" }
-            : { ...input, status: "refused", error: REFUSED_INSTALL_KEY }
-        );
+        if (!accepted) {
+          state.install.items.push({
+            ...input,
+            status: "refused",
+            error: REFUSED_INSTALL_KEY,
+          });
+          continue;
+        }
+        // Main inspects only picker paths: a drop path is the renderer's own
+        // claim, so a drop is validated at install, behind main's confirmation.
+        state.install.items.push({
+          ...input,
+          status: input.origin === "picker" ? "validating" : "staged",
+        });
       }
     },
     removeStagedInstall: (state, action: PayloadAction<string>) => {
@@ -395,6 +424,29 @@ const pluginsScreenSlice = createSlice({
     // setInstallError puts picker failures: inline in the modal.
     builder.addMatcher(linkDevPlugin.rejected.match, (state, action) => {
       state.install.error = action.payload ?? action.error.message ?? null;
+    });
+
+    builder.addMatcher(inspectStagedPlugin.fulfilled.match, (state, action) => {
+      const item = findStagedInstall(state, action.meta.arg.installId);
+      if (item?.status !== "validating") return;
+      const result = action.payload;
+      if (result.status === "invalid") {
+        item.status = "invalid";
+        item.error = result.error;
+        return;
+      }
+      item.status = "staged";
+      item.pluginId = result.pluginId;
+      item.version = result.version;
+      item.existingVersion = result.existingVersion;
+      item.fingerprint = result.fingerprint;
+    });
+
+    builder.addMatcher(inspectStagedPlugin.rejected.match, (state, action) => {
+      const item = findStagedInstall(state, action.meta.arg.installId);
+      if (item?.status !== "validating") return;
+      item.status = "invalid";
+      item.error = action.payload ?? action.error.message;
     });
 
     // Each attempt starts a fresh bar: percent and phase from a previous

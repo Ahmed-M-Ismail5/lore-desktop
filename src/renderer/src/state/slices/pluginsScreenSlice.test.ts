@@ -626,6 +626,34 @@ describe("pluginsScreenSlice", () => {
     );
   });
 
+  it("sends a picked zip to inspection and stages a dropped one directly", () => {
+    const base = { size: 1, path: "", fileName: "" };
+    const picked = {
+      ...base,
+      installId: "p",
+      path: "/tmp/p.zip",
+      fileName: "p.zip",
+      origin: "picker" as const,
+    };
+    const dropped = {
+      ...base,
+      installId: "d",
+      path: "/tmp/d.zip",
+      fileName: "d.zip",
+      origin: "drop" as const,
+    };
+    tester(
+      withInstall({ items: [] }),
+      stageInstallFiles([picked, dropped]),
+      withInstall({
+        items: [
+          { ...picked, status: "validating" },
+          { ...dropped, status: "staged" },
+        ],
+      })
+    );
+  });
+
   it("ignores staging while the queue is running", () => {
     const state = withInstall({ running: true });
     tester(

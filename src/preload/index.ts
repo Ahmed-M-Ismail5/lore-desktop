@@ -48,6 +48,8 @@ import type {
 import type {
   PluginMgmtChangedPayload,
   PluginMgmtInstallArgs,
+  PluginMgmtInspectArgs,
+  PluginMgmtInspectResult,
   PluginMgmtInstallProgressPayload,
   PluginMgmtInstallResult,
   PluginMgmtLinkDevResult,
@@ -248,6 +250,9 @@ export interface Api {
   pluginMgmtEnable(pluginId: string): Promise<void>;
   pluginMgmtDisable(pluginId: string): Promise<void>;
   pluginMgmtUninstall(pluginId: string): Promise<void>;
+  pluginMgmtInspect(
+    args: PluginMgmtInspectArgs
+  ): Promise<PluginMgmtInspectResult>;
   pluginMgmtInstall(
     args: PluginMgmtInstallArgs
   ): Promise<PluginMgmtInstallResult>;
@@ -497,6 +502,8 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_DISABLE, pluginId),
   pluginMgmtUninstall: (pluginId) =>
     ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_UNINSTALL, pluginId),
+  pluginMgmtInspect: (args) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_INSPECT, args),
   pluginMgmtInstall: (args) =>
     ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_INSTALL, args),
   pluginMgmtReadme: (pluginId) =>

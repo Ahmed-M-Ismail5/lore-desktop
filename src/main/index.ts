@@ -91,7 +91,12 @@ import {
   initDescriptionImageIPC,
   shutdownDescriptionImageIPC,
 } from "./lore/descriptionImage";
-import { initLoreIPC, shutdownLoreIPC } from "./lore/lore";
+import {
+  beginHandleShutdown,
+  drainHandleClosesWithin,
+  initLoreIPC,
+  shutdownLoreIPC,
+} from "./lore/lore";
 import { createLoreBranchPushSubscription } from "./lore/loreBranchPushes";
 import { shutdownLoreWorker } from "./lore/loreWorkerManager";
 import { buildApplicationMenu } from "./menu";
@@ -1112,6 +1117,7 @@ app
   });
 
 setupShutDown(app, async () => {
+  beginHandleShutdown();
   unregisterOpenInstance(process.pid);
   // Before shutdownPlugins: the management handlers call into the runtime, so
   // they must stop accepting invokes while it is still alive. Awaited because
@@ -1124,10 +1130,13 @@ setupShutDown(app, async () => {
   // Before shutdownDbIPC: a consent save still accepted would hit a closed
   // database. After the plugins, whose records go to the journal, not the DB.
   observabilityHooks?.beforeDatabaseClose();
-  const [branchPushesIdle, vfsTypeReadsIdle] = await Promise.all([
-    branchPushes.closeWithin(QUIT_CLOSE_CAP_MS),
-    closeVfsTypeReadsWithin(QUIT_CLOSE_CAP_MS),
-  ]);
+  const [branchPushesDrained, handleClosesDrained, vfsTypeReadsIdle] =
+    await Promise.all([
+      branchPushes.closeWithin(QUIT_CLOSE_CAP_MS),
+      drainHandleClosesWithin(QUIT_CLOSE_CAP_MS),
+      closeVfsTypeReadsWithin(QUIT_CLOSE_CAP_MS),
+    ]);
+  const branchPushesIdle = branchPushesDrained && handleClosesDrained;
   await Promise.all([
     callAsync(shutdownFsIPC),
     callAsync(shutdownDescriptionImageIPC),

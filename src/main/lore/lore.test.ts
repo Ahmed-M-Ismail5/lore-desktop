@@ -16,6 +16,8 @@ import {
   INSTANCE_COMMAND_INACTIVITY_TIMEOUT_MS,
   initLoreIPC,
   shutdownLoreIPC,
+  beginHandleShutdown,
+  drainHandleClosesWithin,
 } from "./lore";
 import {
   __resetOwnLoreActivityForTests,
@@ -284,23 +286,21 @@ describe("initLoreIPC", () => {
   });
 
   describe("credential-store changes recycle the long-lived workers", () => {
-    it.each([
-      "authLoginInteractive",
-      "authLoginWithToken",
-      "authLogout",
-      "authClear",
-    ])("recycles the workers after %s", async (loreLibCall) => {
-      vi.mocked(lore)[loreLibCall] = vi.fn().mockReturnValue({
-        asyncIter: () => asyncIterFromEvents([]),
-      });
+    it.each(["authLoginInteractive", "authLoginWithToken", "authLogout"])(
+      "recycles the workers after %s",
+      async (loreLibCall) => {
+        vi.mocked(lore)[loreLibCall] = vi.fn().mockReturnValue({
+          asyncIter: () => asyncIterFromEvents([]),
+        });
 
-      await handler(
-        makeIpcEvent(),
-        makeArgs({ loreLibCall: loreLibCall as never })
-      );
+        await handler(
+          makeIpcEvent(),
+          makeArgs({ loreLibCall: loreLibCall as never })
+        );
 
-      expect(recycleWorkersMock).toHaveBeenCalledTimes(1);
-    });
+        expect(recycleWorkersMock).toHaveBeenCalledTimes(1);
+      }
+    );
 
     // A failed login can still have written a token.
     it("recycles even when the login stream throws", async () => {
@@ -761,6 +761,15 @@ describe("initLoreIPC", () => {
     });
   });
 
+  it("rejects a missing payload", async () => {
+    const event = makeIpcEvent();
+    for (const payload of [null, undefined]) {
+      await expect(
+        handler(event, payload as unknown as InvokeArguments)
+      ).rejects.toThrow("Invalid lore method");
+    }
+  });
+
   it("throws on missing loreLibCall", async () => {
     const event = makeIpcEvent();
     const args = makeArgs({
@@ -769,6 +778,15 @@ describe("initLoreIPC", () => {
 
     await expect(handler(event, args)).rejects.toThrow("Invalid lore method");
   });
+
+  it.each([undefined, null])(
+    "rejects a %s payload through the single handler path",
+    async (payload) => {
+      await expect(
+        handler(makeIpcEvent(), payload as unknown as InvokeArguments)
+      ).rejects.toThrow("Invalid lore method");
+    }
+  );
 
   describe("command allow-list", () => {
     let onCommandStart: ReturnType<typeof vi.fn>;
@@ -3199,6 +3217,560 @@ describe("initLoreIPC — command and repository gate", () => {
         ),
       ];
       expect(dispatched).toEqual([remoteStore]);
+    });
+  });
+
+  describe("handle ownership", () => {
+    const call = (name: string, loreLibArgs: unknown): InvokeArguments =>
+      makeArgs({
+        commandId: `cmd-${name}-${nextViewId++}`,
+        loreLibCall: name as InvokeArguments["loreLibCall"],
+        repositoryPath: "",
+        loreLibArgs,
+      });
+
+    const opens = (tag: LoreEventTag, handleId: number) =>
+      vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag, data: { handleId } },
+            { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+          ]),
+      });
+
+    const remoteStore = {
+      inMemory: true,
+      hasRemoteConfig: true,
+      remoteConfig: { remoteUrl: "lores://server.example/team/game" },
+    };
+
+    it.each([
+      ["storageClose", { handle: { handleId: 41 } }],
+      ["storageGet", { handle: { handleId: 41 }, items: [] }],
+      ["revisionTreeLoad", { store: { handleId: 41 }, repository: "r" }],
+      ["revisionTreeListChildren", { handle: { handleId: 41 } }],
+      ["revisionTreeClose", { handle: { handleId: 41 } }],
+      ["revisionTreeNodeInfo", { handle: { handleId: 41 }, nodeId: 1 }],
+      ["revisionTreeResolvePath", { handle: { handleId: 41 }, path: "a" }],
+      ["storageClose", {}],
+    ])("refuses %s on a handle its caller did not open", async (name, a) => {
+      const sdkCall = completes();
+      (vi.mocked(lore) as unknown as Record<string, unknown>)[name] = sdkCall;
+
+      await expect(mount()(makeIpcEvent(), call(name, a))).rejects.toThrow(
+        "Invalid lore handle"
+      );
+
+      expectNothingStarted(sdkCall);
+      delete (vi.mocked(lore) as unknown as Record<string, unknown>)[name];
+    });
+
+    it("serves the caller that opened a store and refuses another", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 77);
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+
+      await handler(owner, call("storageOpen", remoteStore));
+
+      const get = completes();
+      vi.mocked(lore).storageGet = get;
+      await handler(owner, call("storageGet", { handle: { handleId: 77 } }));
+      expect(get).toHaveBeenCalledTimes(1);
+
+      await expect(
+        handler(
+          makeIpcEvent(),
+          call("storageGet", { handle: { handleId: 77 } })
+        )
+      ).rejects.toThrow("Invalid lore handle");
+      expect(get).toHaveBeenCalledTimes(1);
+      delete vi.mocked(lore).storageGet;
+    });
+
+    it("does not let a store handle stand in for a tree handle", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 78);
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+
+      await expect(
+        handler(
+          owner,
+          call("revisionTreeListChildren", { handle: { handleId: 78 } })
+        )
+      ).rejects.toThrow("Invalid lore handle");
+    });
+
+    it("closes a handle whose document navigated before the open event", async () => {
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      vi.mocked(lore).storageOpen = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.STORAGE_OPENED, data: { handleId: 88 } };
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const close = completes();
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const listeners: Record<string, () => void> = {};
+      const owner = makeIpcEvent();
+      Object.assign(owner.sender, {
+        once: (e: string, l: () => void) => void (listeners[e] = l),
+        on: (e: string, l: () => void) => void (listeners[e] = l),
+      });
+
+      const pending = handler(owner, call("storageOpen", remoteStore));
+      await vi.waitFor(() => expect(listeners["did-navigate"]).toBeDefined());
+      listeners["did-navigate"]();
+      release();
+      await pending;
+
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+      expect(close.mock.calls[0][1]).toEqual({ handle: { handleId: 88 } });
+      await expect(
+        handler(owner, call("storageGet", { handle: { handleId: 88 } }))
+      ).rejects.toThrow("Invalid lore handle");
+      delete vi.mocked(lore).storageClose;
+    });
+
+    it("holds the quit drain while a storageOpen has not returned a handle", async () => {
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      vi.mocked(lore).storageOpen = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const handler = mount(() => "");
+      const pending = handler(makeIpcEvent(), call("storageOpen", remoteStore));
+      await expect(drainHandleClosesWithin(20)).resolves.toBe(false);
+      release();
+      await pending;
+      await expect(drainHandleClosesWithin(1000)).resolves.toBe(true);
+    });
+
+    it("holds the quit drain while an explicit storageClose is running", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 92);
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      vi.mocked(lore).storageClose = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+      const pending = handler(
+        owner,
+        call("storageClose", { handle: { handleId: 92 } })
+      );
+      await expect(drainHandleClosesWithin(20)).resolves.toBe(false);
+      release();
+      await pending;
+      await expect(drainHandleClosesWithin(1000)).resolves.toBe(true);
+      delete vi.mocked(lore).storageClose;
+    });
+
+    it("revokes handles and refuses new handle calls at shutdown entry with the window alive", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 93);
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      vi.mocked(lore).storageGet = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const close = completes();
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+      const read = handler(
+        owner,
+        call("storageGet", { handle: { handleId: 93 } })
+      );
+      await vi.waitFor(() =>
+        expect(vi.mocked(lore).storageGet).toHaveBeenCalled()
+      );
+
+      beginHandleShutdown();
+      await expect(drainHandleClosesWithin(20)).resolves.toBe(false);
+      expect(close).not.toHaveBeenCalled();
+      await expect(
+        handler(owner, call("storageOpen", remoteStore))
+      ).rejects.toThrow("Invalid lore handle");
+
+      release();
+      await read;
+      await expect(drainHandleClosesWithin(1000)).resolves.toBe(true);
+      expect(close).toHaveBeenCalledTimes(1);
+      delete vi.mocked(lore).storageClose;
+      delete vi.mocked(lore).storageGet;
+    });
+
+    it("closes an issued handle when its document navigates", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 90);
+      const close = completes();
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const listeners: Record<string, () => void> = {};
+      const owner = makeIpcEvent();
+      Object.assign(owner.sender, {
+        once: (e: string, l: () => void) => void (listeners[e] = l),
+        on: (e: string, l: () => void) => void (listeners[e] = l),
+      });
+      await handler(owner, call("storageOpen", remoteStore));
+      expect(close).not.toHaveBeenCalled();
+
+      listeners["did-navigate"]();
+
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+      expect(close.mock.calls[0][1]).toEqual({ handle: { handleId: 90 } });
+      delete vi.mocked(lore).storageClose;
+    });
+
+    it("keeps the quit drain pending while a teardown close is held open", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 98);
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const close = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await held;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const listeners: Record<string, () => void> = {};
+      const owner = makeIpcEvent();
+      Object.assign(owner.sender, {
+        once: (e: string, l: () => void) => void (listeners[e] = l),
+        on: (e: string, l: () => void) => void (listeners[e] = l),
+      });
+      await handler(owner, call("storageOpen", remoteStore));
+      listeners["did-navigate"]();
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+
+      await expect(drainHandleClosesWithin(10)).resolves.toBe(false);
+      release();
+      await expect(drainHandleClosesWithin(1000)).resolves.toBe(true);
+      delete vi.mocked(lore).storageClose;
+    });
+
+    it("keeps the quit drain pending while a storageOpen stream is held open", async () => {
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.mocked(lore).storageOpen = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await held;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const handler = mount(() => "");
+      const pending = handler(makeIpcEvent(), call("storageOpen", remoteStore));
+      await vi.waitFor(() =>
+        expect(vi.mocked(lore).storageOpen).toHaveBeenCalled()
+      );
+
+      await expect(drainHandleClosesWithin(20)).resolves.toBe(false);
+      release();
+      await pending;
+      await expect(drainHandleClosesWithin(1000)).resolves.toBe(true);
+    });
+
+    it("keeps the quit drain pending while an explicit storageClose is held open", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 97);
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const close = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await held;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+      const closing = handler(
+        owner,
+        call("storageClose", { handle: { handleId: 97 } })
+      );
+      await vi.waitFor(() => expect(close).toHaveBeenCalled());
+
+      await expect(drainHandleClosesWithin(20)).resolves.toBe(false);
+      release();
+      await closing;
+      await expect(drainHandleClosesWithin(1000)).resolves.toBe(true);
+      delete vi.mocked(lore).storageClose;
+    });
+
+    it("keeps the quit drain pending while a close waits behind an active read", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 99);
+      let finishGet: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (finishGet = resolve));
+      vi.mocked(lore).storageGet = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const close = completes();
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const listeners: Record<string, () => void> = {};
+      const owner = makeIpcEvent();
+      Object.assign(owner.sender, {
+        once: (e: string, l: () => void) => void (listeners[e] = l),
+        on: (e: string, l: () => void) => void (listeners[e] = l),
+      });
+      await handler(owner, call("storageOpen", remoteStore));
+      const read = handler(
+        owner,
+        call("storageGet", { handle: { handleId: 99 } })
+      );
+      await vi.waitFor(() =>
+        expect(vi.mocked(lore).storageGet).toHaveBeenCalled()
+      );
+      listeners["did-navigate"]();
+      expect(close).not.toHaveBeenCalled();
+
+      await expect(drainHandleClosesWithin(20)).resolves.toBe(false);
+
+      finishGet();
+      await read;
+      await expect(drainHandleClosesWithin(1000)).resolves.toBe(true);
+      expect(close).toHaveBeenCalledTimes(1);
+      delete vi.mocked(lore).storageClose;
+      delete vi.mocked(lore).storageGet;
+    });
+
+    it("closes a handle whose explicit close failed after teardown", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 91);
+      let finishClose: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (finishClose = resolve));
+      const close = vi
+        .fn()
+        .mockReturnValueOnce({
+          asyncIter: async function* () {
+            await gate;
+            yield { tag: LoreEventTag.COMPLETE, data: { status: 1 } };
+          },
+        })
+        .mockReturnValue({
+          asyncIter: () =>
+            asyncIterFromEvents([
+              { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+            ]),
+        });
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const listeners: Record<string, () => void> = {};
+      const owner = makeIpcEvent();
+      Object.assign(owner.sender, {
+        once: (e: string, l: () => void) => void (listeners[e] = l),
+        on: (e: string, l: () => void) => void (listeners[e] = l),
+      });
+      await handler(owner, call("storageOpen", remoteStore));
+
+      const explicit = handler(
+        owner,
+        call("storageClose", { handle: { handleId: 91 } })
+      );
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+      listeners["did-navigate"]();
+      expect(close).toHaveBeenCalledTimes(1);
+      finishClose();
+      await explicit;
+
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+      expect(close.mock.calls[1][1]).toEqual({ handle: { handleId: 91 } });
+      delete vi.mocked(lore).storageClose;
+    });
+
+    it("holds storageClose until an in-flight storageGet settles", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 94);
+      let finishGet: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (finishGet = resolve));
+      vi.mocked(lore).storageGet = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const close = completes();
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const listeners: Record<string, () => void> = {};
+      const owner = makeIpcEvent();
+      Object.assign(owner.sender, {
+        once: (e: string, l: () => void) => void (listeners[e] = l),
+        on: (e: string, l: () => void) => void (listeners[e] = l),
+      });
+      await handler(owner, call("storageOpen", remoteStore));
+      const read = handler(
+        owner,
+        call("storageGet", { handle: { handleId: 94 } })
+      );
+      await vi.waitFor(() =>
+        expect(vi.mocked(lore).storageGet).toHaveBeenCalled()
+      );
+
+      listeners["did-navigate"]();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(close).not.toHaveBeenCalled();
+
+      finishGet();
+      await read;
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+      delete vi.mocked(lore).storageClose;
+      delete vi.mocked(lore).storageGet;
+    });
+
+    it("refuses storageClose while a tree loaded from the store is open", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 95);
+      vi.mocked(lore).revisionTreeLoad = opens(
+        LoreEventTag.REVISION_TREE_LOADED,
+        96
+      );
+      const close = completes();
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+      await handler(
+        owner,
+        call("revisionTreeLoad", { store: { handleId: 95 } })
+      );
+
+      await expect(
+        handler(owner, call("storageClose", { handle: { handleId: 95 } }))
+      ).rejects.toThrow("Invalid lore handle");
+      expect(close).not.toHaveBeenCalled();
+      delete vi.mocked(lore).storageClose;
+      delete vi.mocked(lore).revisionTreeLoad;
+    });
+
+    it("refuses storageClose when a pending load produces a tree while it waits", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 97);
+      let finishLoad: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (finishLoad = resolve));
+      vi.mocked(lore).revisionTreeLoad = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield {
+            tag: LoreEventTag.REVISION_TREE_LOADED,
+            data: { handleId: 98 },
+          };
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      const close = completes();
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+      const load = handler(
+        owner,
+        call("revisionTreeLoad", { store: { handleId: 97 } })
+      );
+      await vi.waitFor(() =>
+        expect(vi.mocked(lore).revisionTreeLoad).toHaveBeenCalled()
+      );
+      const closing = handler(
+        owner,
+        call("storageClose", { handle: { handleId: 97 } })
+      );
+      const refusal = expect(closing).rejects.toThrow("Invalid lore handle");
+
+      finishLoad();
+      await load;
+      await refusal;
+      expect(close).not.toHaveBeenCalled();
+      delete vi.mocked(lore).storageClose;
+      delete vi.mocked(lore).revisionTreeLoad;
+    });
+
+    it("refuses a second close of a handle already closing", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 93);
+      let finishClose: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (finishClose = resolve));
+      const close = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+      vi.mocked(lore).storageClose = close;
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+
+      const first = handler(
+        owner,
+        call("storageClose", { handle: { handleId: 93 } })
+      );
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+      await expect(
+        handler(owner, call("storageClose", { handle: { handleId: 93 } }))
+      ).rejects.toThrow("Invalid lore handle");
+      finishClose();
+      await first;
+      expect(close).toHaveBeenCalledTimes(1);
+      delete vi.mocked(lore).storageClose;
+    });
+
+    it("refuses a command whose document navigated while it was prepared", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 92);
+      vi.mocked(lore).storageClose = completes();
+      const get = completes();
+      vi.mocked(lore).storageGet = get;
+      const handler = mount(() => "");
+      const listeners: Record<string, () => void> = {};
+      const owner = makeIpcEvent();
+      Object.assign(owner.sender, {
+        once: (e: string, l: () => void) => void (listeners[e] = l),
+        on: (e: string, l: () => void) => void (listeners[e] = l),
+      });
+      await handler(owner, call("storageOpen", remoteStore));
+      writeViewFileMock.mockImplementationOnce(async () => {
+        listeners["did-navigate"]();
+        return "/tmp/lore-desktop-view-files/x.view";
+      });
+
+      const result = await handler(owner, {
+        ...call("storageGet", { handle: { handleId: 92 }, items: [] }),
+        viewRules: ["/Engine"],
+      });
+
+      expect(result.status).toBe(1);
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining("lost its handle before dispatch")
+      );
+      expect(get).not.toHaveBeenCalled();
+      expect(runInWorkerMock).not.toHaveBeenCalled();
+      delete vi.mocked(lore).storageClose;
+      delete vi.mocked(lore).storageGet;
+    });
+
+    it("forgets a handle once it is closed", async () => {
+      vi.mocked(lore).storageOpen = opens(LoreEventTag.STORAGE_OPENED, 79);
+      vi.mocked(lore).storageClose = completes();
+      const handler = mount(() => "");
+      const owner = makeIpcEvent();
+      await handler(owner, call("storageOpen", remoteStore));
+      await handler(owner, call("storageClose", { handle: { handleId: 79 } }));
+
+      await expect(
+        handler(owner, call("storageClose", { handle: { handleId: 79 } }))
+      ).rejects.toThrow("Invalid lore handle");
+      delete vi.mocked(lore).storageClose;
     });
   });
 

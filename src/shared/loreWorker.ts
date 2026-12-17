@@ -122,7 +122,6 @@ export function mutatesCredentials(args: InvokeArguments): boolean {
     case "authLoginInteractive":
     case "authLoginWithToken":
     case "authLogout":
-    case "authClear":
       return true;
     default:
       return false;

@@ -148,6 +148,16 @@ describe("lore-allowlist", () => {
     expect(isLoreCommandName(name)).toBe(false);
   });
 
+  it.each([
+    "fileObliterate",
+    "branchReset",
+    "revisionAmend",
+    "authClear",
+    "serviceStart",
+  ])("rejects the unused command %s", (name) => {
+    expect(isLoreCommandName(name)).toBe(false);
+  });
+
   it("accepts known lore commands", () => {
     expect(isLoreCommandName("branchList")).toBe(true);
     expect(isLoreCommandName("revisionHistory")).toBe(true);
@@ -191,6 +201,17 @@ describe("lore-allowlist", () => {
         .map(([name, where]) => `${name} (${where})`);
 
       expect(unlisted).toEqual([]);
+    });
+
+    it("lists no command the renderer does not invoke", () => {
+      const unused = LORE_COMMAND_NAMES.filter(
+        (name) => !Object.hasOwn(calls, name)
+      );
+      expect(unused).toEqual([]);
+    });
+
+    it("matches the renderer call sites exactly", () => {
+      expect([...LORE_COMMAND_NAMES].sort()).toEqual(Object.keys(calls).sort());
     });
   });
 });

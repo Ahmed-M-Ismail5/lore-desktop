@@ -73,9 +73,9 @@ const LONG_RUNNING_COMMANDS: Record<string, true> = Object.assign(
   WRITE_COMMANDS,
   { branchSwitch: true, revisionCommit: true },
   Object.fromEntries(
-    LORE_COMMAND_NAMES.filter((name) =>
-      /^(branchMerge|revisionRevert)/.test(name)
-    ).map((name) => [name, true])
+    LORE_COMMAND_NAMES.filter((name) => /^branchMerge/.test(name)).map(
+      (name) => [name, true]
+    )
   )
 );
 

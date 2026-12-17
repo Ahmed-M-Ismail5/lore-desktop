@@ -59,8 +59,6 @@ function isRendererTargetedCall(loreLibCall: string): boolean {
     case "repositoryInfo":
     case "repositoryList":
     case "revisionInfo":
-    case "authClear":
-    case "authList":
     case "authLocalUserInfo":
     case "authLoginInteractive":
     case "authLoginWithToken":
@@ -206,13 +204,11 @@ function assertReadOnlyStatus(
   }
 }
 
-// Credential-returning flags: authList.withToken and authLocalUserInfo.withAccessToken.
+// Credential-returning flag: authLocalUserInfo.withAccessToken.
 // Not withIdentityToken: the load and create flows need the event it emits;
 // lore.ts blanks the token in it instead (redactLoreEvent.ts).
 function tokenReturningFlags(loreLibCall: string): readonly string[] {
   switch (loreLibCall) {
-    case "authList":
-      return ["withToken"];
     case "authLocalUserInfo":
       return ["withAccessToken"];
     default:

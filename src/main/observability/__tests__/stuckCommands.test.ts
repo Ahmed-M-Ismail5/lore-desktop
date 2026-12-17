@@ -181,11 +181,11 @@ describe("stuck commands", () => {
     ]);
   });
 
-  it("stuck: treats merge, revert, switch and commit as long-running", () => {
+  it("stuck: treats merge, switch and commit as long-running", () => {
     const h = harness();
     for (const command of [
       "branchMergeStart",
-      "revisionRevert",
+      "branchMergeResolve",
       "branchSwitch",
       "revisionCommit",
       "fileStage",

@@ -491,9 +491,10 @@ describe("handles and cancel", () => {
       { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
     ]);
     const handler = mount();
+    const owner = makeIpcEvent();
 
     await handler(
-      makeIpcEvent(),
+      owner,
       makeArgs({
         commandId: "open-1",
         loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
@@ -510,7 +511,7 @@ describe("handles and cancel", () => {
     ]);
 
     await handler(
-      makeIpcEvent(),
+      owner,
       makeArgs({
         commandId: "close-1",
         loreLibCall: "storageClose" as InvokeArguments["loreLibCall"],
@@ -520,21 +521,89 @@ describe("handles and cancel", () => {
     expect(handles.list(loadedRoot)).toEqual([]);
   });
 
+  it("drops a handle from the registry when teardown closes it", async () => {
+    vi.mocked(lore).storageOpen = streams([
+      { tag: LoreEventTag.STORAGE_OPENED, data: { handleId: 12 } },
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const close = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    vi.mocked(lore).storageClose = close;
+    const listeners: Record<string, () => void> = {};
+    const sender = {
+      ...makeSender(),
+      once: (e: string, l: () => void) => void (listeners[e] = l),
+      on: (e: string, l: () => void) => void (listeners[e] = l),
+    };
+
+    await mount()(
+      makeIpcEvent(sender),
+      makeArgs({
+        commandId: "open-12",
+        loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
+        loreLibArgs: { repositoryPath: loadedRoot },
+      })
+    );
+    expect(handles.list(loadedRoot)).toHaveLength(1);
+
+    listeners["did-navigate"]();
+
+    await vi.waitFor(() => expect(handles.list(loadedRoot)).toEqual([]));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a handle in the registry when the teardown close fails", async () => {
+    vi.mocked(lore).storageOpen = streams([
+      { tag: LoreEventTag.STORAGE_OPENED, data: { handleId: 13 } },
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const close = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
+    ]);
+    vi.mocked(lore).storageClose = close;
+    const listeners: Record<string, () => void> = {};
+    const sender = {
+      ...makeSender(),
+      once: (e: string, l: () => void) => void (listeners[e] = l),
+      on: (e: string, l: () => void) => void (listeners[e] = l),
+    };
+
+    await mount()(
+      makeIpcEvent(sender),
+      makeArgs({
+        commandId: "open-13",
+        loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
+        loreLibArgs: { repositoryPath: loadedRoot },
+      })
+    );
+    listeners["did-navigate"]();
+
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(handles.list(loadedRoot)).toHaveLength(1);
+  });
+
   it("keeps the handle when storageClose fails", async () => {
-    handles.add({
-      handleId: 9,
-      kind: "store",
-      repositoryRoot: loadedRoot,
-      command: "storageOpen",
-      lane: "in-process",
-      openedAt: 0,
-    });
+    vi.mocked(lore).storageOpen = streams([
+      { tag: LoreEventTag.STORAGE_OPENED, data: { handleId: 9 } },
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
     vi.mocked(lore).storageClose = streams([
       { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
     ]);
+    const handler = mount();
+    const owner = makeIpcEvent();
+    await handler(
+      owner,
+      makeArgs({
+        commandId: "open-9",
+        loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
+        loreLibArgs: { repositoryPath: loadedRoot },
+      })
+    );
 
-    await mount()(
-      makeIpcEvent(),
+    await handler(
+      owner,
       makeArgs({
         loreLibCall: "storageClose" as InvokeArguments["loreLibCall"],
         loreLibArgs: { handle: { handleId: 9 } },

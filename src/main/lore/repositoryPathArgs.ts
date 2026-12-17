@@ -55,8 +55,6 @@ const NO_PATHS: CommandPathArgs = {};
 // are not paths and are deliberately absent.
 const PATH_ARG_SCHEMA = {
   // Auth calls name URLs and user ids, never paths.
-  authClear: NO_PATHS,
-  authList: NO_PATHS,
   authLocalUserInfo: NO_PATHS,
   authLoginInteractive: NO_PATHS,
   authLoginWithToken: NO_PATHS,
@@ -71,61 +69,23 @@ const PATH_ARG_SCHEMA = {
   branchInfo: { repositoryRelative: ["link"] },
   branchList: NO_PATHS,
   branchMergeAbort: { repositoryRelative: ["link"] },
-  branchMergeInto: { repositoryRelative: ["link"] },
   // The resolve family takes working-copy paths; the app sends them absolute.
   branchMergeResolve: { repository: ["paths"] },
   branchMergeResolveMine: { repository: ["paths"] },
   branchMergeResolveTheirs: { repository: ["paths"] },
-  branchMergeRestart: { repository: ["paths"] },
   branchMergeStart: { repositoryRelative: ["link", "linkPaths"] },
-  branchMergeUnresolve: { repository: ["paths"] },
-  branchMetadataClear: NO_PATHS,
-  branchMetadataGet: NO_PATHS,
-  branchMetadataSet: NO_PATHS,
-  branchProtect: NO_PATHS,
   branchPush: NO_PATHS,
-  branchReset: NO_PATHS,
   branchSwitch: NO_PATHS,
-  branchUnprotect: NO_PATHS,
 
-  // `dependencies` are the dependency targets, repository files like `paths`.
-  fileDependencyAdd: { repository: ["paths", "dependencies"] },
-  fileDependencyList: { repository: ["paths"] },
-  fileDependencyRemove: { repository: ["paths", "dependencies"] },
   fileDiff: { repository: ["paths"] },
   fileDirty: { repository: ["paths"] },
   // `address` is a content address, not a path—when set, it takes precedence.
-  fileDump: { repository: ["path"] },
-  fileHash: { repository: ["paths"] },
   fileHistory: { repository: ["path"] },
-  fileInfo: { repository: ["paths"] },
-  fileMetadataClear: { repository: ["path"] },
-  fileMetadataGet: { repository: ["path"] },
-  fileMetadataList: { repository: ["path"] },
-  fileMetadataSet: { repository: ["paths"] },
-  fileObliterate: { repository: ["path"] },
   fileReset: { repository: ["paths"] },
-  fileResetToLastMerged: { repository: ["paths"] },
   fileStage: { repository: ["paths"] },
-  fileStageMerge: { repository: ["paths"] },
-  fileStageMove: { repository: ["fromPath", "toPath"] },
   fileUnstage: { repository: ["paths"] },
   // The file to read out at a revision; `output` lands outside the repo.
   fileWrite: { repository: ["path"], temp: ["output"] },
-
-  layerList: NO_PATHS,
-  linkList: NO_PATHS,
-  // Mount keys for registered links.
-  linkRemove: { repositoryRelative: ["linkPath"] },
-  linkUpdate: { repositoryRelative: ["linkPath"] },
-
-  lockFileAcquire: { repository: ["paths"] },
-  lockFileQuery: { repository: ["path"] },
-  lockFileRelease: { repository: ["paths"] },
-  lockFileStatus: { repository: ["paths"] },
-
-  notificationSubscribe: NO_PATHS,
-  notificationUnsubscribe: NO_PATHS,
 
   // Clone and create name a target that is not a repository yet; their prefetch,
   // sharedStorePath, view, layer, and rootFiles are relative to the target,
@@ -133,50 +93,23 @@ const PATH_ARG_SCHEMA = {
   repositoryClone: NO_PATHS,
   repositoryCreate: NO_PATHS,
   repositoryConfigGet: NO_PATHS,
-  repositoryDump: { repositoryRelative: ["path"] },
-  repositoryFlush: NO_PATHS,
-  repositoryGc: NO_PATHS,
   repositoryInfo: NO_PATHS,
   repositoryInstanceDelete: NO_PATHS,
-  repositoryInstanceList: NO_PATHS,
   // targetPath is confined to no root; assertSafeRelocationTarget checks it.
   repositoryInstanceMove: NO_PATHS,
-  repositoryInstancePrune: NO_PATHS,
   repositoryList: NO_PATHS,
-  repositoryMetadataClear: NO_PATHS,
-  repositoryMetadataGet: NO_PATHS,
-  repositoryMetadataSet: NO_PATHS,
-  repositoryRelease: NO_PATHS,
   // Scoped status reads: post-write refreshes send repository-relative, the
   // on-demand scan absolute, and `scan` walks the filesystem. Lorelib resolves
   // relative `paths` against the process cwd; status-file events still report
   // repository-relative paths either way.
   repositoryStatus: { repository: ["paths"] },
-  repositoryStoreImmutableQuery: NO_PATHS,
-  repositoryUpdatePath: NO_PATHS,
-  repositoryVerifyState: { repositoryRelative: ["path"] },
 
-  revisionAmend: NO_PATHS,
   // Link and layer mount keys, with per-mount commit message each.
   revisionCommit: {
     repositoryRelative: ["link", "linkPaths", "layer", "layerPaths"],
   },
-  revisionDiff: { repositoryRelative: ["paths"] },
-  revisionFind: NO_PATHS,
   revisionHistory: NO_PATHS,
   revisionInfo: NO_PATHS,
-  revisionMetadataClear: NO_PATHS,
-  revisionMetadataGet: NO_PATHS,
-  revisionMetadataList: NO_PATHS,
-  revisionMetadataSet: NO_PATHS,
-  revisionRestore: NO_PATHS,
-  revisionRevert: NO_PATHS,
-  revisionRevertAbort: NO_PATHS,
-  revisionRevertResolve: { repositoryRelative: ["paths"] },
-  revisionRevertResolveMine: { repositoryRelative: ["paths"] },
-  revisionRevertResolveTheirs: { repositoryRelative: ["paths"] },
-  revisionRevertRestart: { repositoryRelative: ["paths"] },
-  revisionRevertUnresolve: { repositoryRelative: ["paths"] },
   // `rootFiles` and `view` are confined to the repository (not used today).
   revisionSync: { repository: ["rootFiles", "view"] },
   // Handle commands name tree handles, node ids, and stored-revision paths—never disk paths.
@@ -185,9 +118,6 @@ const PATH_ARG_SCHEMA = {
   revisionTreeLoad: NO_PATHS,
   revisionTreeNodeInfo: NO_PATHS,
   revisionTreeResolvePath: NO_PATHS,
-
-  serviceStart: NO_PATHS,
-  serviceStop: NO_PATHS,
 
   storageClose: NO_PATHS,
   storageGet: NO_PATHS,

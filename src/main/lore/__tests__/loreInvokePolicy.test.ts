@@ -76,7 +76,6 @@ describe("loreRootClass", () => {
     "fileDirty",
     "revisionCommit",
     "revisionAmend",
-    "revisionRevert",
     "revisionSync",
     "branchReset",
     "branchSwitch",
@@ -100,8 +99,6 @@ describe("loreRootClass", () => {
     "repositoryInfo",
     "repositoryList",
     "revisionInfo",
-    "authClear",
-    "authList",
     "authLocalUserInfo",
     "authLoginInteractive",
     "authLoginWithToken",
@@ -986,10 +983,6 @@ describe("credential-returning flags", () => {
       })
     ).loreLibArgs;
 
-  it("drops authList's withToken", async () => {
-    expect(await auth("authList", { withToken: true })).toEqual({});
-  });
-
   it("drops authLocalUserInfo's withAccessToken, keeping the rest", async () => {
     expect(
       await auth("authLocalUserInfo", {
@@ -1012,15 +1005,17 @@ describe("credential-returning flags", () => {
   });
 
   it("drops a flag set to any truthy or falsy value", async () => {
-    expect(await auth("authList", { withToken: false })).toEqual({});
-    expect(await auth("authList", { withToken: 1 })).toEqual({});
+    expect(await auth("authLocalUserInfo", { withAccessToken: false })).toEqual(
+      {}
+    );
+    expect(await auth("authLocalUserInfo", { withAccessToken: 1 })).toEqual({});
   });
 
   it("logs the drop, since no call site in the app asks for one", async () => {
-    await auth("authList", { withToken: true });
+    await auth("authLocalUserInfo", { withAccessToken: true });
 
     expect(log.warn).toHaveBeenCalledWith(
-      expect.stringContaining("asked for withToken")
+      expect.stringContaining("asked for withAccessToken")
     );
   });
 
@@ -1039,7 +1034,7 @@ describe("credential-returning flags", () => {
   });
 
   it("leaves a non-object loreLibArgs alone", async () => {
-    expect(await auth("authList", undefined as never)).toBeUndefined();
+    expect(await auth("authLocalUserInfo", undefined as never)).toBeUndefined();
   });
 });
 

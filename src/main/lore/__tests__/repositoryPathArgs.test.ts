@@ -88,7 +88,7 @@ async function* noEvents() {
 function makeArgs(overrides: Partial<InvokeArguments>): InvokeArguments {
   return {
     commandId: "cmd-1",
-    loreLibCall: "lockFileAcquire" as InvokeArguments["loreLibCall"],
+    loreLibCall: "fileStage" as InvokeArguments["loreLibCall"],
     loreLibArgs: {},
     repositoryPath: root,
     ...overrides,
@@ -140,11 +140,7 @@ beforeEach(async () => {
   await symlink(outside, path.join(tmpFiles, "escape"));
   getTmpFilesDirMock.mockReturnValue(tmpFiles);
 
-  for (const method of [
-    "lockFileAcquire",
-    "lockFileRelease",
-    "lockFileQuery",
-  ] as const) {
+  for (const method of ["fileStage", "fileUnstage", "fileHistory"] as const) {
     vi.mocked(lore)[method] = vi
       .fn()
       .mockReturnValue({ asyncIter: () => noEvents() });
@@ -222,7 +218,7 @@ describe("resolveRepositoryPathArgs", () => {
   it("leaves the other lock arguments untouched", async () => {
     const resolved = await resolveRepositoryPathArgs(
       makeArgs({
-        loreLibCall: "lockFileRelease" as InvokeArguments["loreLibCall"],
+        loreLibCall: "fileUnstage" as InvokeArguments["loreLibCall"],
         loreLibArgs: { paths: [RELATIVE], branch: "main", owner: "u-me" },
       }),
       roots()
@@ -235,10 +231,10 @@ describe("resolveRepositoryPathArgs", () => {
     });
   });
 
-  it("translates lockFileQuery's single path the same way", async () => {
+  it("translates fileHistory's single path the same way", async () => {
     const resolved = await resolveRepositoryPathArgs(
       makeArgs({
-        loreLibCall: "lockFileQuery" as InvokeArguments["loreLibCall"],
+        loreLibCall: "fileHistory" as InvokeArguments["loreLibCall"],
         loreLibArgs: { path: RELATIVE },
       }),
       roots()
@@ -248,9 +244,9 @@ describe("resolveRepositoryPathArgs", () => {
   });
 
   // The host's own lock list asks for every lock, naming no path.
-  it("passes a pathless lockFileQuery through unchanged", async () => {
+  it("passes a pathless fileHistory through unchanged", async () => {
     const args = makeArgs({
-      loreLibCall: "lockFileQuery" as InvokeArguments["loreLibCall"],
+      loreLibCall: "fileHistory" as InvokeArguments["loreLibCall"],
       loreLibArgs: {},
     });
 
@@ -299,7 +295,7 @@ describe("resolveRepositoryPathArgs", () => {
         makeArgs({ loreLibArgs: { paths: names } }),
         roots()
       )
-    ).rejects.toThrow("lockFileAcquire:");
+    ).rejects.toThrow("fileStage:");
   });
 
   // Validated against main's root, never the caller's: a path inside the root
@@ -313,7 +309,7 @@ describe("resolveRepositoryPathArgs", () => {
         }),
         roots()
       )
-    ).rejects.toThrow("lockFileAcquire:");
+    ).rejects.toThrow("fileStage:");
   });
 });
 
@@ -522,9 +518,9 @@ describe("lock paths the LORE_INVOKE handler refuses", () => {
 
     await expect(
       handler(sdkEvent(), makeArgs({ loreLibArgs: { paths: [bad] } }))
-    ).rejects.toThrow(/lockFileAcquire:/);
+    ).rejects.toThrow(/fileStage:/);
 
-    expect(vi.mocked(lore).lockFileAcquire).not.toHaveBeenCalled();
+    expect(vi.mocked(lore).fileStage).not.toHaveBeenCalled();
   });
 
   it("refuses the whole call when only one of several paths escapes", async () => {
@@ -537,9 +533,9 @@ describe("lock paths the LORE_INVOKE handler refuses", () => {
           loreLibArgs: { paths: [RELATIVE, "../outside/secret.txt"] },
         })
       )
-    ).rejects.toThrow(/lockFileAcquire:/);
+    ).rejects.toThrow(/fileStage:/);
 
-    expect(vi.mocked(lore).lockFileAcquire).not.toHaveBeenCalled();
+    expect(vi.mocked(lore).fileStage).not.toHaveBeenCalled();
   });
 
   // Lexically inside the repository, really outside it (the `escape` symlink
@@ -552,9 +548,9 @@ describe("lock paths the LORE_INVOKE handler refuses", () => {
         sdkEvent(),
         makeArgs({ loreLibArgs: { paths: ["escape/secret.txt"] } })
       )
-    ).rejects.toThrow(/lockFileAcquire:/);
+    ).rejects.toThrow(/fileStage:/);
 
-    expect(vi.mocked(lore).lockFileAcquire).not.toHaveBeenCalled();
+    expect(vi.mocked(lore).fileStage).not.toHaveBeenCalled();
   });
 
   it("refuses an unlock that escapes, leaving the lock in place", async () => {
@@ -564,13 +560,13 @@ describe("lock paths the LORE_INVOKE handler refuses", () => {
       handler(
         sdkEvent(),
         makeArgs({
-          loreLibCall: "lockFileRelease" as InvokeArguments["loreLibCall"],
+          loreLibCall: "fileUnstage" as InvokeArguments["loreLibCall"],
           loreLibArgs: { paths: ["../outside/secret.txt"] },
         })
       )
-    ).rejects.toThrow(/lockFileRelease:/);
+    ).rejects.toThrow(/fileUnstage:/);
 
-    expect(vi.mocked(lore).lockFileRelease).not.toHaveBeenCalled();
+    expect(vi.mocked(lore).fileUnstage).not.toHaveBeenCalled();
   });
 
   it("refuses a query path that escapes without reaching lorelib", async () => {
@@ -580,13 +576,13 @@ describe("lock paths the LORE_INVOKE handler refuses", () => {
       handler(
         sdkEvent(),
         makeArgs({
-          loreLibCall: "lockFileQuery" as InvokeArguments["loreLibCall"],
+          loreLibCall: "fileHistory" as InvokeArguments["loreLibCall"],
           loreLibArgs: { path: "../outside/secret.txt" },
         })
       )
-    ).rejects.toThrow(/lockFileQuery:/);
+    ).rejects.toThrow(/fileHistory:/);
 
-    expect(vi.mocked(lore).lockFileQuery).not.toHaveBeenCalled();
+    expect(vi.mocked(lore).fileHistory).not.toHaveBeenCalled();
     expect(runInWorkerMock).not.toHaveBeenCalled();
   });
 });
@@ -597,8 +593,8 @@ describe("lock paths the LORE_INVOKE handler dispatches", () => {
 
     await handler(sdkEvent(), makeArgs({ loreLibArgs: { paths: [RELATIVE] } }));
 
-    expect(vi.mocked(lore).lockFileAcquire).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(lore).lockFileAcquire.mock.calls[0][1]).toEqual({
+    expect(vi.mocked(lore).fileStage).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(lore).fileStage.mock.calls[0][1]).toEqual({
       paths: [path.join(root, RELATIVE)],
     });
   });
@@ -609,29 +605,13 @@ describe("lock paths the LORE_INVOKE handler dispatches", () => {
     await handler(
       sdkEvent(),
       makeArgs({
-        loreLibCall: "lockFileRelease" as InvokeArguments["loreLibCall"],
+        loreLibCall: "fileUnstage" as InvokeArguments["loreLibCall"],
         loreLibArgs: { paths: [RELATIVE] },
       })
     );
 
-    expect(vi.mocked(lore).lockFileRelease.mock.calls[0][1]).toEqual({
+    expect(vi.mocked(lore).fileUnstage.mock.calls[0][1]).toEqual({
       paths: [path.join(root, RELATIVE)],
-    });
-  });
-
-  it("hands lorelib an absolute path for a query", async () => {
-    const handler = mountHandler();
-
-    await handler(
-      sdkEvent(),
-      makeArgs({
-        loreLibCall: "lockFileQuery" as InvokeArguments["loreLibCall"],
-        loreLibArgs: { path: RELATIVE },
-      })
-    );
-
-    expect(vi.mocked(lore).lockFileQuery.mock.calls[0][1]).toEqual({
-      path: path.join(root, RELATIVE),
     });
   });
 
@@ -713,7 +693,7 @@ describe("the path-arg schema", () => {
   it("declares path fields for the commands that take them", () => {
     // A floor, not an assertion about the exact count: it fails loudly if a
     // refactor empties the schema, which would make every case below vacuous.
-    expect(schemaFields.length).toBeGreaterThan(40);
+    expect(schemaFields.length).toBeGreaterThan(15);
   });
 
   it("is exhaustive over the allow-list", () => {

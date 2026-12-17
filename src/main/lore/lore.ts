@@ -63,6 +63,11 @@ import {
   isLoreCommandName,
   type LoreCommandName,
 } from "../lore-allowlist";
+import {
+  createHandleOwnership,
+  requiredHandle,
+  type HandleLifetime,
+} from "./handleOwnership";
 import { getClonePerformanceOverrides } from "../performanceSettingsIPC";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
 import { evictVerifiedRoot } from "../utils/repositoryRoot";
@@ -161,6 +166,57 @@ function hasInstanceCommandTimeout(call: LoreCommandName): boolean {
 // Keyed by main's pinned repository path. Cleared only when the stream truly
 // ends, not on timeout: a timed-out call still mutates the repository, and a
 // second attempt would run against the same source concurrently.
+const pendingHandleCloses = new Set<Promise<void>>();
+
+// Teardown closes held behind an active read or load are not yet in
+// pendingHandleCloses, so the drain also asks the ownership tracker.
+let hasDeferredHandleCleanup: () => boolean = () => false;
+
+function trackHandleClose(close: Promise<void>): void {
+  pendingHandleCloses.add(close);
+  void close.finally(() => pendingHandleCloses.delete(close));
+}
+
+function isHandleLifecycleCall(call: LoreCommandName): boolean {
+  return (
+    call === "storageOpen" ||
+    call === "revisionTreeLoad" ||
+    call === "storageClose" ||
+    call === "revisionTreeClose"
+  );
+}
+
+let handleCallsRefused = false;
+let revokeAllHandles: () => void = () => {};
+
+// Called at shutdown entry: stops new handle work and starts teardown of every
+// issued handle, so the drain that follows sees it even if windows stay alive.
+export function beginHandleShutdown(): void {
+  handleCallsRefused = true;
+  revokeAllHandles();
+}
+
+// Resolves true when no native handle close is running, false on timeout.
+export async function drainHandleClosesWithin(ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const capped = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  const settled = (async () => {
+    while (pendingHandleCloses.size > 0 || hasDeferredHandleCleanup()) {
+      if (pendingHandleCloses.size > 0) {
+        await Promise.allSettled([...pendingHandleCloses]);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+    return true;
+  })();
+  const idle = await Promise.race([settled, capped]);
+  clearTimeout(timer);
+  return idle;
+}
+
 const busyInstanceCommandRepos: Record<string, true> = Object.create(null);
 
 export function initLoreIPC(
@@ -222,40 +278,192 @@ export function initLoreIPC(
     },
     push: (summary) => broadcast(ipcEvent.LORE_IN_FLIGHT, summary),
   });
-  ipcMain.handle(
-    ipcEvent.LORE_INVOKE,
-    async (event, rawArgs: InvokeArguments): Promise<LoreInvokeResult> => {
-      const receivedAt = epochNow();
-      // Policy check before anything starts: refused calls run nothing.
-      if (!isLoreCommandName(rawArgs.loreLibCall)) {
-        log.warn(
-          `Refused lore invoke: ${describeLoreCall(rawArgs.loreLibCall)} is not an allowed command`
-        );
-        throw new Error("Invalid lore method");
-      }
-      const loreLibCall = rawArgs.loreLibCall;
-      if (!isUsableCommandId(rawArgs.commandId)) {
-        log.warn(
-          `Refused lore invoke: ${loreLibCall} reused or malformed its commandId`
-        );
-        throw new Error("Invalid lore command id");
-      }
-      // Claimed before the first await, so a concurrent duplicate is refused;
-      // released however the command ends, a throw included.
-      commandCallers[rawArgs.commandId] = event.sender.id;
-      try {
-        return await invokeClaimed(event, rawArgs, loreLibCall, receivedAt);
-      } finally {
-        delete commandCallers[rawArgs.commandId];
+  const closeHandle = async (kind: "store" | "tree", handleId: number) => {
+    const closeCall = kind === "store" ? "storageClose" : "revisionTreeClose";
+    const iterable = lore[closeCall](
+      buildLoreGlobalArgs({
+        commandId: "",
+        loreLibCall: closeCall,
+        loreLibArgs: {},
+        repositoryPath: "",
+      } as InvokeArguments),
+      { handle: { handleId } }
+    ).asyncIter();
+    let status = 1;
+    for await (const closeEvent of iterable) {
+      if (closeEvent.tag === LoreEventTag.COMPLETE) {
+        status = closeEvent.data.status;
       }
     }
+    if (status === 0) {
+      observability?.handles?.remove(handleId);
+    }
+  };
+  const handleOwnership = createHandleOwnership((handles) => {
+    const teardown = (async () => {
+      for (const { kind, handleId } of handles) {
+        try {
+          await closeHandle(kind, handleId);
+        } catch (error) {
+          log.error("Closing a handle on teardown failed:", error);
+        } finally {
+          if (kind === "tree") handleOwnership.unmarkClosing(kind, handleId);
+        }
+      }
+    })();
+    trackHandleClose(teardown);
+  });
+  handleCallsRefused = false;
+  revokeAllHandles = () => handleOwnership.releaseEveryOwner();
+  hasDeferredHandleCleanup = () => handleOwnership.hasPendingCleanup();
+  ipcMain.handle(ipcEvent.LORE_INVOKE, (event, rawArgs: InvokeArguments) =>
+    invokeHandler(event, rawArgs)
   );
+  const invokeHandler = async (
+    event: Electron.IpcMainInvokeEvent,
+    rawArgs: InvokeArguments
+  ): Promise<LoreInvokeResult> => {
+    const receivedAt = epochNow();
+    if (typeof rawArgs !== "object" || rawArgs === null) {
+      log.warn("Refused lore invoke: payload is not an object");
+      throw new Error("Invalid lore method");
+    }
+    // Policy check before anything starts: refused calls run nothing.
+    if (!isLoreCommandName(rawArgs.loreLibCall)) {
+      log.warn(
+        `Refused lore invoke: ${describeLoreCall(rawArgs.loreLibCall)} is not an allowed command`
+      );
+      throw new Error("Invalid lore method");
+    }
+    const loreLibCall = rawArgs.loreLibCall;
+    if (!isUsableCommandId(rawArgs.commandId)) {
+      log.warn(
+        `Refused lore invoke: ${loreLibCall} reused or malformed its commandId`
+      );
+      throw new Error("Invalid lore command id");
+    }
+    // Claimed before the first await, so a concurrent duplicate is refused;
+    // released however the command ends, a throw included.
+    const senderId = event.sender.id;
+    commandCallers[rawArgs.commandId] = senderId;
+    let closingHandle: ReturnType<typeof requiredHandle>;
+    let loadStarted = false;
+    let usedHandle: ReturnType<typeof requiredHandle>;
+    const orphanCloses: Promise<void>[] = [];
+    // Opens and explicit closes hold native handle work the quit drain
+    // must outwait, from dispatch through stream settlement.
+    let settleHandleWork: () => void = () => {};
+    if (isHandleLifecycleCall(loreLibCall)) {
+      trackHandleClose(
+        new Promise<void>((resolve) => (settleHandleWork = resolve))
+      );
+    }
+    try {
+      const required = requiredHandle(loreLibCall, rawArgs.loreLibArgs);
+      if (
+        handleCallsRefused &&
+        (required ||
+          loreLibCall === "storageOpen" ||
+          loreLibCall === "revisionTreeLoad")
+      ) {
+        throw new Error("Invalid lore handle");
+      }
+      if (required && !handleOwnership.owns(senderId, required)) {
+        log.warn(
+          `Refused lore invoke: ${loreLibCall} named a handle its caller did not open`
+        );
+        throw new Error("Invalid lore handle");
+      }
+      const lifetime = handleOwnership.begin(senderId, event.sender);
+      if (
+        required &&
+        (loreLibCall === "storageClose" || loreLibCall === "revisionTreeClose")
+      ) {
+        if (
+          required.kind === "store" &&
+          handleOwnership.hasDependentTree(required.handleId as number)
+        ) {
+          log.warn(
+            "Refused lore invoke: storageClose named a store with an open tree"
+          );
+          throw new Error("Invalid lore handle");
+        }
+        if (
+          !handleOwnership.markClosing(
+            senderId,
+            required.kind,
+            required.handleId as number
+          )
+        ) {
+          log.warn(`Refused lore invoke: ${loreLibCall} is already closing`);
+          throw new Error("Invalid lore handle");
+        }
+        closingHandle = required;
+        await handleOwnership.whenIdle(
+          required.kind,
+          required.handleId as number
+        );
+        if (
+          required.kind === "store" &&
+          handleOwnership.hasDependentTree(required.handleId as number)
+        ) {
+          log.warn(
+            "Refused lore invoke: storageClose named a store with an open tree"
+          );
+          throw new Error("Invalid lore handle");
+        }
+      }
+      if (required && !closingHandle) {
+        if (
+          handleOwnership.isClosing(required.kind, required.handleId as number)
+        ) {
+          log.warn(
+            `Refused lore invoke: ${loreLibCall} named a closing handle`
+          );
+          throw new Error("Invalid lore handle");
+        }
+        handleOwnership.beginUse(required.kind, required.handleId as number);
+        usedHandle = required;
+      }
+      if (loreLibCall === "revisionTreeLoad") {
+        handleOwnership.beginLoad(senderId);
+        loadStarted = true;
+      }
+      return await invokeClaimed(
+        event,
+        rawArgs,
+        loreLibCall,
+        receivedAt,
+        lifetime,
+        orphanCloses
+      );
+    } finally {
+      if (loadStarted) {
+        // The store may only close once a tree this load produced is closed.
+        await Promise.allSettled(orphanCloses);
+        handleOwnership.endLoad(senderId);
+      }
+      if (usedHandle) {
+        handleOwnership.endUse(usedHandle.kind, usedHandle.handleId as number);
+      }
+      if (closingHandle) {
+        handleOwnership.unmarkClosing(
+          closingHandle.kind,
+          closingHandle.handleId as number
+        );
+      }
+      delete commandCallers[rawArgs.commandId];
+      settleHandleWork();
+    }
+  };
 
   const invokeClaimed = async (
     event: IpcMainInvokeEvent,
     labelledArgs: InvokeArguments,
     loreLibCall: LoreCommandName,
-    receivedAt: number
+    receivedAt: number,
+    lifetime: HandleLifetime,
+    orphanCloses: Promise<void>[]
   ): Promise<LoreInvokeResult> => {
     // Dropped from the args before anything else sees them, so the broadcast,
     // the console, workers and the SDK never carry it.
@@ -381,13 +589,20 @@ export function initLoreIPC(
     // Cache senderId before async operations.
     const senderId = event.sender.id;
 
+    const touchesHandles =
+      loreLibCall === "storageOpen" ||
+      loreLibCall === "revisionTreeLoad" ||
+      requiredHandle(loreLibCall, rawArgs.loreLibArgs) !== undefined;
+
     // Caller gets filtered events; console gets unfiltered batch.
     const batcher = createLoreEventBatcher((events) => {
       // Record for console replay when expanded.
       onCommandEvents?.(args.commandId, events);
 
       const callerEvents = events.filter(isCallerRelevantEvent);
-      if (callerEvents.length > 0) {
+      // A replacement document must not receive the previous one's handle results.
+      const staleForCaller = lifetime.ended && touchesHandles;
+      if (callerEvents.length > 0 && !staleForCaller) {
         safeSend(event.sender, ipcEvent.LORE_EVENT, {
           commandId: args.commandId,
           events: callerEvents,
@@ -421,6 +636,21 @@ export function initLoreIPC(
         });
       });
 
+    const closeOrphanedHandle = (kind: "store" | "tree", handleId: number) => {
+      const closeCall = kind === "store" ? "storageClose" : "revisionTreeClose";
+      const orphanClose = (async () => {
+        const iterable = lore[closeCall](
+          buildLoreGlobalArgs(args, correlationId),
+          { handle: { handleId } }
+        ).asyncIter();
+        for await (const closeEvent of iterable) void closeEvent;
+      })().catch((error: unknown) =>
+        log.error("Closing an orphaned handle failed:", error)
+      );
+      trackHandleClose(orphanClose);
+      orphanCloses.push(orphanClose);
+    };
+
     // Single funnel for both in-process and worker paths.
     const deliver = (loreEvent: LoreEvent) => {
       observe(() => {
@@ -436,13 +666,34 @@ export function initLoreIPC(
       if (isErrorEvent(loreEvent)) {
         log.error(formatLoreError(errorContext(), loreEvent));
       }
+      const openedKind =
+        loreEvent.tag === LoreEventTag.STORAGE_OPENED
+          ? "store"
+          : loreEvent.tag === LoreEventTag.REVISION_TREE_LOADED
+            ? "tree"
+            : undefined;
+      if (openedKind) {
+        const openedId = handleIdOf(loreEvent.data);
+        if (
+          openedId !== undefined &&
+          !handleOwnership.issue(
+            senderId,
+            openedKind,
+            openedId,
+            lifetime,
+            openedKind === "tree"
+              ? requiredHandle(args.loreLibCall, args.loreLibArgs)?.handleId
+              : undefined
+          )
+        ) {
+          // The document that asked is gone; nobody can use or close it.
+          closeOrphanedHandle(openedKind, openedId);
+          return;
+        }
+      }
       if (observability) {
         observe(() => timeline?.event(commandId, loreEvent));
-        if (loreEvent.tag === LoreEventTag.STORAGE_OPENED) {
-          addHandle(loreEvent, "store");
-        } else if (loreEvent.tag === LoreEventTag.REVISION_TREE_LOADED) {
-          addHandle(loreEvent, "tree");
-        }
+        if (openedKind) addHandle(loreEvent, openedKind);
       }
       batcher.push(redactLoreEvent(loreEvent));
     };
@@ -575,6 +826,19 @@ export function initLoreIPC(
           viewFilePath = await writeViewFile(args.viewRules);
           loreLibArgs.view = viewFilePath;
         }
+      }
+
+      // Navigation can revoke the handle while the view file was written.
+      const needed = requiredHandle(loreLibCall, rawArgs.loreLibArgs);
+      if (
+        !refusal &&
+        needed &&
+        (lifetime.ended || !handleOwnership.owns(senderId, needed))
+      ) {
+        log.warn(
+          `Refused lore invoke: ${loreLibCall} lost its handle before dispatch`
+        );
+        throw new Error("Invalid lore handle");
       }
 
       if (refusal) {
@@ -753,6 +1017,15 @@ export function initLoreIPC(
       endOwnLoreActivity(status === 0 && !cancelled);
       // Recycle on credential changes even if command failed.
       if (mutatesCredentials(args)) recycleWorkers();
+      if (
+        status === 0 &&
+        (loreLibCall === "storageClose" || loreLibCall === "revisionTreeClose")
+      ) {
+        const closed = requiredHandle(loreLibCall, args.loreLibArgs);
+        if (closed && typeof closed.handleId === "number") {
+          handleOwnership.release(closed.kind, closed.handleId);
+        }
+      }
       if (observability) {
         observe(() =>
           timeline?.end(commandId, {

@@ -27,10 +27,10 @@
 // ctx.commands / ctx.events: wired from the per-plugin bridge registry.
 // When the bridge is absent (dormant plugin), commands.call rejects with
 // a descriptive error and commands.stream returns a handle that errors
-// immediately. An events.on made while the bridge is absent follows it as
-// it is published and replaced (see subscribeWhenBridgePublished); one made
-// while a bridge exists attaches to that bridge only. events.emit is
-// silently dropped. A JsComponent can mount before its plugin activates.
+// immediately. Every events.on and host-key data.on follows the bridge as it
+// is published, withdrawn and republished (see subscribeWhenBridgePublished),
+// whether made while dormant or live. events.emit is silently dropped when
+// dormant. A JsComponent can mount before its plugin activates.
 
 import {
   getPluginBridge,
@@ -79,6 +79,8 @@ function subscribeWhenBridgePublished(
   pluginId: string,
   attach: (bridge: PluginBridge) => Disposable
 ): Disposable {
+  // Set while the caller-driven initial sync runs, so its errors propagate.
+  let initialSync = false;
   let disposed = false;
   let attachedTo: PluginBridge | null = null;
   let inner: Disposable | null = null;
@@ -117,9 +119,11 @@ function subscribeWhenBridgePublished(
     let sub: Disposable;
     try {
       sub = attach(current);
-    } catch {
-      // A denied or malformed subscribe must not escape into the registry's
-      // notify loop, which would stop every other listener mid-fan-out.
+    } catch (error) {
+      // Registry-driven reattachment must not throw into the notify loop,
+      // which would stop every other listener mid-fan-out. The caller's own
+      // initial attach has no such loop, so it sees the error.
+      if (initialSync) throw error;
       return;
     }
     // attach may itself withdraw or replace the bridge, or dispose us.
@@ -133,7 +137,17 @@ function subscribeWhenBridgePublished(
   const unsub = subscribeToBridgeRegistry(sync);
   // A bridge published after render but before this mount effect has
   // already notified; pick it up now rather than waiting for the next one.
-  sync();
+  initialSync = true;
+  try {
+    sync();
+  } catch (error) {
+    disposed = true;
+    unsub();
+    detach();
+    throw error;
+  } finally {
+    initialSync = false;
+  }
 
   return {
     dispose(): void {
@@ -154,7 +168,8 @@ function subscribeWhenBridgePublished(
 function createJsComponentData(
   pluginId: string,
   disposables: Array<{ dispose(): void }>,
-  getBridge: () => PluginBridge | null
+  getBridge: () => PluginBridge | null,
+  scope: { readonly disposed: boolean }
 ): JsComponentData<PluginContract> {
   function route(key: string, op: "get" | "on") {
     // The data registry is not directly available here — we probe via the
@@ -350,6 +365,9 @@ function createJsComponentData(
       cbOrArgs: ((value: unknown) => void) | unknown,
       cbParam?: (value: unknown) => void
     ): { dispose(): void } {
+      // A stale ctx used after unmount must not leave a follower that
+      // reattaches to every future bridge.
+      if (scope.disposed) return NOOP_DISPOSABLE;
       const r = route(key, "on");
 
       // Disambiguate overloads: on(key, cb) vs on(key, args, cb).
@@ -373,23 +391,18 @@ function createJsComponentData(
       }
 
       if (r.kind === "host") {
-        const bridge = getBridge();
-        if (bridge) {
-          const bridgeDisposable =
-            args !== undefined
-              ? bridge.data.on(key as never, args, cb as never)
-              : bridge.data.on(key as never, cb as never);
-          disposables.push(bridgeDisposable);
-          return bridgeDisposable;
-        }
-        // Bridge absent (dormant) — deliver undefined once, then follow the
-        // bridge as the host-key get() path above waits for it.
-        cb(undefined);
+        // Dormant — deliver undefined once; a live bridge delivers its own
+        // initial value on attach.
+        if (!getPluginBridge(pluginId)) cb(undefined);
         const deferred = subscribeWhenBridgePublished(pluginId, (arrived) =>
           args !== undefined
             ? arrived.data.on(key as never, args, cb as never)
             : arrived.data.on(key as never, cb as never)
         );
+        if (scope.disposed) {
+          deferred.dispose();
+          return NOOP_DISPOSABLE;
+        }
         disposables.push(deferred);
         return deferred;
       }
@@ -451,19 +464,15 @@ function createJsComponentCommands(
 function createJsComponentEvents(
   pluginId: string,
   getBridge: () => PluginBridge | null,
-  disposables: Array<{ dispose(): void }>
+  disposables: Array<{ dispose(): void }>,
+  scope: { readonly disposed: boolean }
 ): JsComponentEvents {
   return {
     on(key: string, cb: (payloads: unknown[]) => void): Disposable {
-      const bridge = getBridge();
-      if (bridge) {
-        const disposable = bridge.events.on(key as never, cb as never);
-        disposables.push(disposable);
-        return disposable;
-      }
-      // Dormant — a JsComponent routinely mounts before its plugin activates,
-      // and events have no replay, so the subscription must follow the
-      // bridge rather than be dropped.
+      if (scope.disposed) return NOOP_DISPOSABLE;
+      // Follows the bridge from the start: events have no replay, a
+      // component can mount before its plugin activates, and a reload
+      // replaces a live bridge.
       const deferred = subscribeWhenBridgePublished(pluginId, (arrived) =>
         arrived.events.on(key as never, cb as never)
       );
@@ -531,9 +540,13 @@ export const HtmlMountAdapter = memo(function HtmlMountAdapter({
   const getBridgeRef = useRef(getBridge);
   getBridgeRef.current = getBridge;
 
+  // Registry first: a synchronous replay during registerPluginBridge runs
+  // before React refreshes getBridgeRef. The prop is the fallback for
+  // bridges that are not registered.
   const readBridge = useCallback(
-    (): PluginBridge | null => getBridgeRef.current(),
-    []
+    (): PluginBridge | null =>
+      getPluginBridge(pluginId) ?? getBridgeRef.current(),
+    [pluginId]
   );
 
   useEffect(() => {
@@ -558,12 +571,18 @@ export const HtmlMountAdapter = memo(function HtmlMountAdapter({
     // that will never be drained again.
     const scope = { disposed: false };
     const log = createPluginLog(pluginId);
-    const data = createJsComponentData(pluginId, mountDisposables, readBridge);
+    const data = createJsComponentData(
+      pluginId,
+      mountDisposables,
+      readBridge,
+      scope
+    );
     const commands = createJsComponentCommands(pluginId, readBridge);
     const events = createJsComponentEvents(
       pluginId,
       readBridge,
-      mountDisposables
+      mountDisposables,
+      scope
     );
 
     const ctx: JsComponentContext<PluginContract> = {
@@ -586,7 +605,23 @@ export const HtmlMountAdapter = memo(function HtmlMountAdapter({
     };
 
     const factory = branded.__factory;
-    const instance = factory(el, propsRef.current, ctx);
+    let instance: ReturnType<typeof factory>;
+    try {
+      instance = factory(el, propsRef.current, ctx);
+    } catch (error) {
+      // React runs no cleanup for a failed effect; close the scope so
+      // bridge followers don't reattach to future bridges.
+      scope.disposed = true;
+      for (const d of mountDisposables) {
+        try {
+          d.dispose();
+        } catch {
+          // Plugin's problem.
+        }
+      }
+      mountDisposables.length = 0;
+      throw error;
+    }
     instanceRef.current = instance;
     phaseRef.current = phase === "idle" ? "first-mount" : "mounted";
 
@@ -631,9 +666,9 @@ export const HtmlMountAdapter = memo(function HtmlMountAdapter({
     // Factory identity is the mount trigger — props changes go through update().
     // getBridge is deliberately absent: the bridge is read through a ref
     // (readBridge), so a dormant→active transition no longer disposes and
-    // recreates every row's instance. readBridge is stable by construction
-    // (useCallback with empty deps), so including it in the dependency array is
-    // inert — it never retriggers the effect. This is deliberate: the raw
+    // recreates every row's instance. readBridge is stable across bridge
+    // publications and changes only with plugin identity, so including it in
+    // the dependency array never retriggers the effect on a reload. This is deliberate: the raw
     // getBridge prop DOES change identity when a dormant plugin activates, and
     // depending on it directly disposed and recreated every row's
     // JsComponent instance on the dormant→active transition.

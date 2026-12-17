@@ -1586,6 +1586,260 @@ describe("HtmlMountAdapter — dormant-bridge subscriptions attach on publicatio
     cleanupHostEntry();
   });
 
+  it("follows a reload for subscriptions made while the bridge is live", async () => {
+    const pluginId = "@test/js-live-reload";
+    const eventKey = `plugin:${pluginId}/ping`;
+    const hostKey = "test.hostLiveReload";
+    const eventPayloads: unknown[][] = [];
+    const dataValues: unknown[] = [];
+    const cleanupHostEntry = __registerHostEntryForTests(hostKey, {
+      selector: () => 0,
+    });
+
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      ctx.events.on<{ n: number }>(eventKey, (payloads) => {
+        eventPayloads.push(payloads);
+      });
+      ctx.data.on<number>(hostKey, (value) => {
+        dataValues.push(value);
+      });
+      return {};
+    };
+
+    const first = makeRecordingBridge(pluginId);
+    registerPluginBridge(pluginId, first.bridge);
+
+    contributionRegistry.provide("toolbar.main", {
+      pluginId,
+      component: defineJsComponent(factory),
+      mode: "append",
+    });
+
+    const { unmount } = render(
+      <OverridableSlot tag="toolbar.main">
+        <span>host</span>
+      </OverridableSlot>
+    );
+    await flushAsync();
+
+    expect(first.eventSubs).toHaveLength(1);
+    expect(first.dataSubs).toHaveLength(1);
+    // A live bridge supplies the initial value itself; no dormant undefined.
+    expect(dataValues).toEqual([]);
+
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      first.bridge.dispose();
+    });
+    await flushAsync();
+    expect(first.eventSubs).toHaveLength(0);
+    expect(first.dataSubs).toHaveLength(0);
+
+    const second = makeRecordingBridge(pluginId);
+    act(() => {
+      registerPluginBridge(pluginId, second.bridge);
+    });
+    await flushAsync();
+
+    expect(second.eventSubs).toHaveLength(1);
+    expect(second.eventSubs[0].key).toBe(eventKey);
+    expect(second.dataSubs).toHaveLength(1);
+    expect(second.dataSubs[0].key).toBe(hostKey);
+    expect(first.eventSubs).toHaveLength(0);
+    expect(first.dataSubs).toHaveLength(0);
+
+    act(() => {
+      second.eventSubs[0].cb([{ n: 3 }]);
+      second.dataSubs[0].cb(9);
+    });
+    expect(eventPayloads).toEqual([[{ n: 3 }]]);
+    expect(dataValues).toEqual([9]);
+
+    unmount();
+    await flushAsync();
+    expect(second.eventSubs).toHaveLength(0);
+    expect(second.dataSubs).toHaveLength(0);
+
+    cleanupHostEntry();
+  });
+
+  it("keeps exactly one subscription across repeated reloads and none after unmount between withdrawal and republication", async () => {
+    const pluginId = "@test/js-live-reload-repeat";
+    const eventKey = `plugin:${pluginId}/ping`;
+
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      ctx.events.on(eventKey, () => {});
+      return {};
+    };
+
+    let current = makeRecordingBridge(pluginId);
+    registerPluginBridge(pluginId, current.bridge);
+    contributionRegistry.provide("toolbar.main", {
+      pluginId,
+      component: defineJsComponent(factory),
+      mode: "append",
+    });
+    const { unmount } = render(
+      <OverridableSlot tag="toolbar.main">
+        <span>host</span>
+      </OverridableSlot>
+    );
+    await flushAsync();
+    expect(current.eventSubs).toHaveLength(1);
+
+    for (let i = 0; i < 3; i++) {
+      const previous = current;
+      act(() => {
+        unregisterPluginBridge(pluginId);
+        previous.bridge.dispose();
+      });
+      current = makeRecordingBridge(pluginId);
+      act(() => {
+        registerPluginBridge(pluginId, current.bridge);
+      });
+      await flushAsync();
+      expect(previous.eventSubs).toHaveLength(0);
+      expect(current.eventSubs).toHaveLength(1);
+    }
+
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      current.bridge.dispose();
+    });
+    unmount();
+    await flushAsync();
+
+    const last = makeRecordingBridge(pluginId);
+    act(() => {
+      registerPluginBridge(pluginId, last.bridge);
+    });
+    await flushAsync();
+    expect(last.eventSubs).toHaveLength(0);
+  });
+
+  it("serves ctx.data.get from the replacement bridge during its synchronous replay", async () => {
+    const pluginId = "@test/js-replay-get";
+    const hostKey = "test.hostReplayGet";
+    const cleanupHostEntry = __registerHostEntryForTests(hostKey, {
+      selector: () => 0,
+    });
+    const getSpy = vi.fn(async () => 42);
+
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      ctx.data.on<number>(hostKey, () => {
+        void ctx.data.get(hostKey);
+      });
+      return {};
+    };
+
+    const first = makeRecordingBridge(pluginId);
+    registerPluginBridge(pluginId, first.bridge);
+    contributionRegistry.provide("toolbar.main", {
+      pluginId,
+      component: defineJsComponent(factory),
+      mode: "append",
+    });
+    render(
+      <OverridableSlot tag="toolbar.main">
+        <span>host</span>
+      </OverridableSlot>
+    );
+    await flushAsync();
+
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      first.bridge.dispose();
+    });
+    await flushAsync();
+
+    const second = makeRecordingBridge(pluginId);
+    const secondData = second.bridge.data as unknown as {
+      get: typeof getSpy;
+      on: (key: string, cb: (v: unknown) => void) => { dispose(): void };
+    };
+    secondData.get = getSpy;
+    secondData.on = (_key, cb) => {
+      cb(1);
+      // eslint-disable-next-line @typescript-eslint/no-empty-function
+      return { dispose() {} };
+    };
+    act(() => {
+      registerPluginBridge(pluginId, second.bridge);
+    });
+
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    cleanupHostEntry();
+  });
+
+  it("disposing a live-mount subscription unsubscribes and ignores later republish", async () => {
+    const pluginId = "@test/js-live-dispose";
+    const eventKey = `plugin:${pluginId}/ping`;
+    const hostKey = "test.hostLiveDispose";
+    const cleanupHostEntry = __registerHostEntryForTests(hostKey, {
+      selector: () => 0,
+    });
+    let eventSub: { dispose(): void } | null = null;
+    let dataSub: { dispose(): void } | null = null;
+
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      eventSub = ctx.events.on<{ n: number }>(eventKey, vi.fn());
+      dataSub = ctx.data.on<number>(hostKey, vi.fn());
+      return {};
+    };
+
+    const first = makeRecordingBridge(pluginId);
+    registerPluginBridge(pluginId, first.bridge);
+
+    contributionRegistry.provide("toolbar.main", {
+      pluginId,
+      component: defineJsComponent(factory),
+      mode: "append",
+    });
+
+    render(
+      <OverridableSlot tag="toolbar.main">
+        <span>host</span>
+      </OverridableSlot>
+    );
+    await flushAsync();
+    expect(first.eventSubs).toHaveLength(1);
+    expect(first.dataSubs).toHaveLength(1);
+
+    act(() => {
+      (eventSub as unknown as { dispose(): void }).dispose();
+      (dataSub as unknown as { dispose(): void }).dispose();
+    });
+    expect(first.eventSubs).toHaveLength(0);
+    expect(first.dataSubs).toHaveLength(0);
+
+    const second = makeRecordingBridge(pluginId);
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      registerPluginBridge(pluginId, second.bridge);
+    });
+    await flushAsync();
+    expect(second.eventSubs).toHaveLength(0);
+    expect(second.dataSubs).toHaveLength(0);
+
+    cleanupHostEntry();
+  });
+
   it("a registry notify fired from inside attach does not attach a second time", async () => {
     const pluginId = "@test/js-parked-reentrant";
     const otherId = "@test/js-parked-reentrant-other";
@@ -2025,5 +2279,211 @@ describe("HtmlMountAdapter — ctx.log routes through PLUGIN_LOG IPC", () => {
       (c) => c[0] === ipcEvent.PLUGIN_LOG
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("HtmlMountAdapter — live subscription failures and stale contexts", () => {
+  function mountWith(
+    pluginId: string,
+    factory: JsComponent<Record<string, never>, PluginContract>
+  ) {
+    contributionRegistry.provide("toolbar.main", {
+      pluginId,
+      component: defineJsComponent(factory),
+      mode: "append",
+    });
+    return render(
+      <OverridableSlot tag="toolbar.main">
+        <span>host</span>
+      </OverridableSlot>
+    );
+  }
+
+  it("propagates a rejected initial live subscription and does not follow later bridges", async () => {
+    const pluginId = "@test/js-live-reject";
+    const eventKey = `plugin:${pluginId}/ping`;
+    const hostKey = "test.hostLiveReject";
+    const cleanupHostEntry = __registerHostEntryForTests(hostKey, {
+      selector: () => 0,
+    });
+    const errors: unknown[] = [];
+
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      try {
+        ctx.events.on<{ n: number }>(eventKey, vi.fn());
+      } catch (e) {
+        errors.push(e);
+      }
+      try {
+        ctx.data.on<number>(hostKey, vi.fn());
+      } catch (e) {
+        errors.push(e);
+      }
+      return {};
+    };
+
+    const failing = makeRecordingBridge(pluginId);
+    const denied = new Error("denied");
+    (failing.bridge.events as { on: unknown }).on = () => {
+      throw denied;
+    };
+    (failing.bridge.data as { on: unknown }).on = () => {
+      throw denied;
+    };
+    registerPluginBridge(pluginId, failing.bridge);
+
+    mountWith(pluginId, factory);
+    await flushAsync();
+    expect(errors).toEqual([denied, denied]);
+
+    const second = makeRecordingBridge(pluginId);
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      registerPluginBridge(pluginId, second.bridge);
+    });
+    await flushAsync();
+    expect(second.eventSubs).toHaveLength(0);
+    expect(second.dataSubs).toHaveLength(0);
+
+    cleanupHostEntry();
+  });
+
+  it("does not follow later bridges after the factory throws post-subscribe", async () => {
+    const pluginId = "@test/js-factory-throws";
+    const eventKey = `plugin:${pluginId}/ping`;
+    const hostKey = "test.hostFactoryThrows";
+    const cleanupHostEntry = __registerHostEntryForTests(hostKey, {
+      selector: () => 0,
+    });
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      ctx.events.on<{ n: number }>(eventKey, vi.fn());
+      ctx.data.on<number>(hostKey, vi.fn());
+      throw new Error("factory failed");
+    };
+
+    const first = makeRecordingBridge(pluginId);
+    registerPluginBridge(pluginId, first.bridge);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mountWith(pluginId, factory);
+    await flushAsync();
+    errorSpy.mockRestore();
+
+    expect(screen.getByTitle("factory failed")).toBeTruthy();
+    expect(first.eventSubs).toHaveLength(0);
+    expect(first.dataSubs).toHaveLength(0);
+
+    const second = makeRecordingBridge(pluginId);
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      registerPluginBridge(pluginId, second.bridge);
+    });
+    await flushAsync();
+    expect(second.eventSubs).toHaveLength(0);
+    expect(second.dataSubs).toHaveLength(0);
+
+    cleanupHostEntry();
+  });
+
+  it("does not follow later bridges when the initial host-data callback unmounts", async () => {
+    const pluginId = "@test/js-reentrant-unmount";
+    const hostKey = "test.hostReentrantUnmount";
+    const cleanupHostEntry = __registerHostEntryForTests(hostKey, {
+      selector: () => 0,
+    });
+    let ctxRef:
+      | Parameters<JsComponent<Record<string, never>, PluginContract>>[2]
+      | null = null;
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      ctxRef = ctx;
+      return {};
+    };
+
+    const first = makeRecordingBridge(pluginId);
+    const originalOn = first.bridge.data.on as (...a: unknown[]) => unknown;
+    let unmount: () => void = () => {};
+    (first.bridge.data as { on: unknown }).on = (...a: unknown[]) => {
+      const cb = a[a.length - 1] as (v: unknown) => void;
+      cb(0);
+      return originalOn.apply(first.bridge.data, a);
+    };
+    registerPluginBridge(pluginId, first.bridge);
+    unmount = mountWith(pluginId, factory).unmount;
+    await flushAsync();
+
+    act(() => {
+      ctxRef!.data.on<number>(hostKey, () => unmount());
+    });
+    await flushAsync();
+
+    const second = makeRecordingBridge(pluginId);
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      registerPluginBridge(pluginId, second.bridge);
+    });
+    await flushAsync();
+    expect(second.dataSubs).toHaveLength(0);
+
+    cleanupHostEntry();
+  });
+
+  it("returns a no-op disposable for subscriptions made after unmount", async () => {
+    const pluginId = "@test/js-stale-ctx";
+    const eventKey = `plugin:${pluginId}/ping`;
+    const hostKey = "test.hostStaleCtx";
+    const cleanupHostEntry = __registerHostEntryForTests(hostKey, {
+      selector: () => 0,
+    });
+    let staleCtx:
+      | Parameters<JsComponent<Record<string, never>, PluginContract>>[2]
+      | null = null;
+
+    const factory: JsComponent<Record<string, never>, PluginContract> = (
+      _el,
+      _props,
+      ctx
+    ) => {
+      staleCtx = ctx;
+      return {};
+    };
+
+    const first = makeRecordingBridge(pluginId);
+    registerPluginBridge(pluginId, first.bridge);
+    const { unmount } = mountWith(pluginId, factory);
+    await flushAsync();
+    unmount();
+    await flushAsync();
+
+    const ctx = staleCtx as unknown as NonNullable<typeof staleCtx>;
+    const cb = vi.fn();
+    act(() => {
+      ctx.events.on<{ n: number }>(eventKey, cb);
+      ctx.data.on<number>(hostKey, cb);
+    });
+    expect(first.eventSubs).toHaveLength(0);
+    expect(first.dataSubs).toHaveLength(0);
+
+    const second = makeRecordingBridge(pluginId);
+    act(() => {
+      unregisterPluginBridge(pluginId);
+      registerPluginBridge(pluginId, second.bridge);
+    });
+    await flushAsync();
+    expect(second.eventSubs).toHaveLength(0);
+    expect(second.dataSubs).toHaveLength(0);
+    expect(cb).not.toHaveBeenCalled();
+
+    cleanupHostEntry();
   });
 });
